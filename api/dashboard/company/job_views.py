@@ -722,10 +722,11 @@ class TrackJobViewAPIView(APIView):
             # unauthenticated endpoint can't be trivially scripted to inflate
             # a job's view count (which feeds the company's conversion-rate
             # analytics). One counted view per client per job per hour.
-            from django.core.cache import cache
+            # The claim is state: on the evictable cache it could vanish early.
+            from building_blocks.cache import state
             client_ip = request.META.get('HTTP_X_FORWARDED_FOR', '').split(',')[0].strip() or request.META.get('REMOTE_ADDR', '')
             dedup_key = f"job_view_dedup:{job_id}:{client_ip}"
-            if not cache.add(dedup_key, True, timeout=3600):
+            if not state.add(dedup_key, True, timeout=3600):
                 return CustomResponse(
                     general_message="Job view already tracked recently.",
                     response={}

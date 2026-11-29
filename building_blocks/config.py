@@ -30,6 +30,13 @@ class URL:
     """Setting type: an http or https URL with a host. An empty value means not configured."""
 
 
+class RedisURL:
+    """Setting type: a redis://, rediss:// or unix:// URL. An empty value means not configured."""
+
+
+_REDIS_SCHEMES = ("redis", "rediss", "unix")
+
+
 class ConfigError(ValueError):
     pass
 
@@ -93,6 +100,16 @@ def parse(setting: Setting, raw: str):
         if parts.scheme in ("http", "https") and parts.netloc:
             return raw
         raise ConfigError(f"{setting.name} must be an http or https URL with a host{_shown(setting, raw)}")
+    if kind is RedisURL:
+        if raw == "":
+            return raw
+        parts = urlsplit(raw.strip())
+        if parts.scheme in _REDIS_SCHEMES and (parts.netloc or (parts.scheme == "unix" and parts.path)):
+            return raw
+        raise ConfigError(
+            f"{setting.name} must be a redis://, rediss:// or unix:// URL, for example redis://host:6379/1"
+            f"{_shown(setting, raw)}"
+        )
     raise TypeError(f"{setting.name} has an unsupported type {kind!r}.")
 
 

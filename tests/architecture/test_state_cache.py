@@ -1,0 +1,188 @@
+"""Locks, limiters, budgets and replay guards live on the state alias (issue 0071, ADR-043).
+
+The default cache may evict any key, so a lock or a counter kept there can vanish under memory
+pressure: two cron runs overlap, a rate limit resets, a budget refills. Nothing here touches Redis:
+both aliases are in-memory caches.
+"""
+
+import ast
+from pathlib import Path
+from unittest import mock
+
+import pytest
+from django.core.cache import caches
+from django.test import RequestFactory, override_settings
+
+from building_blocks import cache as redis_cache
+
+ROOT = Path(__file__).resolve().parents[2]
+LEGACY = ("api", "utils", "mu_celery")
+
+# Operations that only make sense for state: an atomic claim (SETNX) or a counter.
+STATE_OPERATIONS = {"add", "incr", "decr", "lock"}
+
+LOCAL = {
+    "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "state-test-default"},
+    "state": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "state-test-state"},
+}
+
+
+def legacy_sources():
+    for package in LEGACY:
+        for path in sorted((ROOT / package).rglob("*.py")):
+            if "tests" in path.relative_to(ROOT).parts or path.name.startswith("test_"):
+                continue
+            yield path
+
+
+def default_cache_names(tree):
+    """Names bound to django.core.cache.cache in a module, wherever the import is."""
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "django.core.cache":
+            names |= {alias.asname or alias.name for alias in node.names if alias.name == "cache"}
+    return names
+
+
+def state_operations_on_the_default_cache():
+    found = []
+    for path in legacy_sources():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        names = default_cache_names(tree)
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+                continue
+            target = node.func.value
+            on_default = (isinstance(target, ast.Name) and target.id in names) or (
+                isinstance(target, ast.Subscript)
+                and isinstance(target.value, ast.Name)
+                and target.value.id == "caches"
+                and isinstance(target.slice, ast.Constant)
+                and target.slice.value == "default"
+            )
+            if on_default and node.func.attr in STATE_OPERATIONS:
+                found.append(f"{path.relative_to(ROOT)}:{node.lineno} {node.func.attr}")
+    return found
+
+
+def throttles_on_the_default_cache():
+    found = []
+    for path in legacy_sources():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ClassDef):
+                continue
+            bases = [getattr(base, "id", getattr(base, "attr", "")) for base in node.bases]
+            if not any(base.endswith("Throttle") for base in bases):
+                continue
+            assigns = {
+                target.id
+                for statement in node.body
+                if isinstance(statement, ast.Assign)
+                for target in statement.targets
+                if isinstance(target, ast.Name)
+            }
+            if "cache" not in assigns:
+                found.append(f"{path.relative_to(ROOT)}:{node.lineno} {node.name}")
+    return found
+
+
+def test_no_lock_counter_or_claim_uses_the_evictable_cache():
+    assert state_operations_on_the_default_cache() == []
+
+
+def test_every_throttle_counts_on_the_state_alias():
+    assert throttles_on_the_default_cache() == []
+
+
+def test_the_scan_sees_a_lock_on_the_default_cache(tmp_path, monkeypatch):
+    bad = tmp_path / "api" / "bad.py"
+    bad.parent.mkdir()
+    bad.write_text("def f():\n    from django.core.cache import cache\n    cache.add('lock', 1)\n", encoding="utf-8")
+    monkeypatch.setitem(globals(), "ROOT", tmp_path)
+
+    assert state_operations_on_the_default_cache() == ["api/bad.py:3 add"]
+
+
+# ── each moved call site ────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def local_caches():
+    with override_settings(CACHES=LOCAL):
+        yield caches["default"], caches["state"]
+        for alias in LOCAL:
+            caches[alias].clear()
+
+
+def test_the_push_budget_counts_on_state(local_caches):
+    from api.push import throttle
+
+    default, state = local_caches
+    now = 60 * 1000 + 5.0
+
+    assert throttle.reserve(3, 10, now=now) == 0
+    assert state.get(throttle._window_key(now)) == 3
+    assert default.get(throttle._window_key(now)) is None
+
+
+@pytest.mark.parametrize(
+    ("module", "task", "worker"),
+    [
+        ("mu_celery.org_aggregates_cron", "refresh_org_aggregates", "_refresh_org_aggregates"),
+        (
+            "mu_celery.learning_circle_aggregates_cron",
+            "refresh_learning_circle_aggregates",
+            "_refresh_learning_circle_aggregates",
+        ),
+    ],
+)
+def test_the_cron_locks_live_on_state(local_caches, module, task, worker):
+    import importlib
+
+    cron = importlib.import_module(module)
+    default, state = local_caches
+
+    with mock.patch.object(cron, worker, return_value=7):
+        default.set(cron.LOCK_KEY, "1")
+        assert getattr(cron, task)() == 7  # a key on the default cache isn't the lock
+
+        state.set(cron.LOCK_KEY, "1")
+        assert getattr(cron, task)() == -1
+
+
+def test_the_leaderboard_rebuild_lock_lives_on_state(local_caches):
+    from api.leaderboard import leaderboard_view
+
+    default, state = local_caches
+    seen = {}
+
+    def build():
+        seen["state"] = state.get("lock:board")
+        seen["default"] = default.get("lock:board")
+        return {"rows": []}
+
+    assert leaderboard_view.get_or_rebuild_leaderboard("board", build) == {"rows": []}
+    assert seen == {"state": "1", "default": None}
+    assert state.get("lock:board") is None  # released
+    assert default.get("board") == '{"rows": []}'  # the board itself is cache
+
+
+def test_the_external_api_rate_limit_counts_on_state(local_caches):
+    from api.common.external_api_views import rate_limit
+
+    default, state = local_caches
+    view = rate_limit(max_requests=2, time_window=60)(lambda self, request: "ok")
+    request = RequestFactory().get("/x", REMOTE_ADDR="203.0.113.9")
+
+    assert view(None, request) == "ok"
+    assert view(None, request) == "ok"
+    assert state.get("rate_limit_external_api_203.0.113.9") == 2
+    assert default.get("rate_limit_external_api_203.0.113.9") is None
+    assert view(None, request).status_code == 429
+
+
+def test_the_campus_details_throttle_counts_on_state():
+    from api.common.college_details_views import CampusDetailsRateThrottle
+
+    assert CampusDetailsRateThrottle.cache is redis_cache.state

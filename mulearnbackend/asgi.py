@@ -17,6 +17,7 @@ os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'mulearnbackend.settings')
 django.setup()
 
 from .routing import urlpatterns
+from building_blocks import cache as redis_roles
 
 application = ProtocolTypeRouter({
     'http': get_asgi_application(),
@@ -24,3 +25,6 @@ application = ProtocolTypeRouter({
             urlpatterns,
         )
 })
+
+# Warn once if the state Redis can evict locks, limits or queued tasks (issue 0071).
+redis_roles.warn_if_state_evicts()

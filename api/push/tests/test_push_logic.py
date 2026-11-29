@@ -210,7 +210,7 @@ def test_throttle_reserves_within_budget_then_waits():
     from django.core.cache.backends.locmem import LocMemCache
 
     local = LocMemCache("push-throttle-test", {})
-    with mock.patch.object(throttle, "cache", local):
+    with mock.patch.object(throttle, "state", local):
         t = 60 * 16_666_667 + 20.0  # 20 s into a minute
         assert throttle.reserve(600, 1000, now=t) == 0
         assert throttle.reserve(400, 1000, now=t) == 0

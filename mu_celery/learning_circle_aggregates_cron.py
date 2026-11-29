@@ -1,7 +1,7 @@
 import collections
 
 from celery import shared_task
-from django.core.cache import cache
+from building_blocks.cache import state
 from django.db.models import Sum
 
 from db.learning_circle import LearningCircle, UserCircleLink
@@ -10,7 +10,7 @@ from db.task import KarmaActivityLog
 BATCH_SIZE = 500
 
 # Same reasoning as mu_celery/org_aggregates_cron.py's LOCK_KEY/LOCK_TIMEOUT:
-# cache.add is an atomic SETNX, so only one worker holds the lock at a time;
+# state.add is an atomic SETNX on the non-evicting state alias, so only one worker holds the lock;
 # the timeout sits below the schedule interval so a crashed worker can't wedge it.
 LOCK_KEY = "learning_circle_aggregates_cron_lock"
 LOCK_TIMEOUT = 60 * 14
@@ -31,13 +31,13 @@ def refresh_learning_circle_aggregates():
     Safe to run repeatedly; returns the number of rows written, or -1 if a
     run was already in progress and this call skipped.
     """
-    if not cache.add(LOCK_KEY, "1", LOCK_TIMEOUT):
+    if not state.add(LOCK_KEY, "1", LOCK_TIMEOUT):
         return -1
 
     try:
         return _refresh_learning_circle_aggregates()
     finally:
-        cache.delete(LOCK_KEY)
+        state.delete(LOCK_KEY)
 
 
 def _refresh_learning_circle_aggregates():

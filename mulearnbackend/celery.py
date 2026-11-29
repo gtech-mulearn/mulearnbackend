@@ -2,6 +2,7 @@ import os
 import pkgutil
 
 from celery import Celery
+from celery.signals import worker_init
 from kombu import Queue
 
 import mu_celery
@@ -31,3 +32,11 @@ app.conf.task_routes = TASK_ROUTES
 
 # Load task modules from all registered Django apps.
 app.autodiscover_tasks()
+
+
+@worker_init.connect
+def check_state_redis(**kwargs):
+    """Warn once per worker if the state Redis, which holds the broker, can evict (issue 0071)."""
+    from building_blocks import cache as redis_roles
+
+    redis_roles.warn_if_state_evicts()

@@ -50,8 +50,8 @@ services:
     image: redis:7
     command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
 
-  # The backend reads one REDIS_HOST today (cache, Channels and the Celery broker), so it
-  # points here; redis-cache is used once the two are split (issue 0072).
+  # REDIS_HOST points here (Channels, the Celery broker and the state cache alias). The cache
+  # moves to redis-cache when REDIS_CACHE_URL is set (see .env.local.example).
   redis-state:
     image: redis:7
     command: ["redis-server", "--maxmemory-policy", "noeviction"]

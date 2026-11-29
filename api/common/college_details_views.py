@@ -8,9 +8,12 @@ from db.learning_circle import LearningCircle
 from utils.types import OrganizationType
 from api.dashboard.campus.serializers import CampusDetailsPublicSerializer
 from rest_framework.throttling import AnonRateThrottle
+from building_blocks.cache import state
 
 class CampusDetailsRateThrottle(AnonRateThrottle):
     rate = '60/minute'
+    # Throttle counters are state: DRF would keep them on the evictable default cache.
+    cache = state
 
 class CollegeDetailsAPI(APIView):
     throttle_classes = [CampusDetailsRateThrottle]

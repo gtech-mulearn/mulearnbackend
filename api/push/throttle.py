@@ -1,12 +1,12 @@
 """
-Global push send budget, shared by every Celery worker through the Redis
-cache: a fixed one-minute window counter. A chunk that would overrun the
+Global push send budget, shared by every Celery worker through the state
+Redis alias (building_blocks/cache.py; an evicted counter would refill the budget): a fixed one-minute window counter. A chunk that would overrun the
 budget is not sent; its task reschedules itself for the next window, so a big
 campaign spreads out instead of hammering FCM, Redis and the database.
 """
 import time
 
-from django.core.cache import cache
+from building_blocks.cache import state
 
 
 def _window_key(now: float) -> str:
@@ -21,15 +21,15 @@ def reserve(count: int, per_minute: int, now: float = None) -> int:
     now = time.time() if now is None else now
     key = _window_key(now)
     try:
-        cache.add(key, 0, timeout=120)
-        used = cache.incr(key, count)
+        state.add(key, 0, timeout=120)
+        used = state.incr(key, count)
     except Exception:
         # Redis down: send anyway rather than stall every push; FCM's own
         # quota still protects the provider.
         return 0
     if used > per_minute:
         try:
-            cache.decr(key, count)
+            state.decr(key, count)
         except Exception:
             pass
         return max(1, 60 - int(now % 60))

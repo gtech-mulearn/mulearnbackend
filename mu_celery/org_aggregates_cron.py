@@ -1,5 +1,5 @@
 from celery import shared_task
-from django.core.cache import cache
+from building_blocks.cache import state
 from django.db.models import Count, Sum
 from django.db.models.functions import Coalesce
 
@@ -10,9 +10,10 @@ BATCH_SIZE = 500
 # Guards against overlapping runs: this task is scheduled every 15 minutes
 # (settings.CELERY_BEAT_SCHEDULE), but a full-table scan can outlast that on a
 # large organization table, especially under the DB load this task exists to
-# reduce. `cache.add` is an atomic SETNX against Redis, so only one worker can
-# hold the lock at a time. The timeout is a safety net below the schedule
-# interval so a worker that crashes mid-run can't wedge the lock forever.
+# reduce. `state.add` is an atomic SETNX on the state Redis alias, which never
+# evicts, so only one worker can hold the lock at a time. The timeout is a
+# safety net below the schedule interval so a worker that crashes mid-run
+# can't wedge the lock forever.
 LOCK_KEY = "org_aggregates_cron_lock"
 LOCK_TIMEOUT = 60 * 14
 
@@ -32,13 +33,13 @@ def refresh_org_aggregates():
     Safe to run repeatedly; returns the number of rows written, or -1 if a run
     was already in progress and this call skipped.
     """
-    if not cache.add(LOCK_KEY, "1", LOCK_TIMEOUT):
+    if not state.add(LOCK_KEY, "1", LOCK_TIMEOUT):
         return -1
 
     try:
         return _refresh_org_aggregates()
     finally:
-        cache.delete(LOCK_KEY)
+        state.delete(LOCK_KEY)
 
 
 def _refresh_org_aggregates():
