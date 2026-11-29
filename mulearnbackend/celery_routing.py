@@ -4,7 +4,8 @@ Every task goes to a named queue, so a bulk job can't delay time-sensitive work.
 per queue family runs in deployed environments (issues 0078 and 0105). Until then, a worker
 started without -Q consumes every declared queue, which is what deployed workers do today.
 
-Routes are exact task names or one glob per mu_celery module, and no task may match two.
+Routes are exact task names or one glob per mu_celery module, and no task may match two. A task
+made with building_blocks.tasks.mu_task declares its queue itself and has no entry here.
 tests/architecture/test_task_routing.py fails when a registered task has no route.
 """
 
@@ -50,6 +51,15 @@ def matching_routes(task_name: str) -> list[str]:
     return [pattern for pattern in TASK_ROUTES if fnmatchcase(task_name, pattern)]
 
 
-def unrouted(task_names) -> list[str]:
-    """The task names no route matches. Celery's built-in tasks (celery.*) are ignored."""
-    return sorted(name for name in task_names if not name.startswith("celery.") and not matching_routes(name))
+def unrouted(task_names, own_queues=None) -> list[str]:
+    """The task names no route matches. Celery's built-in tasks (celery.*) are ignored.
+
+    ``own_queues`` maps the names of tasks that declare their own queue (MuTasks, made with
+    building_blocks.tasks.mu_task) to that queue; those tasks are routed by it.
+    """
+    own_queues = own_queues or {}
+    return sorted(
+        name
+        for name in task_names
+        if not name.startswith("celery.") and name not in own_queues and not matching_routes(name)
+    )

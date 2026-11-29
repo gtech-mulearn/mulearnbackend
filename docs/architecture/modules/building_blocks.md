@@ -43,6 +43,7 @@ Each package exposes a small API, for example:
 | `persistence` | `command` |
 | `messaging` | `outbox.publish`, `IntegrationEvent`, `consumer`, `subscribe` |
 | `http` | `get_client(name)` |
+| `tasks` | `mu_task(queue, *, idempotent)`, `MuTask`, `EtaTooFar` |
 | `cache` | `get_or_compute` |
 | `config` | `get(name)`, `config_check` |
 | `flags` | `declare`, `is_on` |
