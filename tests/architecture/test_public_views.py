@@ -2,9 +2,10 @@
 
 A public endpoint is a security decision, so each one is named, with its reason, in a file reviewers see
 change. The views are found by importing the root URLconf and every package under modules/, then
-collecting the PublicAPIView subclasses defined at the top level of a non-test module.
+collecting every PublicAPIView subclass that isn't defined in a test file.
 """
 
+import gc
 import importlib
 import pkgutil
 import sys
@@ -16,6 +17,7 @@ from django.conf import settings
 import modules
 from building_blocks.api import PublicAPIView
 
+ROOT = Path(__file__).resolve().parents[2]
 ALLOWLIST = Path(__file__).resolve().parent / "allowlists" / "public_views.txt"
 
 
@@ -48,8 +50,25 @@ def problems(public_views: set[str], allowlist: dict[str, str]) -> list[str]:
     return missing + stale
 
 
-def _is_test_module(module_name: str) -> bool:
-    return any(part in ("tests", "conftest") or part.startswith("test_") for part in module_name.split("."))
+def is_test_code(cls: type) -> bool:
+    """Whether ``cls`` is defined in a test file, judged by where its module's file is, not by its name.
+
+    Test files live in tests/ at the root, building_blocks/tests/ and modules/<module>/tests/ (the
+    layout in docs/architecture/04-module-rules.md). A class whose module has no file can't be placed,
+    so it counts as production code and must be listed.
+    """
+    path = getattr(sys.modules.get(cls.__module__), "__file__", None)
+    if path is None:
+        return False
+    try:
+        parts = Path(path).resolve().relative_to(ROOT).parts
+    except ValueError:
+        return False  # outside the repository: not one of its test files
+    return (
+        parts[:1] == ("tests",)
+        or parts[:2] == ("building_blocks", "tests")
+        or (parts[:1] == ("modules",) and len(parts) > 3 and parts[2] == "tests")
+    )
 
 
 def _subclasses(cls: type) -> set[type]:
@@ -59,19 +78,21 @@ def _subclasses(cls: type) -> set[type]:
     return found
 
 
-def public_views() -> set[str]:
-    """The dotted path of every PublicAPIView subclass in the routed code and under modules/."""
+def import_views() -> None:
+    """Import the routed code and every package under modules/, so their views exist."""
     importlib.import_module(settings.ROOT_URLCONF)
     for info in pkgutil.walk_packages(modules.__path__, prefix="modules."):
-        if not _is_test_module(info.name):
-            importlib.import_module(info.name)
-    found = set()
-    for cls in _subclasses(PublicAPIView):
-        module = sys.modules.get(cls.__module__)
-        # Classes made inside functions (tests do this) aren't module attributes, so they're skipped.
-        if module is not None and vars(module).get(cls.__name__) is cls and not _is_test_module(cls.__module__):
-            found.add(f"{cls.__module__}.{cls.__qualname__}")
-    return found
+        importlib.import_module(info.name)
+
+
+def public_views() -> set[str]:
+    """The dotted path of every PublicAPIView subclass that isn't test code.
+
+    Every subclass counts, wherever and however it is defined: nested in another class, made by a
+    factory and used only through as_view(), or with its name rebound afterwards.
+    """
+    import_views()
+    return {f"{cls.__module__}.{cls.__qualname__}" for cls in _subclasses(PublicAPIView) if not is_test_code(cls)}
 
 
 def test_every_public_view_is_listed_with_a_reason():
@@ -112,7 +133,87 @@ def test_a_class_listed_twice_is_refused():
         parse_allowlist("modules.x.Y: one\nmodules.x.Y: two\n")
 
 
-def test_test_modules_are_not_production_views():
-    assert _is_test_module("building_blocks.tests.test_api_views")
-    assert _is_test_module("tests.test_token_failure_parity")
-    assert not _is_test_module("modules.events.api.views")
+PLANTED = """
+from building_blocks.api import PublicAPIView
+
+
+class TopLevel(PublicAPIView):
+    public_reason = "Planted by the fitness test."
+
+
+class Outer:
+    class Inner(PublicAPIView):
+        public_reason = "Planted by the fitness test."
+
+
+def make():
+    class Made(PublicAPIView):
+        public_reason = "Planted by the fitness test."
+
+    return Made
+
+
+made_view = make().as_view()
+
+
+class Rebound(PublicAPIView):
+    public_reason = "Planted by the fitness test."
+
+
+Rebound = Rebound.as_view()
+
+
+def as_view(cls):
+    return cls.as_view()
+
+
+@as_view
+class Decorated(PublicAPIView):
+    public_reason = "Planted by the fitness test."
+"""
+
+PLANTED_VIEWS = {
+    "test_series.api.views.TopLevel",
+    "test_series.api.views.Outer.Inner",
+    "test_series.api.views.make.<locals>.Made",
+    "test_series.api.views.Rebound",
+    "test_series.api.views.Decorated",
+}
+
+
+@pytest.fixture
+def planted(tmp_path, monkeypatch):
+    """Public views in an importable package outside the repository, named like a test package."""
+    package = tmp_path / "test_series" / "api"
+    package.mkdir(parents=True)
+    for directory in (package.parent, package):
+        (directory / "__init__.py").write_text("", encoding="utf-8")
+    (package / "views.py").write_text(PLANTED, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    importlib.import_module("test_series.api.views")
+    yield
+    for name in [name for name in sys.modules if name == "test_series" or name.startswith("test_series.")]:
+        del sys.modules[name]
+    gc.collect()  # subclass lists hold weak references: drop the planted classes for later tests
+    assert not public_views() & PLANTED_VIEWS
+
+
+def test_planted_public_views_are_found_however_they_are_defined(planted):
+    assert PLANTED_VIEWS <= public_views()
+
+
+def test_planted_public_views_fail_the_allowlist(planted):
+    reported = problems(public_views(), parse_allowlist(ALLOWLIST.read_text(encoding="utf-8")))
+
+    assert {f"{name} is a PublicAPIView but isn't in public_views.txt" for name in PLANTED_VIEWS} <= set(reported)
+
+
+def test_public_views_defined_in_test_files_are_not_production_views():
+    from building_blocks.tests.test_api_views import Calendar
+    from tests.test_token_failure_parity import Public
+
+    assert is_test_code(Calendar)
+    assert is_test_code(Public)
+    assert (
+        not {"building_blocks.tests.test_api_views.Calendar", "tests.test_token_failure_parity.Public"} & public_views()
+    )

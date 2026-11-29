@@ -18,12 +18,64 @@ from rest_framework.views import APIView
 from building_blocks.api.authentication import RequireToken, TokenAuthentication
 from building_blocks.observability.context import current_request_id
 
+# Methods a subclass may not redefine: together they decide who gets in.
+GUARDED_METHODS = (
+    "get_permissions",
+    "check_permissions",
+    "get_authenticators",
+    "perform_authentication",
+    "initial",
+    "__init_subclass__",
+)
+
+
+def _is_public(cls) -> bool:
+    # By name, because PublicAPIView itself is checked while it is being defined, before its name is
+    # bound. Only a class in this module can match.
+    return any(base.__module__ == __name__ and base.__qualname__ == "PublicAPIView" for base in cls.__mro__)
+
+
+def _check_access_rule(cls) -> None:
+    """The import-time check: an early, readable error. The rule itself is enforced on every request.
+
+    A module-level function, not a method, so a subclass can't redefine it.
+    """
+    name = cls.__qualname__
+    for method in GUARDED_METHODS:
+        if method in cls.__dict__:
+            raise ImproperlyConfigured(f"{name} redefines {method}, which decides who may call it.")
+    if list(cls.authentication_classes) != [TokenAuthentication]:
+        raise ImproperlyConfigured(f"{name} changes authentication_classes: API views authenticate by token only.")
+    if _is_public(cls):
+        if cls.__module__ == __name__ and name == "PublicAPIView":
+            return  # the base itself
+        # Its own, not inherited: every public endpoint says why it is public.
+        reason = cls.__dict__.get("public_reason")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ImproperlyConfigured(
+                f"{name} is a PublicAPIView, so it must set public_reason: why anyone may call it."
+            )
+        return
+    permissions = cls.permission_classes
+    if (
+        not isinstance(permissions, list | tuple)
+        or not permissions
+        or permissions[0] is not RequireToken
+        or any(isinstance(p, type) and issubclass(p, AllowAny) for p in permissions)
+    ):
+        raise ImproperlyConfigured(
+            f"{name} could let anyone in: permission_classes must be a list or tuple that starts with "
+            "RequireToken and has no AllowAny. For a public endpoint, subclass PublicAPIView and set public_reason."
+        )
+
 
 class MuLearnAPIView(APIView):
-    """An endpoint for signed-in callers. ``request.user`` is a TokenUser with the caller's ``user_id``.
+    """An endpoint for token callers. ``request.user`` is a TokenUser with the caller's ``user_id``.
 
-    A view may add permission classes, keeping RequireToken first, but it can't drop authentication:
-    an empty ``permission_classes`` or AllowAny fails at import. Use PublicAPIView instead.
+    On every request the token is read by TokenAuthentication alone, whatever ``authentication_classes``
+    says, and RequireToken runs before the view's own permission classes, whatever those are. Only a
+    PublicAPIView skips RequireToken. A view may add permission classes after RequireToken; a subclass
+    that could let anyone in, or redefines how access is checked, fails at import.
     """
 
     # Set here, not taken from the project defaults, which still allow anyone (ADR-007, Phase 5).
@@ -32,16 +84,15 @@ class MuLearnAPIView(APIView):
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
-        cls._check_access_rule()
+        _check_access_rule(cls)
 
-    @classmethod
-    def _check_access_rule(cls):
-        permissions = list(cls.permission_classes)
-        if not permissions or AllowAny in permissions:
-            raise ImproperlyConfigured(
-                f"{cls.__qualname__} lets anyone in through permission_classes. "
-                "Subclass PublicAPIView and set public_reason instead."
-            )
+    def get_authenticators(self):
+        return [TokenAuthentication()]
+
+    def check_permissions(self, request):
+        if not isinstance(self, PublicAPIView) and not RequireToken().has_permission(request, self):
+            self.permission_denied(request)
+        super().check_permissions(request)
 
     def ok(self, data=None, status: int = 200) -> Response:
         """The success envelope, with ``data`` as its ``response``."""
@@ -69,14 +120,3 @@ class PublicAPIView(MuLearnAPIView):
 
     permission_classes = (AllowAny,)
     public_reason: str
-
-    @classmethod
-    def _check_access_rule(cls):
-        if cls.__module__ == __name__ and cls.__qualname__ == "PublicAPIView":
-            return  # the base itself, being defined: the name isn't bound yet
-        # Its own, not inherited: every public endpoint says why it is public.
-        reason = cls.__dict__.get("public_reason")
-        if not isinstance(reason, str) or not reason.strip():
-            raise ImproperlyConfigured(
-                f"{cls.__qualname__} is a PublicAPIView, so it must set public_reason: why anyone may call it."
-            )

@@ -10,12 +10,21 @@ from datetime import datetime, timedelta, timezone
 import jwt
 import pytest
 from django.conf import settings
+from django.core.checks.registry import registry
 from django.core.exceptions import ImproperlyConfigured
-from rest_framework.permissions import AllowAny, BasePermission
-from rest_framework.test import APIRequestFactory
+from rest_framework.authentication import BasicAuthentication, SessionAuthentication
+from rest_framework.permissions import (
+    AllowAny,
+    BasePermission,
+    IsAdminUser,
+    IsAuthenticated,
+    IsAuthenticatedOrReadOnly,
+)
+from rest_framework.test import APIRequestFactory, force_authenticate
 
 from building_blocks.api import MuLearnAPIView, PublicAPIView
 from building_blocks.api.authentication import RequireToken, TokenAuthentication, TokenUser
+from building_blocks.api.checks import check_token_validator
 from building_blocks.observability import context
 
 factory = APIRequestFactory()
@@ -135,6 +144,12 @@ def test_the_caller_is_a_token_user_with_only_an_id():
     assert not hasattr(user, "roles")
 
 
+def test_a_token_user_answers_the_attributes_drf_permissions_read():
+    user = TokenUser(user_id=USER_ID)
+
+    assert (user.is_active, user.is_staff, user.is_superuser) == (True, False, False)
+
+
 def test_authentication_and_permissions_are_explicit_not_the_project_defaults():
     assert list(MuLearnAPIView.authentication_classes) == [TokenAuthentication]
     assert list(MuLearnAPIView.permission_classes) == [RequireToken]
@@ -155,25 +170,174 @@ def test_a_view_may_add_a_permission_class():
     assert call(Guarded, f"Bearer {token()}").status_code == 403
 
 
-@pytest.mark.parametrize("permissions", [[], (), [AllowAny], [RequireToken, AllowAny]])
-def test_a_view_cannot_become_public_except_through_public_api_view(permissions):
-    with pytest.raises(ImproperlyConfigured, match="PublicAPIView"):
-
-        class Sneaky(MuLearnAPIView):
-            permission_classes = permissions
-
-
-def test_a_view_without_authentication_classes_still_refuses_anonymous_callers():
-    class NoAuthenticators(MuLearnAPIView):
-        authentication_classes = []
+def test_an_admin_only_view_refuses_a_token_user_instead_of_crashing():
+    class AdminsOnly(MuLearnAPIView):
+        permission_classes = [RequireToken, IsAdminUser]
 
         def get(self, request):
             return self.ok()
 
-    assert call(NoAuthenticators).data == legacy_failure("Invalid token header")
-    # A valid token is never read without an authenticator, so the call is refused, not let through.
-    refused = call(NoAuthenticators, f"Bearer {token()}")
-    assert (refused.status_code, refused.data["code"]) == (403, "forbidden")
+    response = call(AdminsOnly, f"Bearer {token()}")
+
+    assert (response.status_code, response.data["code"]) == (403, "forbidden")
+
+
+# The access rule: nothing but PublicAPIView lets an anonymous caller in. Each way of opening a view is
+# refused at import, and, set after the class exists (which no import check can see), refused at request time.
+
+
+class AlwaysYes(BasePermission):
+    """Stands in for any permission that allows on its own, such as a policy check without RequireToken."""
+
+    def has_permission(self, request, view):
+        return True
+
+
+class AllowAnyToo(AllowAny):
+    pass
+
+
+OPENING_PERMISSIONS = {
+    "empty list": lambda: [],
+    "empty tuple": lambda: (),
+    "AllowAny": lambda: [AllowAny],
+    "AllowAny after RequireToken": lambda: [RequireToken, AllowAny],
+    "a subclass of AllowAny": lambda: [AllowAnyToo],
+    "IsAuthenticatedOrReadOnly": lambda: [IsAuthenticatedOrReadOnly],
+    "IsAuthenticated": lambda: [IsAuthenticated],
+    "AllowAny | RequireToken": lambda: [AllowAny | RequireToken],
+    "a permission that always allows": lambda: [AlwaysYes],
+    "RequireToken not first": lambda: [AlwaysYes, RequireToken],
+    "a generator": lambda: (permission for permission in [RequireToken]),
+}
+
+
+@pytest.mark.parametrize("make", OPENING_PERMISSIONS.values(), ids=OPENING_PERMISSIONS.keys())
+def test_permissions_that_could_open_a_view_fail_at_import(make):
+    with pytest.raises(ImproperlyConfigured, match="PublicAPIView"):
+
+        class Sneaky(MuLearnAPIView):
+            permission_classes = make()
+
+
+@pytest.mark.parametrize("make", OPENING_PERMISSIONS.values(), ids=OPENING_PERMISSIONS.keys())
+def test_permissions_set_after_import_still_refuse_an_anonymous_caller(make):
+    class Sneaky(MuLearnAPIView):
+        def get(self, request):
+            return self.ok()
+
+    Sneaky.permission_classes = make()
+
+    response = call(Sneaky)
+
+    assert response.status_code == 403
+    assert response.data == legacy_failure("Invalid token header")
+
+
+def test_a_get_permissions_set_after_import_still_refuses_an_anonymous_caller():
+    class Sneaky(MuLearnAPIView):
+        def get(self, request):
+            return self.ok()
+
+    Sneaky.get_permissions = lambda self: [AllowAny()]
+    Sneaky.public_reason = "Set after import; it makes nothing public."
+
+    assert call(Sneaky).data == legacy_failure("Invalid token header")
+    assert call(Sneaky, f"Bearer {token()}").status_code == 200
+
+
+GUARDED_METHODS = [
+    "get_permissions",
+    "check_permissions",
+    "get_authenticators",
+    "perform_authentication",
+    "initial",
+    "__init_subclass__",
+]
+
+
+@pytest.mark.parametrize("name", GUARDED_METHODS)
+def test_a_view_cannot_redefine_how_access_is_checked(name):
+    with pytest.raises(ImproperlyConfigured, match=name):
+        type("Sneaky", (MuLearnAPIView,), {name: lambda *args, **kwargs: None})
+
+
+def test_a_view_cannot_switch_the_import_check_off():
+    with pytest.raises(ImproperlyConfigured, match="PublicAPIView"):
+
+        class Sneaky(MuLearnAPIView):
+            permission_classes = [AllowAny]
+
+            @classmethod
+            def _check_access_rule(cls):
+                return None
+
+
+@pytest.mark.parametrize(
+    "authenticators",
+    [[], [BasicAuthentication], [SessionAuthentication], [TokenAuthentication, SessionAuthentication]],
+    ids=["none", "basic", "session", "token and session"],
+)
+@pytest.mark.parametrize("base", [MuLearnAPIView, PublicAPIView], ids=["MuLearnAPIView", "PublicAPIView"])
+def test_a_view_cannot_change_its_authenticators(base, authenticators):
+    body = {"authentication_classes": authenticators, "public_reason": "Checked for its authenticators."}
+
+    with pytest.raises(ImproperlyConfigured, match="authentication_classes"):
+        type("Sneaky", (base,), body)
+
+
+def test_restating_the_token_authenticator_is_allowed():
+    class Restated(MuLearnAPIView):
+        authentication_classes = [TokenAuthentication]
+
+    assert Restated.authentication_classes == [TokenAuthentication]
+
+
+class SignedInDjangoUser:
+    """A Django auth user, as session or basic authentication would put on the request."""
+
+    is_authenticated = True
+    is_anonymous = False
+    is_active = True
+    is_staff = True
+    is_superuser = True
+    pk = 1
+
+
+def test_authenticators_set_after_import_are_ignored():
+    class Sneaky(MuLearnAPIView):
+        def get(self, request):
+            return self.ok()
+
+    Sneaky.authentication_classes = [SessionAuthentication]
+    request = factory.get("/test/")
+    request.user = SignedInDjangoUser()  # what AuthenticationMiddleware sets for a session
+
+    response = Sneaky.as_view()(request)
+
+    assert response.status_code == 403
+    assert response.data == legacy_failure("Invalid token header")
+
+
+def test_an_authenticated_user_that_is_not_a_token_user_is_refused():
+    request = factory.get("/test/")
+    force_authenticate(request, user=SignedInDjangoUser())
+
+    response = Profile.as_view()(request)
+
+    assert response.status_code == 403
+    assert response.data == legacy_failure("Invalid token header")
+
+
+def test_a_view_without_authenticators_set_after_import_still_reads_the_token():
+    class Sneaky(MuLearnAPIView):
+        def get(self, request):
+            return self.ok()
+
+    Sneaky.authentication_classes = []
+
+    assert call(Sneaky).data == legacy_failure("Invalid token header")
+    assert call(Sneaky, f"Bearer {token()}").status_code == 200
 
 
 def test_a_missing_validator_setting_fails_closed(settings):
@@ -183,13 +347,46 @@ def test_a_missing_validator_setting_fails_closed(settings):
         call(Profile, f"Bearer {token()}")
 
 
-def test_a_validator_that_names_no_user_authenticates_nobody(settings):
+def test_a_validator_that_names_no_user_gets_the_legacy_token_failure(settings):
     settings.API_TOKEN_VALIDATOR = "building_blocks.tests.token_validators.no_user_id"
 
     response = call(Profile, f"Bearer {token()}")
 
-    assert response.status_code == 401
-    assert response.data["hasError"] is True
+    assert response.status_code == 403
+    assert response.data == legacy_failure("Token Expired or Invalid")
+
+
+# The system check: a bad API_TOKEN_VALIDATOR fails at startup, not on the first request.
+
+
+def test_the_configured_validator_passes_the_system_check():
+    assert check_token_validator(None) == []
+
+
+def test_the_system_check_is_registered():
+    assert check_token_validator in registry.get_checks()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [None, "", "building_blocks.tests.token_validators.missing", "no.such.module.validate", "building_blocks.api"],
+    ids=["unset", "empty", "missing name", "missing module", "not a dotted function path"],
+)
+def test_a_bad_validator_setting_fails_the_system_check(settings, value):
+    if value is None:
+        del settings.API_TOKEN_VALIDATOR
+    else:
+        settings.API_TOKEN_VALIDATOR = value
+
+    errors = check_token_validator(None)
+
+    assert [error.id for error in errors] == ["building_blocks.E001"]
+
+
+def test_a_validator_that_is_not_callable_fails_the_system_check(settings):
+    settings.API_TOKEN_VALIDATOR = "building_blocks.tests.token_validators.NOT_CALLABLE"
+
+    assert [error.id for error in check_token_validator(None)] == ["building_blocks.E001"]
 
 
 # PublicAPIView: an explicit, reasoned opt-out.

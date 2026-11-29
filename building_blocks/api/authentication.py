@@ -5,10 +5,13 @@ The token check itself isn't here. ``settings.API_TOKEN_VALIDATOR`` names a func
 clients refresh on (401 or 403 with ``statusCode 1000``, docs/architecture/07-api-standards.md). Today it
 names the legacy check, through the adapter in utils/token_validation.py, so new views fail a token
 exactly as legacy views do. building_blocks never imports legacy code, so the function is named in
-settings rather than imported. When token validation moves here, only the setting changes.
+settings rather than imported. When token validation moves here, only the setting changes. A system
+check (building_blocks/api/checks.py) fails startup when the setting doesn't name a function.
 
 The caller is a ``TokenUser``: a user id and nothing else. Authorization never reads the token's
 claims; it reads verified grants (ADR-007, docs/architecture/08-auth-and-permissions.md).
+
+Changes to this file need two reviewers (scripts/two_reviewers.py).
 """
 
 from dataclasses import dataclass
@@ -28,11 +31,18 @@ VALIDATOR_SETTING = "API_TOKEN_VALIDATOR"
 
 @dataclass(frozen=True)
 class TokenUser:
-    """The signed-in caller of a MuLearnAPIView, as ``request.user``."""
+    """The signed-in caller of a MuLearnAPIView, as ``request.user``.
+
+    It answers the attributes DRF's permissions read; it is never staff or a superuser, because access
+    comes from verified grants, not from flags on the caller.
+    """
 
     user_id: str
     is_authenticated = True
     is_anonymous = False
+    is_active = True
+    is_staff = False
+    is_superuser = False
 
     @property
     def pk(self) -> str:
@@ -40,8 +50,21 @@ class TokenUser:
         return self.user_id
 
 
+class TokenFailure(exceptions.ValidationError):
+    """A token failure in the legacy shape: 403 with ``statusCode 1000``, which old clients refresh on.
+
+    A ValidationError with a status other than 400, as utils.exception.UnauthorizedAccessException is,
+    so the exception handler passes it through unchanged for every view.
+    """
+
+    status_code = 403
+
+    def __init__(self, message: str):
+        self.detail = {"hasError": True, "message": {"general": [message]}, "statusCode": 1000}
+
+
 @lru_cache(maxsize=4)
-def _load(path: str):
+def load_validator(path: str):
     return import_string(path)
 
 
@@ -50,7 +73,11 @@ def validate_token(request) -> str:
     path = getattr(settings, VALIDATOR_SETTING, None)
     if not path:
         raise ImproperlyConfigured(f"settings.{VALIDATOR_SETTING} must name the token validator function.")
-    return _load(path)(request)
+    user_id = load_validator(path)(request)
+    if not user_id:
+        # The legacy check's own message for a token without a user id.
+        raise TokenFailure("Token Expired or Invalid")
+    return str(user_id)
 
 
 class TokenAuthentication(BaseAuthentication):
@@ -64,22 +91,24 @@ class TokenAuthentication(BaseAuthentication):
         if not get_authorization_header(request):
             return None
         user_id = validate_token(request)
-        if not user_id:
-            raise exceptions.AuthenticationFailed()
-        bind_user_id(str(user_id))
-        return TokenUser(user_id=str(user_id)), None
+        bind_user_id(user_id)
+        return TokenUser(user_id=user_id), None
 
     def authenticate_header(self, request):
         return 'Bearer realm="api"'
 
 
 class RequireToken(BasePermission):
-    """Signed-in callers only. An anonymous caller gets the validator's own token failure."""
+    """Token callers only. Anyone else gets the validator's own token failure.
+
+    Only a TokenUser passes: a user another authenticator put on the request (a Django session or basic
+    authentication user) is not a token caller.
+    """
 
     def has_permission(self, request, view):
-        if request.user and request.user.is_authenticated:
+        if isinstance(request.user, TokenUser):
             return True
-        # Not authenticated: let the validator raise its failure (for a missing header, the legacy
-        # "Invalid token header" one). Should it accept the request anyway, it is still refused.
+        # Let the validator raise its failure (for a missing header, the legacy "Invalid token header"
+        # one). Should it accept the request anyway, the request is still refused.
         validate_token(request)
         return False
