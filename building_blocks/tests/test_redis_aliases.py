@@ -38,8 +38,9 @@ def read_settings(**env):
         "'results': s.CELERY_RESULT_BACKEND, 'channels': s.CHANNEL_LAYERS}))"
     )
     environment = {**os.environ, "DATABASE_ENGINE": "django.db.backends.sqlite3", "DATABASE_NAME": ":memory:"}
+    # Empty, not removed: removed, decouple would fall back to a developer's .env. Empty means the default.
     for name in ("REDIS_CACHE_URL", "REDIS_STATE_URL"):
-        environment.pop(name, None)
+        environment[name] = ""
     environment.update(env)
     result = subprocess.run([sys.executable, "-c", script], cwd=ROOT, env=environment, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
@@ -223,3 +224,35 @@ def test_celery_workers_check_the_state_instance_at_startup(monkeypatch):
     worker_init.send(sender=None)
 
     assert calls == ["worker", "worker"]
+
+
+# ── review fixes ────────────────────────────────────────────────────────────
+
+
+def test_a_failing_cache_is_a_miss_but_a_failing_state_store_is_an_error():
+    # ADR-043: the default cache treats a down Redis as a miss; locks and limits must never.
+    aliases = redis_cache.redis_caches("redis://c:6379/1", "redis://s:6379/2")
+
+    assert aliases["default"]["OPTIONS"]["IGNORE_EXCEPTIONS"] is True
+    assert "IGNORE_EXCEPTIONS" not in aliases["state"]["OPTIONS"]
+
+
+class EmptyConfigRedis:
+    """A managed Redis that answers CONFIG GET with nothing instead of an error."""
+
+    def config_get(self, name):
+        return {}
+
+
+def test_an_empty_policy_reply_is_unknown_not_a_warning(caplog):
+    with caplog.at_level(logging.INFO, logger="building_blocks.cache"):
+        assert redis_cache.warn_if_state_evicts(EmptyConfigRedis()) is None
+
+    assert not [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("Couldn't read maxmemory-policy" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("raw", ["redis://:secret@", "rediss://", "redis:///2"])
+def test_a_redis_url_without_a_host_is_refused(raw):
+    with pytest.raises(ConfigError):
+        config.parse(Setting("REDIS_STATE_URL", RedisURL, secret=True), raw)

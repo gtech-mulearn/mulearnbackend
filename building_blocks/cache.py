@@ -9,6 +9,12 @@
 Use ``state`` (below) for anything whose loss is a security or correctness problem; plain
 ``django.core.cache.cache`` is the evictable one. Unset, both URLs point at today's Redis
 (``REDIS_HOST``/``REDIS_PORT``, databases 1 and 2), so nothing moves until they're set.
+
+A down or slow cache Redis is a miss (``IGNORE_EXCEPTIONS`` on ``default``); a down state Redis is
+an error, because a lock or a limit that silently does nothing is worse than a failed request.
+
+Never call ``state.clear()``: django-redis clears with FLUSHDB, which ignores the key prefix, and
+the state database also holds the Celery broker's queues.
 """
 
 import logging
@@ -41,24 +47,22 @@ def default_state_url(host: str, port: int) -> str:
     return f"redis://{host}:{port}/{LEGACY_STATE_DB}"
 
 
-def _redis_alias(location: str, prefix: str) -> dict:
-    return {
-        "BACKEND": "django_redis.cache.RedisCache",
-        "LOCATION": location,
-        "KEY_PREFIX": prefix,
-        "OPTIONS": {
-            "CLIENT_CLASS": "django_redis.client.DefaultClient",
-            "SOCKET_CONNECT_TIMEOUT": SOCKET_CONNECT_TIMEOUT,
-            "SOCKET_TIMEOUT": SOCKET_TIMEOUT,
-        },
+def _redis_alias(location: str, prefix: str, *, miss_on_error: bool) -> dict:
+    options = {
+        "CLIENT_CLASS": "django_redis.client.DefaultClient",
+        "SOCKET_CONNECT_TIMEOUT": SOCKET_CONNECT_TIMEOUT,
+        "SOCKET_TIMEOUT": SOCKET_TIMEOUT,
     }
+    if miss_on_error:
+        options["IGNORE_EXCEPTIONS"] = True
+    return {"BACKEND": "django_redis.cache.RedisCache", "LOCATION": location, "KEY_PREFIX": prefix, "OPTIONS": options}
 
 
 def redis_caches(cache_url: str, state_url: str) -> dict:
     """The CACHES setting: the evictable ``default`` alias and the ``state`` alias."""
     return {
-        "default": _redis_alias(cache_url, CACHE_KEY_PREFIX),
-        STATE_ALIAS: _redis_alias(state_url, STATE_KEY_PREFIX),
+        "default": _redis_alias(cache_url, CACHE_KEY_PREFIX, miss_on_error=True),
+        STATE_ALIAS: _redis_alias(state_url, STATE_KEY_PREFIX, miss_on_error=False),
     }
 
 
@@ -91,6 +95,10 @@ def warn_if_state_evicts(client=None):
         return None
     if isinstance(policy, bytes):
         policy = policy.decode()
+    if not policy:
+        # Some managed services answer CONFIG GET with nothing rather than an error.
+        logger.info("Couldn't read maxmemory-policy from the state Redis (empty reply); it wasn't checked.")
+        return None
     if policy != REQUIRED_STATE_POLICY:
         logger.warning(
             "The state Redis (REDIS_STATE_URL) runs with maxmemory-policy %s, not %s: under memory "

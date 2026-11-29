@@ -17,6 +17,10 @@ from building_blocks import cache as redis_cache
 
 ROOT = Path(__file__).resolve().parents[2]
 LEGACY = ("api", "utils", "mu_celery")
+# New code is scanned too, so a lock or limiter can't regress there either.
+SCANNED = (*LEGACY, "building_blocks", "modules")
+# DRF throttles that count on the default cache unless a subclass sets ``cache``.
+DRF_DEFAULT_CACHE_THROTTLES = {"AnonRateThrottle", "UserRateThrottle", "ScopedRateThrottle", "SimpleRateThrottle"}
 
 # Operations that only make sense for state: an atomic claim (SETNX) or a counter.
 STATE_OPERATIONS = {"add", "incr", "decr", "lock"}
@@ -28,7 +32,9 @@ LOCAL = {
 
 
 def legacy_sources():
-    for package in LEGACY:
+    for package in SCANNED:
+        if not (ROOT / package).is_dir():
+            continue
         for path in sorted((ROOT / package).rglob("*.py")):
             if "tests" in path.relative_to(ROOT).parts or path.name.startswith("test_"):
                 continue
@@ -70,21 +76,39 @@ def throttles_on_the_default_cache():
     for path in legacy_sources():
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
+            # A DRF throttle used directly: throttle_classes = [AnonRateThrottle].
+            if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "throttle_classes" for t in node.targets
+            ):
+                for element in getattr(node.value, "elts", []):
+                    name = getattr(element, "id", getattr(element, "attr", ""))
+                    if name in DRF_DEFAULT_CACHE_THROTTLES:
+                        found.append(f"{path.relative_to(ROOT)}:{node.lineno} throttle_classes uses {name}")
             if not isinstance(node, ast.ClassDef):
                 continue
             bases = [getattr(base, "id", getattr(base, "attr", "")) for base in node.bases]
             if not any(base.endswith("Throttle") for base in bases):
                 continue
-            assigns = {
-                target.id
+            cache_values = [
+                statement.value
                 for statement in node.body
                 if isinstance(statement, ast.Assign)
-                for target in statement.targets
-                if isinstance(target, ast.Name)
-            }
-            if "cache" not in assigns:
+                and any(isinstance(t, ast.Name) and t.id == "cache" for t in statement.targets)
+            ]
+            # No cache of its own, or one pointed back at the default cache, counts on default.
+            if not cache_values or any(_is_default_cache(value) for value in cache_values):
                 found.append(f"{path.relative_to(ROOT)}:{node.lineno} {node.name}")
     return found
+
+
+def _is_default_cache(value):
+    return (
+        isinstance(value, ast.Subscript)
+        and isinstance(value.value, ast.Name)
+        and value.value.id == "caches"
+        and isinstance(value.slice, ast.Constant)
+        and value.slice.value == "default"
+    )
 
 
 def test_no_lock_counter_or_claim_uses_the_evictable_cache():
@@ -186,3 +210,42 @@ def test_the_campus_details_throttle_counts_on_state():
     from api.common.college_details_views import CampusDetailsRateThrottle
 
     assert CampusDetailsRateThrottle.cache is redis_cache.state
+
+
+# ── review fixes: the ratchet covers new code and DRF's built-in throttles ──
+
+
+def test_the_scan_covers_new_code_too():
+    assert {"building_blocks", "modules"} <= set(SCANNED)
+
+
+def test_the_scan_sees_a_drf_throttle_used_directly(tmp_path, monkeypatch):
+    view = tmp_path / "api" / "views.py"
+    view.parent.mkdir()
+    view.write_text(
+        "from rest_framework.throttling import AnonRateThrottle\nclass V:\n    throttle_classes = [AnonRateThrottle]\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setitem(globals(), "ROOT", tmp_path)
+
+    assert throttles_on_the_default_cache() == ["api/views.py:3 throttle_classes uses AnonRateThrottle"]
+
+
+def test_the_scan_sees_a_throttle_pointed_at_the_default_cache(tmp_path, monkeypatch):
+    view = tmp_path / "api" / "views.py"
+    view.parent.mkdir()
+    view.write_text(
+        "from django.core.cache import caches\nfrom rest_framework.throttling import AnonRateThrottle\n"
+        "class T(AnonRateThrottle):\n    cache = caches['default']\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setitem(globals(), "ROOT", tmp_path)
+
+    assert throttles_on_the_default_cache() == ["api/views.py:3 T"]
+
+
+def test_drf_settings_name_no_built_in_throttle():
+    from django.conf import settings
+
+    configured = settings.REST_FRAMEWORK.get("DEFAULT_THROTTLE_CLASSES", ())
+    assert not [name for name in configured if name.rsplit(".", 1)[-1] in DRF_DEFAULT_CACHE_THROTTLES]

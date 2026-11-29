@@ -104,7 +104,9 @@ def parse(setting: Setting, raw: str):
         if raw == "":
             return raw
         parts = urlsplit(raw.strip())
-        if parts.scheme in _REDIS_SCHEMES and (parts.netloc or (parts.scheme == "unix" and parts.path)):
+        # A host is required: "redis://:password@" has a netloc but no host, and redis-py would
+        # silently connect to localhost.
+        if parts.scheme in _REDIS_SCHEMES and (parts.hostname or (parts.scheme == "unix" and parts.path)):
             return raw
         raise ConfigError(
             f"{setting.name} must be a redis://, rediss:// or unix:// URL, for example redis://host:6379/1"
