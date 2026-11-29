@@ -20,17 +20,24 @@ What a MuTask gets:
   other exception fails the task at once.
 - If not idempotent: the message is acknowledged before the task runs and the task never retries
   (it can't list autoretry_for or call self.retry), so it runs at most once.
-- apply_async (and so delay) raises EtaTooFar for an eta or countdown more than half the broker's
-  visibility timeout away: Redis would deliver such a message again before it runs. Store a due
-  row and let a scheduled task pick it up instead.
+- apply_async (and so delay, signatures, groups and retry countdowns) raises EtaTooFar for an eta
+  or countdown that the broker can't hold safely: more than half the visibility timeout away, or
+  so far away that the delay plus the task's hard time limit plus RUN_MARGIN passes the timeout.
+  Redis counts the timeout from delivery, so such a message would be delivered again and a second
+  copy would run. Store a due row and let a scheduled task pick it up instead. Later links of a
+  chain are checked when the worker sends them; app.send_task bypasses the guard (don't use it).
+- A retry can lower max_retries but never raise it above MAX_RETRIES.
 
 The visibility timeout is CELERY_VISIBILITY_TIMEOUT (mulearnbackend/config_settings.py), which
 settings.py passes to the broker. The guard reads it from the Celery app's configuration.
+
+Workers running MuTasks should use worker_prefetch_multiplier=1 (Celery's advice with acks_late):
+prefetched messages are delivered, so they count against the visibility timeout while they wait
+behind a long task. The worker groups set this (issue 0064's deployment work).
 """
 
-from datetime import datetime
-
 from celery import Task, shared_task
+from dateutil.parser import isoparse
 
 from building_blocks import clock
 
@@ -54,8 +61,13 @@ RETRY_BACKOFF_MAX = 600
 
 # Kombu's Redis transport uses one hour when no visibility_timeout is configured.
 DEFAULT_VISIBILITY_TIMEOUT = 3600
-# A task must finish within the visibility timeout, or Redis delivers it again while it runs.
-MIN_VISIBILITY_TIMEOUT = max(hard for _, hard in QUEUE_TIME_LIMITS.values()) + 60
+# Redis counts the visibility timeout from delivery. An eta message is delivered at once and waits
+# unacknowledged until its eta; an acks_late task then stays unacknowledged while it runs. So the
+# delay plus the task's hard time limit, plus this margin (kombu checks every 10 s), must fit inside
+# the timeout, or Redis delivers the message again and a second copy runs alongside the first.
+RUN_MARGIN = 60
+# The longest task must at least fit with no delay at all.
+MIN_VISIBILITY_TIMEOUT = max(hard for _, hard in QUEUE_TIME_LIMITS.values()) + RUN_MARGIN
 
 # Set by mu_task from the queue and idempotency; a task can't pass them.
 _FIXED_OPTIONS = (
@@ -87,7 +99,8 @@ def _delay_seconds(countdown, eta) -> float:
         delays.append(float(countdown))
     if eta is not None:
         if isinstance(eta, str):
-            eta = datetime.fromisoformat(eta)
+            # isoparse also reads a trailing "Z", which fromisoformat refuses on Python 3.10.
+            eta = isoparse(eta)
         if eta.tzinfo is None or eta.utcoffset() is None:
             raise ValueError(f"eta {eta!r} is naive: pass an aware datetime, such as clock.now() + timedelta(...).")
         delays.append((eta - clock.now()).total_seconds())
@@ -112,10 +125,13 @@ class MuTask(Task):
     ):
         delay = _delay_seconds(options.get("countdown"), options.get("eta"))
         timeout = visibility_timeout(self._get_app())
-        if delay > timeout / 2:
+        # ADR-042: at most half the timeout; and the delay plus the run time must fit inside it.
+        allowed = min(timeout / 2, timeout - self.time_limit - RUN_MARGIN)
+        if delay > allowed:
             raise EtaTooFar(
-                f"{self.name} would run {delay:.0f} s from now, more than half the broker's visibility timeout "
-                f"({timeout} s), so Redis would deliver it again before it runs. Store a due row and let a "
+                f"{self.name} would start {delay:.0f} s from now and may run for {self.time_limit} s, but the "
+                f"broker's visibility timeout is {timeout} s, so it may wait at most {max(allowed, 0):.0f} s. "
+                "Otherwise Redis delivers it again and a second copy runs. Store a due row and let a "
                 "scheduled task pick it up instead."
             )
         return super().apply_async(args, kwargs, task_id, producer, link, link_error, shadow, **options)
@@ -123,6 +139,9 @@ class MuTask(Task):
     def retry(self, *args, **kwargs):
         if not self.idempotent:
             raise RuntimeError(f"{self.name} isn't idempotent, so it can't retry: a retry could repeat its effect.")
+        cap = kwargs.get("max_retries")
+        if cap is not None and (isinstance(cap, bool) or not isinstance(cap, int) or cap > MAX_RETRIES):
+            raise ValueError(f"{self.name}: retries are capped at {MAX_RETRIES}, so max_retries must be at most 5.")
         return super().retry(*args, **kwargs)
 
 

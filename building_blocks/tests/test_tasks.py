@@ -36,6 +36,11 @@ def send_once():
     raise DependencyUnavailable()
 
 
+@mu_task("default", idempotent=True)
+def quick():
+    return "quick"
+
+
 @mu_task("bulk", idempotent=True)
 def bulk_job():
     return "bulk"
@@ -87,6 +92,16 @@ def test_every_queue_has_time_limits_with_the_soft_one_first():
 
 def test_a_task_can_shorten_its_limits_and_retries():
     assert (tuned.soft_time_limit, tuned.time_limit, tuned.max_retries) == (10, 20, 2)
+
+
+def test_the_message_goes_to_the_declared_queue(monkeypatch):
+    sent = {}
+    monkeypatch.setattr(current_app, "send_task", lambda name, *args, **kwargs: sent.update(kwargs, name=name))
+
+    bulk_job.apply_async()
+
+    assert sent["name"] == bulk_job.name
+    assert sent["queue"] == "bulk"
 
 
 def test_the_route_is_the_declared_queue():
@@ -216,6 +231,13 @@ def test_a_task_that_isnt_idempotent_cant_declare_retries():
         mu_task("default", idempotent=False, autoretry_for=(DependencyUnavailable,))
 
 
+def test_a_retry_cant_raise_the_retry_cap():
+    task = instance(flaky)
+
+    with pytest.raises(ValueError, match="at most 5"):
+        task.retry(max_retries=50)
+
+
 def test_a_task_that_isnt_idempotent_cant_retry_by_hand():
     with pytest.raises(RuntimeError, match="idempotent"):
         instance(send_once).retry(exc=DependencyUnavailable())
@@ -264,6 +286,15 @@ def test_a_far_eta_given_as_text_raises():
         bulk_job.apply_async(eta=(clock.now() + timedelta(hours=10)).isoformat())
 
 
+def test_an_eta_text_ending_in_z_is_read_as_utc(eager):
+    soon = (datetime.now(timezone.utc) + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    far = (datetime.now(timezone.utc) + timedelta(hours=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    assert bulk_job.apply_async(eta=soon).get() == "bulk"
+    with pytest.raises(EtaTooFar):
+        bulk_job.apply_async(eta=far)
+
+
 def test_a_naive_eta_is_refused():
     with pytest.raises(ValueError, match="naive"):
         bulk_job.apply_async(eta=datetime.utcnow() + timedelta(seconds=10))  # noqa: DTZ003
@@ -277,17 +308,35 @@ def test_a_short_delay_is_sent(eager):
 
 
 def test_the_limit_is_half_the_configured_visibility_timeout(eager, visibility):
-    visibility(600)
+    # A short task (default queue, 300 s hard limit): half the timeout is the tighter bound.
+    visibility(1200)
 
-    assert bulk_job.apply_async(countdown=300).get() == "bulk"
-    with pytest.raises(EtaTooFar, match="600"):
-        bulk_job.apply_async(countdown=301)
+    assert quick.apply_async(countdown=600).get() == "quick"
+    with pytest.raises(EtaTooFar, match="1200"):
+        quick.apply_async(countdown=601)
     with pytest.raises(EtaTooFar):
-        bulk_job.apply_async(eta=datetime.now(timezone.utc) + timedelta(seconds=400))
+        quick.apply_async(eta=datetime.now(timezone.utc) + timedelta(seconds=700))
 
     visibility(48 * 60 * 60)
 
-    assert bulk_job.apply_async(countdown=10 * 60 * 60).get() == "bulk"
+    assert quick.apply_async(countdown=10 * 60 * 60).get() == "quick"
+
+
+def test_the_delay_plus_the_run_time_must_fit_in_the_visibility_timeout(eager, visibility):
+    # Redis counts from delivery: an eta message waits unacknowledged, then (acks_late) stays so
+    # while it runs. A bulk task may run 1800 s, so at 3600 s it may wait at most 3600 - 1800 - 60.
+    visibility(3600)
+
+    assert bulk_job.apply_async(countdown=1740).get() == "bulk"
+    with pytest.raises(EtaTooFar, match="1800"):
+        bulk_job.apply_async(countdown=1741)
+
+
+def test_a_task_that_cant_finish_within_the_timeout_is_refused_even_without_a_delay(eager, visibility):
+    visibility(1000)
+
+    with pytest.raises(EtaTooFar):
+        bulk_job.apply_async()
 
 
 def test_the_redis_default_applies_when_none_is_configured(eager, monkeypatch):
