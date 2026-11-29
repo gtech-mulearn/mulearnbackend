@@ -64,3 +64,20 @@ forbidden_modules =
     db
     utils
     mu_celery
+
+[importlinter:contract:http-client]
+name = only building_blocks.http imports an HTTP client library in new code
+type = forbidden
+source_modules =
+    building_blocks
+    modules
+forbidden_modules =
+    requests
+    httpx
+ignore_imports =
+    building_blocks.http -> requests
+    building_blocks.http -> httpx
+    building_blocks.tests.** -> requests
+    building_blocks.tests.** -> httpx
+allow_indirect_imports = True
+unmatched_ignore_imports_alerting = none

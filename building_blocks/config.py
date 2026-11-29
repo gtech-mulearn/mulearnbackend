@@ -41,6 +41,8 @@ class Setting:
     default: object = None
     required_in: frozenset = frozenset()
     secret: bool = False
+    # For int settings: the smallest value allowed, or None for no limit.
+    minimum: int | None = None
 
 
 _declared: dict[str, Setting] = {}
@@ -76,9 +78,12 @@ def parse(setting: Setting, raw: str):
         raise ConfigError(f"{setting.name} must be true or false (also yes/no, on/off or 1/0){_shown(setting, raw)}")
     if kind is int:
         try:
-            return int(raw.strip())
+            number = int(raw.strip())
         except ValueError:
             raise ConfigError(f"{setting.name} must be a whole number{_shown(setting, raw)}") from None
+        if setting.minimum is not None and number < setting.minimum:
+            raise ConfigError(f"{setting.name} must be at least {setting.minimum}{_shown(setting, raw)}")
+        return number
     if kind == list[str]:
         return [item.strip() for item in raw.split(",")]
     if kind is URL:
