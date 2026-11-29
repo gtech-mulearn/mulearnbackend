@@ -2,7 +2,10 @@
 
 Reads the connected database's information_schema with SELECT statements only (any other
 statement is refused), compares it with the snapshot of the vendored schema, and prints every
-difference. Exits 0 when there are none and 1 when there are.
+difference.
+
+Exit codes: 0 no differences, 1 differences found, 2 the command couldn't compare (no snapshot,
+a database that isn't MySQL, a database error, bad arguments).
 
     manage.py schema_drift                       # text report
     manage.py schema_drift --format json         # for automation
@@ -17,13 +20,18 @@ import json
 from pathlib import Path
 
 from django.core.management.base import BaseCommand, CommandError
-from django.db import DEFAULT_DB_ALIAS, connections
+from django.db import DEFAULT_DB_ALIAS, DatabaseError, connections
 
 from building_blocks.persistence import schema_snapshot as snap
 
+ERROR = 2  # drift exits 1
+
 
 class Command(BaseCommand):
-    help = "Compare the connected database's schema with schema/latest.json. Read-only. Exits 1 on any difference."
+    help = (
+        "Compare the connected database's schema with schema/latest.json. Read-only."
+        " Exits 0 with no differences, 1 with differences, 2 on an error."
+    )
 
     def add_arguments(self, parser):
         parser.add_argument("--format", choices=("text", "json"), default="text", help="The report format.")
@@ -47,7 +55,7 @@ class Command(BaseCommand):
 
         path = Path(snapshot)
         if not path.is_file():
-            raise CommandError(f"No snapshot at {path}.")
+            raise CommandError(f"No snapshot at {path}.", returncode=ERROR)
         expected = snap.load(path)
         actual = self._read(connection)
         differences = snap.compare(expected, actual)
@@ -75,5 +83,5 @@ class Command(BaseCommand):
     def _read(connection) -> dict:
         try:
             return snap.read_snapshot(connection)
-        except snap.NotMySQL as error:
-            raise CommandError(str(error)) from error
+        except (snap.NotMySQL, DatabaseError) as error:
+            raise CommandError(f"Couldn't read the schema: {error}", returncode=ERROR) from error

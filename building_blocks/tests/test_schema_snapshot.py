@@ -1,5 +1,7 @@
 """The schema snapshot and its comparison, on the unit tier (issue 0055). No MySQL is touched."""
 
+import contextlib
+import functools
 import json
 
 import pytest
@@ -240,11 +242,88 @@ def test_the_read_only_guard_allows_selects():
         "  insert into role (id) values ('x')",
         "SET SESSION x = 1",
         "WITH x AS (SELECT 1) DELETE FROM role",
+        # Each starts with SELECT, but writes or locks.
+        "SELECT 1; CREATE TABLE drift_probe (a int)",
+        "SELECT 1;DROP TABLE role;",
+        "SELECT id FROM role FOR UPDATE",
+        "select id from role for  share",
+        "SELECT id FROM role LOCK IN SHARE MODE",
+        "SELECT id INTO @x FROM role",
+        "SELECT id FROM role INTO OUTFILE '/tmp/x'",
     ],
 )
 def test_the_read_only_guard_refuses_anything_else(sql):
     with snap.read_only(connection), connection.cursor() as cursor, pytest.raises(snap.WriteRefused):
         cursor.execute(sql)
+
+
+@pytest.mark.django_db
+def test_the_read_only_guard_allows_one_trailing_semicolon():
+    with snap.read_only(connection), connection.cursor() as cursor:
+        cursor.execute("SELECT 1;")
+        assert cursor.fetchone() == (1,)
+
+
+class UnopenedMySQL:
+    """Mimics Django's MySQL connection: opening it sends a SET through the execute wrappers."""
+
+    vendor = "mysql"
+
+    def __init__(self):
+        self.wrappers = []
+        self.connected = False
+        self.sent = []
+
+    @contextlib.contextmanager
+    def execute_wrapper(self, wrapper):
+        self.wrappers.append(wrapper)
+        try:
+            yield
+        finally:
+            self.wrappers.pop()
+
+    def _execute(self, sql):
+        def call(sql, params, many, context):
+            self.sent.append(sql)
+
+        execute = call
+        for wrapper in reversed(self.wrappers):
+            execute = functools.partial(wrapper, execute)
+        execute(sql, None, False, {})
+
+    def ensure_connection(self):
+        if not self.connected:
+            self.connected = True
+            self._execute("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")  # init_connection_state
+
+    def cursor(self):
+        self.ensure_connection()
+        outer = self
+
+        class Cursor:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def execute(self, sql):
+                outer._execute(sql)
+                self.rows = ROWS[sql]
+
+            def fetchall(self):
+                return self.rows
+
+        return Cursor()
+
+
+def test_read_snapshot_opens_a_closed_connection_before_refusing_writes():
+    # Opening a connection runs Django's own SET statements; the guard must not see them.
+    fake = UnopenedMySQL()
+
+    assert set(snap.read_snapshot(fake)["tables"]) == {"user", "role"}
+    assert fake.sent[0].startswith("SET SESSION")
+    assert all(sql.startswith("SELECT") for sql in fake.sent[1:])
 
 
 @pytest.mark.django_db

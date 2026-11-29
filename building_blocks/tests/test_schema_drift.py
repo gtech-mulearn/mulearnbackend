@@ -5,6 +5,7 @@ import json
 import pytest
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.db import OperationalError
 
 from building_blocks.persistence import schema_snapshot as snap
 from building_blocks.tests.test_schema_snapshot import schema
@@ -88,12 +89,41 @@ def test_export_writes_the_snapshot_with_its_source(tmp_path, database, capsys):
     assert written["source"] == {"file": "schema/latest.sql", "sha256": snap.vendored_sql_sha256()}
 
 
-def test_a_missing_snapshot_is_an_error(tmp_path, database):
-    with pytest.raises(CommandError, match="No snapshot"):
+# Errors exit 2 (CommandError.returncode), so automation can tell them from drift, which exits 1.
+
+
+def test_a_missing_snapshot_is_an_error_that_exits_two(tmp_path, database):
+    with pytest.raises(CommandError, match="No snapshot") as error:
         call_command("schema_drift", "--snapshot", str(tmp_path / "absent.json"))
+
+    assert error.value.returncode == 2
 
 
 @pytest.mark.django_db
-def test_a_database_that_is_not_mysql_is_an_error(snapshot_file):
-    with pytest.raises(CommandError, match="MySQL"):
+def test_a_database_that_is_not_mysql_is_an_error_that_exits_two(snapshot_file):
+    with pytest.raises(CommandError, match="MySQL") as error:
         call_command("schema_drift", "--snapshot", str(snapshot_file))
+
+    assert error.value.returncode == 2
+
+
+def test_a_database_error_is_an_error_that_exits_two(snapshot_file, monkeypatch):
+    def fail(connection):
+        raise OperationalError(2003, "Can't connect to MySQL server")
+
+    monkeypatch.setattr(snap, "read_snapshot", fail)
+
+    with pytest.raises(CommandError, match="Can't connect") as error:
+        call_command("schema_drift", "--snapshot", str(snapshot_file))
+
+    assert error.value.returncode == 2
+
+
+def test_an_error_exits_two_from_the_command_line(tmp_path, database):
+    # run_from_argv is what manage.py calls; it turns a CommandError into sys.exit(returncode).
+    from building_blocks.management.commands.schema_drift import Command
+
+    with pytest.raises(SystemExit) as exit_:
+        Command().run_from_argv(["manage.py", "schema_drift", "--snapshot", str(tmp_path / "absent.json")])
+
+    assert exit_.value.code == 2

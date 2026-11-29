@@ -149,6 +149,7 @@ jobs:
       # Binary logging is on in the image, and the schema's DEFAULT (UUID()) columns fail with
       # ERROR 1674 unless it is off for the loading session (schema/README.md).
       - name: Load the vendored schema and the system user
+        id: load-schema
         run: |
           mysql --version
           mysql --protocol=TCP -h 127.0.0.1 -u root --init-command="SET SESSION sql_log_bin=0" test_mulearn < schema/latest.sql
@@ -160,9 +161,11 @@ jobs:
           scripts/test.sh --mysql tests/ building_blocks/ modules/
 
       # The snapshot of the loaded schema (issue 0055). The MySQL tier fails when it differs from the
-      # committed schema/latest.json; the artifact is then the refreshed file to commit.
+      # committed schema/latest.json; the artifact is then the refreshed file to commit. Only after a
+      # complete load, so a partly loaded schema never yields a "refreshed" snapshot.
       - name: Export the schema snapshot
-        if: always()
+        id: export-snapshot
+        if: always() && steps.load-schema.outcome == 'success'
         env:
           DATABASE_ENGINE: django.db.backends.mysql
           DATABASE_HOST: 127.0.0.1
@@ -177,7 +180,7 @@ jobs:
           git diff --stat --exit-code schema/latest.json
 
       - name: Keep the schema snapshot
-        if: failure()
+        if: always() && steps.load-schema.outcome == 'success' && steps.export-snapshot.outcome == 'failure'
         uses: actions/upload-artifact@v4
         with:
           name: schema-snapshot-mysql-${{ matrix.mysql }}

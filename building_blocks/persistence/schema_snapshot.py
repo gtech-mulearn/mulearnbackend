@@ -8,12 +8,17 @@ that schema with what a live database really has, so changes applied by hand are
 - schema/latest.json is the snapshot of a database loaded from schema/latest.sql: tables,
   columns (type, nullability, default, collation), indexes and foreign keys. It records the
   SHA-256 of the latest.sql it came from, so a stale snapshot fails a unit test.
-- read_snapshot() runs SELECT statements on information_schema only, inside read_only(), which
-  refuses any other statement. It will run against production (issue 0056).
+- read_snapshot() opens the connection, then runs four SELECT statements on information_schema
+  inside read_only(), which refuses anything but one plain SELECT. It will run against production
+  (issue 0056), so run it with a database user that can only SELECT as well.
+- Not compared: column EXTRA (auto_increment, ON UPDATE CURRENT_TIMESTAMP), CHECK constraints,
+  index sort order and visibility, table options (engine, table collation), views, triggers and
+  routines. schema/README.md lists them.
 """
 
 import hashlib
 import json
+import re
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -55,15 +60,28 @@ class NotMySQL(RuntimeError):
     """The connection isn't MySQL, so there is no information_schema to read."""
 
 
+# A statement that starts with SELECT can still write or lock: a second statement after a
+# semicolon (mysqlclient allows several), SELECT ... INTO (a variable or a file), and locking reads.
+_WRITES_OR_LOCKS = re.compile(r";|\bINTO\b|\bFOR\s+(UPDATE|SHARE)\b|\bLOCK\s+IN\s+SHARE\s+MODE\b", re.IGNORECASE)
+
+
 def _refuse_writes(execute, sql, params, many, context):
-    if not str(sql).lstrip().upper().startswith("SELECT"):
-        raise WriteRefused(f"Reading the schema runs SELECT statements only; refused: {str(sql)[:80]!r}")
+    statement = str(sql).strip()
+    if statement.endswith(";"):
+        statement = statement[:-1]
+    if not statement.upper().startswith("SELECT") or _WRITES_OR_LOCKS.search(statement):
+        raise WriteRefused(f"Reading the schema runs plain SELECT statements only; refused: {str(sql)[:80]!r}")
     return execute(sql, params, many, context)
 
 
 @contextmanager
 def read_only(connection):
-    """Refuse every statement sent through ``connection`` that isn't a SELECT."""
+    """Refuse every statement sent through ``connection`` that isn't one plain SELECT: no second
+    statement, no SELECT ... INTO and no locking read (FOR UPDATE, FOR SHARE, LOCK IN SHARE MODE).
+
+    The connection must already be open: opening one sends Django's own SET statements
+    (init_connection_state), which this would refuse.
+    """
     with connection.execute_wrapper(_refuse_writes):
         yield
 
@@ -111,6 +129,8 @@ def read_snapshot(connection) -> dict:
     """The snapshot of the database ``connection`` is connected to. Read-only."""
     if connection.vendor != "mysql":
         raise NotMySQL(f"The schema snapshot reads MySQL's information_schema; this database is {connection.vendor}.")
+    # Opened first, so Django's SET statements on connecting run before the guard is in place.
+    connection.ensure_connection()
     with read_only(connection), connection.cursor() as cursor:
 
         def run(sql):
