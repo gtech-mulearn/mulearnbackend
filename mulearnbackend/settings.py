@@ -211,6 +211,10 @@ CELERY_RESULT_BACKEND = f"redis://{REDIS_HOST}:{REDIS_PORT}/2"
 # task only fills Redis for the default 24h. A task that does need its result
 # can opt back in with @shared_task(ignore_result=False).
 CELERY_TASK_IGNORE_RESULT = True
+# How long Redis waits for a worker to acknowledge a message before delivering it again
+# (issue 0065). Tasks must finish within it, and MuTask refuses an eta or countdown beyond half of it
+# (building_blocks/tasks.py).
+CELERY_BROKER_TRANSPORT_OPTIONS = {"visibility_timeout": config.get("CELERY_VISIBILITY_TIMEOUT")}
 
 # Use the Redis cache as the default cache
 CACHES["default"] = CACHES["redis"]

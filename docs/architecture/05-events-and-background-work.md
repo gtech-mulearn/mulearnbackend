@@ -278,7 +278,7 @@ def relay_once(batch: int = 200) -> int:
 from building_blocks.tasks import mu_task
 
 
-@mu_task(queue="bulk", soft_time_limit=1500, time_limit=1800, scheduled="contributions.reconcile_nightly")
+@mu_task("bulk", idempotent=True, scheduled="contributions.reconcile_nightly")  # bulk limits: 1,500/1,800 s
 def reconcile_nightly() -> None:
     from modules.contributions.services.reconciliation import run_reconciliation
     run_reconciliation()     # claims (schedule, slot) first; compares wallets with ledger sums

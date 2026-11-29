@@ -8,6 +8,7 @@ before a deploy with ``python manage.py config_check --env-file <path>``.
 
 from building_blocks.config import ALL_ENVIRONMENTS as ALL
 from building_blocks.config import URL, Setting, declare
+from building_blocks.tasks import DEFAULT_VISIBILITY_TIMEOUT, MIN_VISIBILITY_TIMEOUT
 
 declare(
     Setting("MULEARN_ENV", str, default="local"),
@@ -62,4 +63,7 @@ declare(
     Setting("PUSH_ENABLED", bool, default=True),
     # Celery beat
     Setting("BEAT_SCHEDULES", str, default="all"),
+    # Celery broker. Seconds before Redis delivers an unacknowledged message again; it must exceed the
+    # longest task time limit (building_blocks/tasks.py).
+    Setting("CELERY_VISIBILITY_TIMEOUT", int, default=DEFAULT_VISIBILITY_TIMEOUT, minimum=MIN_VISIBILITY_TIMEOUT),
 )
