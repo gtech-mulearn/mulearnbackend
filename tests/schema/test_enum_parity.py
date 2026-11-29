@@ -4,6 +4,7 @@ import pytest
 from django.apps import apps
 from django.db import connection
 
+from building_blocks.persistence.schema_snapshot import read_snapshot
 from tests.schema.enum_parity import KNOWN_DRIFT, compare, load_known, parse_enum, unexpected_and_fixed
 from tests.schema.model_parity import import_all_models
 
@@ -11,12 +12,13 @@ pytestmark = [pytest.mark.mysql, pytest.mark.django_db]
 
 
 def enum_columns() -> dict[tuple[str, str], list[str]]:
-    with connection.cursor() as cursor:
-        cursor.execute(
-            "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS"
-            " WHERE TABLE_SCHEMA = DATABASE() AND DATA_TYPE = 'enum'"
-        )
-        return {(table, column): parse_enum(column_type) for table, column, column_type in cursor.fetchall()}
+    tables = read_snapshot(connection)["tables"]
+    return {
+        (table, name): parse_enum(column["type"])
+        for table, parts in tables.items()
+        for name, column in parts["columns"].items()
+        if column["data_type"] == "enum"
+    }
 
 
 def mapped_fields(columns):

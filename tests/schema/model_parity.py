@@ -17,6 +17,7 @@ from django.apps import apps
 from django.db import models
 
 import db
+from building_blocks.persistence.schema_snapshot import read_snapshot
 from tests.schema.enum_parity import KNOWN_DRIFT, tomllib
 
 KINDS = ("missing_table", "missing_column", "nullability", "max_length", "missing_foreign_key")
@@ -59,21 +60,24 @@ class Schema:
 
 
 def read_schema(connection) -> Schema:
-    with connection.cursor() as cursor:
-        cursor.execute("SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()")
-        tables = frozenset(row[0] for row in cursor.fetchall())
-        cursor.execute(
-            "SELECT TABLE_NAME, COLUMN_NAME, IS_NULLABLE, CHARACTER_MAXIMUM_LENGTH, DATA_TYPE"
-            " FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()"
-        )
-        columns = {(t, c): Column(n == "YES", length, kind) for t, c, n, length, kind in cursor.fetchall()}
-        cursor.execute(
-            "SELECT TABLE_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME"
-            " FROM information_schema.KEY_COLUMN_USAGE"
-            " WHERE TABLE_SCHEMA = DATABASE() AND REFERENCED_TABLE_NAME IS NOT NULL"
-        )
-        foreign_keys = {(t, c): (rt, rc) for t, c, rt, rc in cursor.fetchall()}
-    return Schema(tables, columns, foreign_keys)
+    """The parity view of the schema snapshot that manage.py schema_drift also reads (issue 0055)."""
+    return schema_from_snapshot(read_snapshot(connection))
+
+
+def schema_from_snapshot(snapshot: dict) -> Schema:
+    tables = snapshot["tables"]
+    columns = {
+        (table, name): Column(column["nullable"], column["max_length"], column["data_type"])
+        for table, parts in tables.items()
+        for name, column in parts["columns"].items()
+    }
+    foreign_keys = {
+        (table, column): (key["references"], referenced)
+        for table, parts in tables.items()
+        for key in parts["foreign_keys"].values()
+        for column, referenced in zip(key["columns"], key["referenced_columns"], strict=True)
+    }
+    return Schema(frozenset(tables), columns, foreign_keys)
 
 
 def import_all_models() -> None:

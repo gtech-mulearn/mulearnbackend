@@ -158,3 +158,29 @@ jobs:
         run: |
           cp .env.sample .env
           scripts/test.sh --mysql tests/ building_blocks/ modules/
+
+      # The snapshot of the loaded schema (issue 0055). The MySQL tier fails when it differs from the
+      # committed schema/latest.json; the artifact is then the refreshed file to commit.
+      - name: Export the schema snapshot
+        if: always()
+        env:
+          DATABASE_ENGINE: django.db.backends.mysql
+          DATABASE_HOST: 127.0.0.1
+          DATABASE_PORT: "3306"
+          DATABASE_NAME: test_mulearn
+          DATABASE_USER: root
+          DATABASE_PASSWORD: ci-only-password
+          SYSTEM_ADMIN_ID: 00000000-0000-4000-8000-000000000001
+        run: |
+          mkdir -p logs
+          python manage.py schema_drift --export schema/latest.json
+          git diff --stat --exit-code schema/latest.json
+
+      - name: Keep the schema snapshot
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: schema-snapshot-mysql-${{ matrix.mysql }}
+          path: schema/latest.json
+          if-no-files-found: ignore
+          retention-days: 7
