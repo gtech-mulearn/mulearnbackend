@@ -104,6 +104,10 @@ REST_FRAMEWORK = {
     "EXCEPTION_HANDLER": "building_blocks.api.exceptions.exception_handler",
 }
 
+# The token check behind MuLearnAPIView and PublicAPIView (issue 0026, building_blocks/api/authentication.py):
+# the legacy one, so new views fail a token exactly as legacy views do.
+API_TOKEN_VALIDATOR = "utils.token_validation.validate_token"
+
 SPECTACULAR_SETTINGS = {
     "TITLE": "muLearn API",
     "DESCRIPTION": "API documentation for the muLearn Platform backend.",
