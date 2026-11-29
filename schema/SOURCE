@@ -1,4 +1,4 @@
-db-scripts commit: 00707a82a83017b1e4788be62c6293748a5e4782
-commit date: 2026-11-12T01:37:05+05:30 (main)
-copied: 2026-11-21
-source file: latest.sql (schema version 1.92)
+db-scripts commit: 17670a0f01b9032c111455f3ad35fd8f188eb5f6
+commit date: 2026-11-29T22:09:55+05:30 (dev-architecture)
+copied: 2026-11-29
+source file: latest.sql (schema version 20261129-2201-messaging-tables)
