@@ -378,3 +378,147 @@ def test_negative_or_zero_settings_are_refused(env, monkeypatch):
 
     with pytest.raises(config.ConfigError, match="HTTP_PARTNER_READ_TIMEOUT"):
         http.get_client("partner")
+
+
+# --- review fixes ----------------------------------------------------------------------------
+
+
+class CookieSettingAdapter(requests.adapters.HTTPAdapter):
+    """A transport below Session.send, so requests' own cookie handling runs. Records Cookie headers."""
+
+    def __init__(self):
+        super().__init__()
+        self.cookie_headers = []
+
+    def send(self, request, **kwargs):
+        import http.client
+        import io
+        from types import SimpleNamespace
+
+        from urllib3 import HTTPResponse
+
+        self.cookie_headers.append(request.headers.get("Cookie"))
+        message = http.client.HTTPMessage()
+        message["Set-Cookie"] = "sid=user-a-session; Path=/"
+        raw = HTTPResponse(
+            body=io.BytesIO(b"{}"),
+            headers={"Set-Cookie": "sid=user-a-session; Path=/"},
+            status=200,
+            preload_content=False,
+            original_response=SimpleNamespace(msg=message, isclosed=lambda: True),
+        )
+        return self.build_response(request, raw)
+
+
+def test_cookies_from_one_call_are_never_sent_on_the_next(env):
+    client = env()
+    adapter = CookieSettingAdapter()
+    del client.session.send  # back to the real Session.send
+    client.session.mount("https://", adapter)
+
+    client.post("/v1/login")
+    client.get("/v1/me")
+
+    assert adapter.cookie_headers == [None, None]
+    assert len(client.session.cookies) == 0
+
+
+@pytest.mark.parametrize(
+    "error", [requests.exceptions.ChunkedEncodingError("reset"), requests.exceptions.ContentDecodingError("bad")]
+)
+def test_a_body_cut_off_is_a_retried_transport_failure(env, error):
+    transport = FakeTransport(error, error, 200)
+    client = env(transport=transport)
+
+    assert client.get("/v1/thing").status_code == 200
+    assert len(transport.calls) == 3
+
+
+def test_a_body_cut_off_counts_toward_the_breaker(env):
+    error = requests.exceptions.ChunkedEncodingError("reset")
+    transport = FakeTransport(error, error)
+    client = env(transport=transport, breaker_failures=2, retries=0)
+
+    for _ in range(2):
+        with pytest.raises(DependencyUnavailable):
+            client.post("/v1/thing")
+    with pytest.raises(DependencyUnavailable):
+        client.post("/v1/thing")
+
+    assert len(transport.calls) == 2
+
+
+def test_no_requests_exception_reaches_the_caller(env):
+    transport = FakeTransport(requests.exceptions.TooManyRedirects("loop"))
+    client = env(transport=transport)
+
+    with pytest.raises(DependencyUnavailable) as raised:
+        client.get("/v1/thing")
+
+    assert isinstance(raised.value.__cause__, requests.exceptions.TooManyRedirects)
+    assert len(transport.calls) == 1
+
+
+def test_redirects_are_not_followed_by_default(env):
+    seen = []
+    client = env()
+    client.session.send = lambda request, **kwargs: (
+        seen.append(kwargs.get("allow_redirects")) or FakeTransport()(request, **kwargs)
+    )
+
+    client.post("/v1/thing")
+
+    assert seen == [False]
+
+
+@pytest.mark.parametrize("path", ["/../admin", "/v2/../../admin", "/./x", "/a/..", "/a/%2e%2e/b"])
+def test_dot_segments_can_not_leave_the_base_path(env, path):
+    client = env()
+
+    with pytest.raises(ValueError, match="dot segments"):
+        client.get(path)
+
+
+def test_the_breaker_opening_mid_retry_keeps_the_cause(env):
+    transport = FakeTransport(*[requests.ConnectionError("down")] * 10)
+    client = env(transport=transport, breaker_failures=2, retries=5)
+
+    with pytest.raises(DependencyUnavailable) as raised:
+        client.get("/v1/thing")
+
+    assert isinstance(raised.value.__cause__, requests.ConnectionError)
+
+
+def test_the_breaker_opening_mid_retry_returns_the_last_server_error(env):
+    transport = FakeTransport(*[503] * 10)
+    client = env(transport=transport, breaker_failures=2, retries=5)
+
+    assert client.get("/v1/thing").status_code == 503
+    assert len(transport.calls) == 2
+
+
+def test_the_breaker_is_checked_again_after_the_backoff(env, monkeypatch):
+    transport = FakeTransport(requests.ConnectionError("down"), 200)
+    client = env(transport=transport, breaker_failures=5, retries=2)
+
+    def another_thread_opens_the_breaker(seconds):
+        for _ in range(5):
+            client.breaker.failed()
+
+    monkeypatch.setattr(http, "_sleep", another_thread_opens_the_breaker)
+
+    with pytest.raises(DependencyUnavailable):
+        client.get("/v1/thing")
+
+    assert len(transport.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "key, raw", [("READ_TIMEOUT", "0"), ("CONNECT_TIMEOUT", "-1"), ("BREAKER_RESET", "0"), ("RETRIES", "-1")]
+)
+def test_config_check_reports_values_out_of_range(env, key, raw):
+    http.declare_client("partner")
+
+    problems = config.problems(source={f"HTTP_PARTNER_{key}": raw}.get, env="local")
+
+    assert any(f"HTTP_PARTNER_{key}" in problem for problem in problems), problems

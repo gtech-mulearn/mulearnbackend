@@ -20,10 +20,17 @@ Each client's settings are typed configuration (ADR-048), so `manage.py config_c
     HTTP_<NAME>_BREAKER_RESET     seconds the breaker stays open before one trial call, default 30
 
 Behaviour:
-- Every call has a (connect, read) timeout; a caller can shorten it, never remove it.
-- A connection failure, a timeout or a 5xx response is a failure. GET, HEAD, OPTIONS, PUT and DELETE
-  are retried after a failure, with jittered exponential backoff; POST and PATCH never are.
-- A transport failure (no response) that is out of retries raises DependencyUnavailable. A 5xx
+- Every call has a (connect, read) timeout; a caller can shorten it, never remove it. The timeouts
+  apply to each attempt and each socket read, so they are not a total deadline.
+- Paths are relative to the base URL and can't hold `.` or `..` segments. Redirects aren't followed
+  unless the caller passes allow_redirects=True (a redirect can lead off the base URL).
+- Cookies are never kept: the client is shared by every request in the process, so one call's
+  cookies must not ride along on another's.
+- A connection failure, a timeout, a body cut off mid-way or a 5xx response is a failure. GET, HEAD,
+  OPTIONS, PUT and DELETE are retried after a failure, with jittered exponential backoff; POST and
+  PATCH never are.
+- A transport failure that is out of retries raises DependencyUnavailable, chained to the requests
+  error; so does any other requests error, so callers never handle requests' exceptions. A 5xx
   response is returned after the last attempt, for the caller to handle like any other response.
 - After BREAKER_FAILURES failures in a row the breaker opens: calls raise DependencyUnavailable at
   once, without touching the network. After BREAKER_RESET seconds one trial call goes through (other
@@ -37,28 +44,35 @@ import random
 import re
 import threading
 import time
-from urllib.parse import urlsplit
+from http.cookiejar import DefaultCookiePolicy
+from urllib.parse import unquote, urlsplit
 
 import requests
 
 from building_blocks import config
-from building_blocks.config import URL, ConfigError, Setting
+from building_blocks.config import URL, Setting
 from building_blocks.errors import DependencyUnavailable
 
 IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
+# Failures of the connection itself: retried for idempotent methods, and counted by the breaker.
+TRANSPORT_ERRORS = (
+    requests.ConnectionError,
+    requests.Timeout,
+    requests.exceptions.ChunkedEncodingError,
+    requests.exceptions.ContentDecodingError,
+)
 # Backoff before retry n (1-based) is a random share of BACKOFF_BASE * 2**(n-1), at most BACKOFF_CAP.
 BACKOFF_BASE = 0.2
 BACKOFF_CAP = 2.0
+# key: (type, default, minimum)
 SETTINGS = {
-    "BASE_URL": (URL, ""),
-    "CONNECT_TIMEOUT": (int, 2),
-    "READ_TIMEOUT": (int, 5),
-    "RETRIES": (int, 2),
-    "BREAKER_FAILURES": (int, 5),
-    "BREAKER_RESET": (int, 30),
+    "BASE_URL": (URL, "", None),
+    "CONNECT_TIMEOUT": (int, 2, 1),
+    "READ_TIMEOUT": (int, 5, 1),
+    "RETRIES": (int, 2, 0),
+    "BREAKER_FAILURES": (int, 5, 1),
+    "BREAKER_RESET": (int, 30, 1),
 }
-# Settings that must be positive; RETRIES may be zero.
-POSITIVE = ("CONNECT_TIMEOUT", "READ_TIMEOUT", "BREAKER_FAILURES", "BREAKER_RESET")
 NAME = re.compile(r"^[a-z][a-z0-9_]*$")
 
 # Seams for tests.
@@ -78,11 +92,11 @@ def declare_client(name: str, *, base_url: str = "", required_in: frozenset = fr
     """Declare client ``name`` and its settings. ``required_in`` names environments that must set its base URL."""
     if not NAME.fullmatch(name):
         raise ValueError(f"HTTP client name {name!r} must be a lowercase identifier, for example futuremug.")
-    for key, (kind, default) in SETTINGS.items():
+    for key, (kind, default, minimum) in SETTINGS.items():
         if key == "BASE_URL":
             config.declare(Setting(_setting_name(name, key), kind, default=base_url, required_in=required_in))
         else:
-            config.declare(Setting(_setting_name(name, key), kind, default=default))
+            config.declare(Setting(_setting_name(name, key), kind, default=default, minimum=minimum))
 
 
 def get_client(name: str) -> "Client":
@@ -98,13 +112,8 @@ def _read_settings(name: str) -> dict:
     declared = config.declared()
     if _setting_name(name, "BASE_URL") not in declared:
         raise LookupError(f"No HTTP client named {name!r}: declare it with declare_client({name!r}, ...) first.")
-    values = {key.lower(): config.get(_setting_name(name, key)) for key in SETTINGS}
-    for key in POSITIVE:
-        if values[key.lower()] <= 0:
-            raise ConfigError(f"{_setting_name(name, key)} must be greater than 0, not {values[key.lower()]}.")
-    if values["retries"] < 0:
-        raise ConfigError(f"{_setting_name(name, 'RETRIES')} must be 0 or more, not {values['retries']}.")
-    return values
+    # config.get parses each value and raises ConfigError for one out of range.
+    return {key.lower(): config.get(_setting_name(name, key)) for key in SETTINGS}
 
 
 class CircuitBreaker:
@@ -176,6 +185,8 @@ class Client:
         self.retries = retries
         self.breaker = CircuitBreaker(breaker_failures, breaker_reset)
         self.session = requests.Session()
+        # Never keep cookies: the session is shared by every request in the process.
+        self.session.cookies.set_policy(DefaultCookiePolicy(allowed_domains=[]))
 
     def _url(self, path: str) -> str:
         absolute = bool(urlsplit(path).scheme)
@@ -185,6 +196,9 @@ class Client:
                     f"HTTP client {self.name!r} takes paths relative to the client's base_url, "
                     f"starting with '/', not {path!r}."
                 )
+            segments = unquote(urlsplit(path).path).split("/")
+            if any(segment in (".", "..") for segment in segments):
+                raise ValueError(f"HTTP client {self.name!r} refuses paths with dot segments, like {path!r}.")
             return self.base_url + path
         if not absolute:
             raise ValueError(f"HTTP client {self.name!r} has no base_url, so it needs an absolute URL, not {path!r}.")
@@ -206,33 +220,56 @@ class Client:
         method = method.upper()
         url = self._url(path)
         kwargs["timeout"] = self._timeout(kwargs.get("timeout"))
+        kwargs.setdefault("allow_redirects", False)
         is_trial = self.breaker.acquire()
         attempts = 1 if is_trial or method not in IDEMPOTENT_METHODS else 1 + self.retries
+        last_error: BaseException | None = None
+        last_response: requests.Response | None = None
         for attempt in range(1, attempts + 1):
             if attempt > 1:
-                # A failure may have opened the breaker: stop retrying into it.
-                if self.breaker.is_open:
-                    raise DependencyUnavailable()
-                _sleep(_random() * min(BACKOFF_CAP, BACKOFF_BASE * 2 ** (attempt - 2)))
+                # A failure, here or in another thread, may have opened the breaker: stop retrying into
+                # it. Check before and after the backoff.
+                stopped = self._stop_if_open(last_error, last_response)
+                if stopped is None:
+                    _sleep(_random() * min(BACKOFF_CAP, BACKOFF_BASE * 2 ** (attempt - 2)))
+                    stopped = self._stop_if_open(last_error, last_response)
+                if stopped is not None:
+                    return stopped
             try:
                 response = self.session.request(method, url, **kwargs)
-            except (requests.ConnectionError, requests.Timeout) as error:
+            except TRANSPORT_ERRORS as error:
                 self.breaker.failed()
+                last_error, last_response = error, None
                 if attempt == attempts:
                     raise DependencyUnavailable() from error
                 continue
+            except requests.RequestException as error:
+                # Not the dependency failing (too many redirects, an invalid URL or header): no retry,
+                # not counted, but never a requests exception for the caller.
+                if is_trial:
+                    self.breaker.abandoned()
+                raise DependencyUnavailable() from error
             except BaseException:
                 if is_trial:
                     self.breaker.abandoned()
                 raise
             if response.status_code >= 500:
                 self.breaker.failed()
+                last_error, last_response = None, response
                 if attempt < attempts:
                     continue
                 return response
             self.breaker.succeeded()
             return response
         raise AssertionError("unreachable")  # pragma: no cover
+
+    def _stop_if_open(self, last_error, last_response):
+        """When the breaker is open: the last 5xx response to return, or DependencyUnavailable raised."""
+        if not self.breaker.is_open:
+            return None
+        if last_response is not None:
+            return last_response
+        raise DependencyUnavailable() from last_error
 
     def get(self, path: str, **kwargs) -> requests.Response:
         return self.request("GET", path, **kwargs)

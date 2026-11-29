@@ -173,3 +173,15 @@ def boot(**env):
 def test_email_use_tls_false_now_turns_tls_off():
     assert boot(EMAIL_USE_TLS="False") == "False"
     assert boot(EMAIL_USE_TLS="True") == "True"
+
+
+def test_an_int_below_its_minimum_is_refused():
+    setting = Setting("POOL_SIZE", int, minimum=1)
+
+    assert config.parse(setting, "1") == 1
+    with pytest.raises(ConfigError, match="POOL_SIZE must be at least 1"):
+        config.parse(setting, "0")
+
+
+def test_an_int_without_a_minimum_takes_any_whole_number():
+    assert config.parse(Setting("OFFSET", int), "-5") == -5
