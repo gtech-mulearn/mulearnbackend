@@ -15,6 +15,7 @@ import json
 import logging
 import time
 from django.core.cache import cache
+from building_blocks.cache import state
 from mu_celery.leaderboard_cron import _build_students_leaderboard, STUDENTS_ALL_KEY, TTL
 
 logger = logging.getLogger(__name__)
@@ -50,11 +51,12 @@ def get_or_rebuild_leaderboard(cache_key, builder_fn, timeout=TTL):
     if cached:
         return json.loads(cached)
 
-    # 2. Try acquiring atomic rebuild lock (auto-expires in 30s to prevent deadlocks)
+    # 2. Try acquiring atomic rebuild lock (auto-expires in 30s to prevent deadlocks).
+    # The lock is state; the board it guards stays on the evictable cache.
     lock_key = f"lock:{cache_key}"
     acquired_lock = False
     try:
-        acquired_lock = cache.add(lock_key, "1", timeout=30)
+        acquired_lock = state.add(lock_key, "1", timeout=30)
     except Exception:
         # If Redis is unavailable or lock fails, fail open and execute builder directly
         acquired_lock = True
@@ -72,7 +74,7 @@ def get_or_rebuild_leaderboard(cache_key, builder_fn, timeout=TTL):
             return data
         finally:
             try:
-                cache.delete(lock_key)
+                state.delete(lock_key)
             except Exception:
                 pass
     else:

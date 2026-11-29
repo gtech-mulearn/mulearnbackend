@@ -25,7 +25,11 @@ from db.user import User
 UTC = tz.utc
 NOON_IST = datetime(2026, 11, 17, 6, 30, tzinfo=UTC)
 NIGHT_IST = datetime(2026, 11, 17, 18, 30, tzinfo=UTC)
-LOCMEM = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+# Both aliases: the send budget (api/push/throttle.py) counts on "state".
+LOCMEM = {
+    "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "push-default"},
+    "state": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "push-state"},
+}
 PUSH_MODELS = [UserPushDevice, UserPushPreference, PushDeliveryLog, PushCampaign, PushConfig]
 
 

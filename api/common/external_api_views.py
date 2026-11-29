@@ -1,5 +1,5 @@
 from functools import wraps
-from django.core.cache import cache
+from building_blocks.cache import state
 from rest_framework.views import APIView
 
 from db.user import User
@@ -17,7 +17,7 @@ def rate_limit(max_requests=100, time_window=60):
         time_window: Time window in seconds (default: 60 seconds)
     
     Returns 429 if rate limit is exceeded.
-    Uses Redis cache to track request counts per IP address.
+    Counts requests per IP address on the state Redis alias, which never evicts.
     """
     def decorator(view_func):
         @wraps(view_func)
@@ -29,16 +29,16 @@ def rate_limit(max_requests=100, time_window=60):
                 ip_address = request.META.get('REMOTE_ADDR')
             
             cache_key = f"rate_limit_external_api_{ip_address}"
-            request_count = cache.get(cache_key, 0)
+            request_count = state.get(cache_key, 0)
         
             if request_count >= max_requests:
                 return CustomResponse(
                     general_message=f"Rate limit exceeded. Maximum {max_requests} requests per minute allowed."
                 ).get_failure_response(http_status_code=429)
             if request_count == 0:
-                cache.set(cache_key, 1, time_window)
+                state.set(cache_key, 1, time_window)
             else:
-                cache.incr(cache_key)
+                state.incr(cache_key)
             return view_func(self, request, *args, **kwargs)
         
         return wrapped_view

@@ -18,7 +18,7 @@ from tests.characterization.harness import GOLDEN_DIR, check_golden, envelope_pr
 
 LOCAL_CACHES = {
     alias: {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": f"characterization-{alias}"}
-    for alias in ("default", "redis")
+    for alias in ("default", "state")
 }
 
 

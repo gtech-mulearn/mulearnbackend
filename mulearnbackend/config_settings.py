@@ -7,7 +7,7 @@ before a deploy with ``python manage.py config_check --env-file <path>``.
 """
 
 from building_blocks.config import ALL_ENVIRONMENTS as ALL
-from building_blocks.config import URL, Setting, declare
+from building_blocks.config import URL, RedisURL, Setting, declare
 from building_blocks.tasks import DEFAULT_VISIBILITY_TIMEOUT, MIN_VISIBILITY_TIMEOUT
 
 declare(
@@ -25,6 +25,10 @@ declare(
     # Redis
     Setting("REDIS_HOST", str, required_in=ALL),
     Setting("REDIS_PORT", int, required_in=ALL),
+    # The evictable cache and the non-evicting state store (issue 0071, ADR-043). Unset or empty, they
+    # use REDIS_HOST/REDIS_PORT databases 1 and 2 as before. Secret: a URL can carry a password.
+    Setting("REDIS_CACHE_URL", RedisURL, default="", secret=True),
+    Setting("REDIS_STATE_URL", RedisURL, default="", secret=True),
     # Database. USER, PASSWORD, HOST and PORT are empty on the SQLite test tier.
     Setting("DATABASE_ENGINE", str, required_in=ALL),
     Setting("DATABASE_NAME", str, required_in=ALL),

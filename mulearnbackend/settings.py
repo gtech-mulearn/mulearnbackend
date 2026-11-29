@@ -15,6 +15,7 @@ from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
 
+from building_blocks import cache as redis_roles
 from building_blocks import config
 from mulearnbackend import config_settings  # noqa: F401  declares every setting read below
 
@@ -193,22 +194,16 @@ DATABASES = {
     }
 }
 
-CACHES = {
-    "default": {
-        "BACKEND": "django.core.cache.backends.db.DatabaseCache",
-        "LOCATION": "my_cache_table",
-    },
-    "redis": {
-        "BACKEND": "django_redis.cache.RedisCache",
-        "LOCATION": f"redis://{REDIS_HOST}:{REDIS_PORT}/1",
-        "OPTIONS": {
-            "CLIENT_CLASS": "django_redis.client.DefaultClient",
-        },
-    },
-}
+# Two Redis roles (issue 0071, ADR-043; building_blocks/cache.py): "default" is the evictable cache,
+# "state" holds locks, limiters, budgets and replay guards and must never evict. Unset or empty, the
+# URLs keep today's layout: the cache on database 1 of REDIS_HOST, state with the broker on database 2.
+REDIS_CACHE_URL = config.get("REDIS_CACHE_URL") or redis_roles.default_cache_url(REDIS_HOST, REDIS_PORT)
+REDIS_STATE_URL = config.get("REDIS_STATE_URL") or redis_roles.default_state_url(REDIS_HOST, REDIS_PORT)
+CACHES = redis_roles.redis_caches(REDIS_CACHE_URL, REDIS_STATE_URL)
 
-CELERY_BROKER_URL = f"redis://{REDIS_HOST}:{REDIS_PORT}/2"
-CELERY_RESULT_BACKEND = f"redis://{REDIS_HOST}:{REDIS_PORT}/2"
+# The broker is state: a lost message is a lost task. Results, when a task keeps one, sit beside it.
+CELERY_BROKER_URL = REDIS_STATE_URL
+CELERY_RESULT_BACKEND = REDIS_STATE_URL
 # No caller ever reads a task result (.get()/AsyncResult), so storing one per
 # task only fills Redis for the default 24h. A task that does need its result
 # can opt back in with @shared_task(ignore_result=False).
@@ -217,9 +212,6 @@ CELERY_TASK_IGNORE_RESULT = True
 # (issue 0065). Tasks must finish within it, and MuTask refuses an eta or countdown beyond half of it
 # (building_blocks/tasks.py).
 CELERY_BROKER_TRANSPORT_OPTIONS = {"visibility_timeout": config.get("CELERY_VISIBILITY_TIMEOUT")}
-
-# Use the Redis cache as the default cache
-CACHES["default"] = CACHES["redis"]
 
 # Password validation
 # https://docs.djangoproject.com/en/4.1/ref/settings/#auth-password-validators
