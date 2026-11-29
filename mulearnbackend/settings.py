@@ -73,6 +73,8 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     # First, so every response carries X-Request-Id and every log line its request id.
     "building_blocks.observability.middleware.RequestContextMiddleware",
+    # Right after it, so every slow statement is logged with its request id (issue 0044).
+    "building_blocks.observability.slow_queries.SlowQueryMiddleware",
     "corsheaders.middleware.CorsMiddleware",  
     "django.middleware.security.SecurityMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -244,6 +246,10 @@ LOG_FORMAT = config.get("LOG_FORMAT").lower()
 if LOG_FORMAT not in ("text", "json"):
     raise ImproperlyConfigured(f"LOG_FORMAT must be 'text' or 'json', not {LOG_FORMAT!r}.")
 _log_formatter = "json" if LOG_FORMAT == "json" else "verbose"
+
+# Statements slower than this are logged at WARNING with the request id and without parameter
+# values (building_blocks/observability/slow_queries.py). 0 logs every statement.
+SLOW_QUERY_MS = config.get("SLOW_QUERY_MS")
 
 LOGGING = {
     "version": 1,

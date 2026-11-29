@@ -35,6 +35,8 @@ declare(
     Setting("LOGGER_DIR_PATH", str, required_in=ALL),
     Setting("LOG_LEVEL", str, default="WARNING"),
     Setting("LOG_FORMAT", str, default="text"),
+    # Statements slower than this many milliseconds are logged at WARNING; 0 logs every statement.
+    Setting("SLOW_QUERY_MS", int, default=200, minimum=0),
     # Email
     Setting("EMAIL_BACKEND", str, required_in=ALL),
     Setting("EMAIL_HOST", str, required_in=ALL),
