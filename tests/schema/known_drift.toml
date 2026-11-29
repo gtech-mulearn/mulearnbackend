@@ -69,26 +69,6 @@ kind = "missing_in_choices"
 values = ["PERSONA_SWITCH"]
 owner = "administration"
 
-# The model has the push and broadcast actions; the vendored schema (db-scripts main) doesn't
-# yet, so writing these fails until the alters that add them are applied and re-vendored.
-[[enum]]
-table = "system_action_log"
-column = "action_type"
-kind = "missing_in_enum"
-values = [
-    "NOTIF_BROADCAST_CREATE",
-    "NOTIF_BROADCAST_DELETE",
-    "NOTIF_BROADCAST_DEL_ALL",
-    "NOTIF_BROADCAST_SEND",
-    "NOTIF_BROADCAST_UPDATE",
-    "PUSH_CAMPAIGN_CANCEL",
-    "PUSH_CAMPAIGN_CREATE",
-    "PUSH_CAMPAIGN_SEND",
-    "PUSH_CONFIG_UPDATE",
-    "PUSH_TEST_SEND",
-]
-owner = "administration"
-
 [[enum]]
 table = "user_job_application"
 column = "status"
@@ -106,10 +86,6 @@ owner = "careers"
 #                        fails on write (1048); null=False on a NULL column can read a None
 #   max_length           a CharField allows more than its column: longer values fail on write (1406)
 #   missing_foreign_key  a ForeignKey (db_constraint=True) has no matching database foreign key
-#
-# The two missing_column entries on interest_group (cover_image_key, icon_image_key) came with
-# backend 62cf57aa, on dev only. No db-scripts alter adds them, so interest-group queries fail on
-# any database built from db-scripts; they need an alter before dev ships.
 
 [[model]]
 table = "achievement"
@@ -298,20 +274,6 @@ table = "interest_group"
 column = "code"
 kind = "max_length"
 detail = "model 10, column 5"
-owner = "communities"
-
-[[model]]
-table = "interest_group"
-column = "cover_image_key"
-kind = "missing_column"
-detail = "db.InterestGroup.cover_image_key"
-owner = "communities"
-
-[[model]]
-table = "interest_group"
-column = "icon_image_key"
-kind = "missing_column"
-detail = "db.InterestGroup.icon_image_key"
 owner = "communities"
 
 [[model]]
@@ -665,41 +627,8 @@ detail = "model null=False, column NULL"
 owner = "interns"
 
 [[model]]
-table = "push_campaign"
-column = ""
-kind = "missing_table"
-detail = "db.PushCampaign"
-owner = "notifications"
-note = "the push tables come with alter 1.93 (db-scripts PR #103), which isn't on db-scripts main yet"
-
-[[model]]
-table = "push_config"
-column = ""
-kind = "missing_table"
-detail = "db.PushConfig"
-owner = "notifications"
-note = "the push tables come with alter 1.93 (db-scripts PR #103), which isn't on db-scripts main yet"
-
-[[model]]
-table = "push_delivery_log"
-column = ""
-kind = "missing_table"
-detail = "db.PushDeliveryLog"
-owner = "notifications"
-note = "the push tables come with alter 1.93 (db-scripts PR #103), which isn't on db-scripts main yet"
-
-[[model]]
-table = "user_push_device"
-column = ""
-kind = "missing_table"
-detail = "db.UserPushDevice"
-owner = "notifications"
-note = "the push tables come with alter 1.93 (db-scripts PR #103), which isn't on db-scripts main yet"
-
-[[model]]
 table = "user_push_preference"
-column = ""
-kind = "missing_table"
-detail = "db.UserPushPreference"
+column = "muted_categories"
+kind = "nullability"
+detail = "model null=False, column NULL"
 owner = "notifications"
-note = "the push tables come with alter 1.93 (db-scripts PR #103), which isn't on db-scripts main yet"

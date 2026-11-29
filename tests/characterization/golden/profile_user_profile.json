@@ -1,0 +1,49 @@
+{
+  "code": "ok",
+  "hasError": false,
+  "message": {
+    "general": []
+  },
+  "requestId": "<request-id>",
+  "response": {
+    "college_code": null,
+    "college_id": null,
+    "company_id": null,
+    "company_name": null,
+    "cover_pic": null,
+    "full_name": "Profile Person",
+    "gender": null,
+    "grit": null,
+    "id": "<uuid>",
+    "interest_groups": [],
+    "is_public": null,
+    "joined": "<datetime>",
+    "karma": 0,
+    "karma_distribution": {
+      "events": [],
+      "general": [],
+      "ig": [],
+      "intern": {
+        "karma": 0
+      },
+      "level": []
+    },
+    "lead_enabler_verified": false,
+    "level": null,
+    "muid": "profile-person@mulearn",
+    "org_district_id": null,
+    "percentile": 100.0,
+    "profile_pic": null,
+    "rank": 1,
+    "role_verification": [
+      {
+        "is_verified": true,
+        "role": "Student"
+      }
+    ],
+    "roles": [
+      "Student"
+    ]
+  },
+  "statusCode": 200
+}

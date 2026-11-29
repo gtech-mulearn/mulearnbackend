@@ -1,5 +1,5 @@
 {
- "source": {"file": "schema/latest.sql", "sha256": "2c2bbeaad079a19335058ed5203984e208b7c85aa1f0f3c77c2488394549a8e4"},
+ "source": {"file": "schema/latest.sql", "sha256": "367e480ebe14193686ec8e3a5eabf8c1aa0d76ca581422bf4d208f88c54a9508"},
  "tables": {
   "achievement": {
    "columns": {
@@ -1051,6 +1051,23 @@
     "fk_country_ref_updated_by": {"columns": ["updated_by"], "type": "BTREE", "unique": false}
    }
   },
+  "dead_letter": {
+   "columns": {
+    "attempts": {"collation": null, "data_type": "int", "default": null, "max_length": null, "nullable": false, "type": "int"},
+    "consumer": {"collation": "ascii_bin", "data_type": "varchar", "default": null, "max_length": 191, "nullable": false, "type": "varchar(191)"},
+    "created_at": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": false, "type": "datetime(6)"},
+    "envelope": {"collation": null, "data_type": "json", "default": null, "max_length": null, "nullable": false, "type": "json"},
+    "error": {"collation": "utf8mb4_0900_ai_ci", "data_type": "text", "default": null, "max_length": 65535, "nullable": false, "type": "text"},
+    "event_id": {"collation": "ascii_bin", "data_type": "char", "default": null, "max_length": 36, "nullable": false, "type": "char(36)"},
+    "id": {"collation": null, "data_type": "bigint", "default": null, "max_length": null, "nullable": false, "type": "bigint unsigned"},
+    "resolved_at": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": true, "type": "datetime(6)"}
+   },
+   "foreign_keys": {},
+   "indexes": {
+    "PRIMARY": {"columns": ["id"], "type": "BTREE", "unique": true},
+    "idx_dead_letter_consumer_open": {"columns": ["consumer", "resolved_at"], "type": "BTREE", "unique": false}
+   }
+  },
   "department": {
    "columns": {
     "created_at": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": false, "type": "datetime"},
@@ -1587,6 +1604,21 @@
     "idx_hiring_updated_by": {"columns": ["updated_by_id"], "type": "BTREE", "unique": false}
    }
   },
+  "idempotency_record": {
+   "columns": {
+    "expires_at": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": false, "type": "datetime(6)"},
+    "idem_key": {"collation": "ascii_bin", "data_type": "varchar", "default": null, "max_length": 191, "nullable": false, "type": "varchar(191)"},
+    "request_hash": {"collation": "utf8mb4_0900_ai_ci", "data_type": "char", "default": null, "max_length": 64, "nullable": false, "type": "char(64)"},
+    "response": {"collation": null, "data_type": "json", "default": null, "max_length": null, "nullable": true, "type": "json"},
+    "scope": {"collation": "ascii_bin", "data_type": "varchar", "default": null, "max_length": 191, "nullable": false, "type": "varchar(191)"},
+    "status_code": {"collation": null, "data_type": "smallint", "default": null, "max_length": null, "nullable": true, "type": "smallint"}
+   },
+   "foreign_keys": {},
+   "indexes": {
+    "PRIMARY": {"columns": ["scope", "idem_key"], "type": "BTREE", "unique": true},
+    "idx_idempotency_record_expires_at": {"columns": ["expires_at"], "type": "BTREE", "unique": false}
+   }
+  },
   "ig_community_partner_link": {
    "columns": {
     "community_partner_id": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": false, "type": "varchar(36)"},
@@ -1709,6 +1741,18 @@
     "uq_impact_project_user_link": {"columns": ["project_id", "user_id"], "type": "BTREE", "unique": true}
    }
   },
+  "inbox_record": {
+   "columns": {
+    "consumer": {"collation": "ascii_bin", "data_type": "varchar", "default": null, "max_length": 191, "nullable": false, "type": "varchar(191)"},
+    "event_id": {"collation": "ascii_bin", "data_type": "char", "default": null, "max_length": 36, "nullable": false, "type": "char(36)"},
+    "processed_at": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": false, "type": "datetime(6)"}
+   },
+   "foreign_keys": {},
+   "indexes": {
+    "PRIMARY": {"columns": ["consumer", "event_id"], "type": "BTREE", "unique": true},
+    "idx_inbox_record_processed_at": {"columns": ["processed_at"], "type": "BTREE", "unique": false}
+   }
+  },
   "integration": {
    "columns": {
     "auth_token": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 255, "nullable": true, "type": "varchar(255)"},
@@ -1752,9 +1796,11 @@
     "career_opportunities": {"collation": "utf8mb4_0900_ai_ci", "data_type": "text", "default": null, "max_length": 65535, "nullable": true, "type": "text"},
     "category": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": "others", "max_length": 20, "nullable": false, "type": "varchar(20)"},
     "code": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 5, "nullable": false, "type": "varchar(5)"},
+    "cover_image_key": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 255, "nullable": true, "type": "varchar(255)"},
     "created_at": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": false, "type": "datetime"},
     "created_by": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": false, "type": "varchar(36)"},
     "icon": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 10, "nullable": true, "type": "varchar(10)"},
+    "icon_image_key": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 255, "nullable": true, "type": "varchar(255)"},
     "id": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": false, "type": "varchar(36)"},
     "leads": {"collation": "utf8mb4_0900_ai_ci", "data_type": "text", "default": null, "max_length": 65535, "nullable": true, "type": "text"},
     "mentors": {"collation": "utf8mb4_0900_ai_ci", "data_type": "text", "default": null, "max_length": 65535, "nullable": true, "type": "text"},
@@ -2951,6 +2997,27 @@
     "fk_otp_verification_ref_user_id": {"columns": ["user_id"], "type": "BTREE", "unique": false}
    }
   },
+  "outbox_event": {
+   "columns": {
+    "attempts": {"collation": null, "data_type": "int", "default": "0", "max_length": null, "nullable": false, "type": "int"},
+    "claimed_until": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": true, "type": "datetime(6)"},
+    "envelope": {"collation": null, "data_type": "json", "default": null, "max_length": null, "nullable": false, "type": "json"},
+    "event_id": {"collation": "ascii_bin", "data_type": "char", "default": null, "max_length": 36, "nullable": false, "type": "char(36)"},
+    "id": {"collation": null, "data_type": "bigint", "default": null, "max_length": null, "nullable": false, "type": "bigint unsigned"},
+    "occurred_at": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": false, "type": "datetime(6)"},
+    "published_at": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": true, "type": "datetime(6)"},
+    "relay_partition": {"collation": null, "data_type": "tinyint", "default": null, "max_length": null, "nullable": true, "type": "tinyint unsigned"},
+    "source": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 64, "nullable": false, "type": "varchar(64)"},
+    "subject": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 191, "nullable": false, "type": "varchar(191)"},
+    "type": {"collation": "ascii_bin", "data_type": "varchar", "default": null, "max_length": 191, "nullable": false, "type": "varchar(191)"}
+   },
+   "foreign_keys": {},
+   "indexes": {
+    "PRIMARY": {"columns": ["id"], "type": "BTREE", "unique": true},
+    "idx_outbox_event_pending": {"columns": ["published_at", "id", "claimed_until"], "type": "BTREE", "unique": false},
+    "uq_outbox_event_event_id": {"columns": ["event_id"], "type": "BTREE", "unique": true}
+   }
+  },
   "problem_statement": {
    "columns": {
     "category": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 100, "nullable": false, "type": "varchar(100)"},
@@ -3152,6 +3219,78 @@
     "uk_projects_votes_user_project": {"columns": ["user_id", "project_id"], "type": "BTREE", "unique": true}
    }
   },
+  "push_campaign": {
+   "columns": {
+    "audience": {"collation": null, "data_type": "json", "default": null, "max_length": null, "nullable": false, "type": "json"},
+    "body": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 240, "nullable": false, "type": "varchar(240)"},
+    "created_at": {"collation": null, "data_type": "datetime", "default": "CURRENT_TIMESTAMP(6)", "max_length": null, "nullable": false, "type": "datetime(6)"},
+    "created_by": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": true, "type": "varchar(36)"},
+    "failed_count": {"collation": null, "data_type": "int", "default": "0", "max_length": null, "nullable": false, "type": "int"},
+    "id": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": false, "type": "varchar(36)"},
+    "respect_quiet_hours": {"collation": null, "data_type": "tinyint", "default": "1", "max_length": null, "nullable": false, "type": "tinyint(1)"},
+    "route": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 255, "nullable": true, "type": "varchar(255)"},
+    "scheduled_at": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": true, "type": "datetime(6)"},
+    "sent_at": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": true, "type": "datetime(6)"},
+    "sent_count": {"collation": null, "data_type": "int", "default": "0", "max_length": null, "nullable": false, "type": "int"},
+    "skipped_count": {"collation": null, "data_type": "int", "default": "0", "max_length": null, "nullable": false, "type": "int"},
+    "status": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": "draft", "max_length": 10, "nullable": false, "type": "varchar(10)"},
+    "target_count": {"collation": null, "data_type": "int", "default": "0", "max_length": null, "nullable": false, "type": "int"},
+    "title": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 100, "nullable": false, "type": "varchar(100)"},
+    "updated_at": {"collation": null, "data_type": "datetime", "default": "CURRENT_TIMESTAMP(6)", "max_length": null, "nullable": false, "type": "datetime(6)"}
+   },
+   "foreign_keys": {
+    "fk_push_campaign_created_by": {"columns": ["created_by"], "on_delete": "SET NULL", "on_update": "NO ACTION", "referenced_columns": ["id"], "references": "user"}
+   },
+   "indexes": {
+    "PRIMARY": {"columns": ["id"], "type": "BTREE", "unique": true},
+    "fk_push_campaign_created_by": {"columns": ["created_by"], "type": "BTREE", "unique": false},
+    "idx_push_campaign_status_sched": {"columns": ["status", "scheduled_at"], "type": "BTREE", "unique": false}
+   }
+  },
+  "push_config": {
+   "columns": {
+    "key": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 60, "nullable": false, "type": "varchar(60)"},
+    "updated_at": {"collation": null, "data_type": "datetime", "default": "CURRENT_TIMESTAMP(6)", "max_length": null, "nullable": false, "type": "datetime(6)"},
+    "updated_by": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": true, "type": "varchar(36)"},
+    "value": {"collation": null, "data_type": "json", "default": null, "max_length": null, "nullable": false, "type": "json"}
+   },
+   "foreign_keys": {
+    "fk_push_config_updated_by": {"columns": ["updated_by"], "on_delete": "SET NULL", "on_update": "NO ACTION", "referenced_columns": ["id"], "references": "user"}
+   },
+   "indexes": {
+    "PRIMARY": {"columns": ["key"], "type": "BTREE", "unique": true},
+    "fk_push_config_updated_by": {"columns": ["updated_by"], "type": "BTREE", "unique": false}
+   }
+  },
+  "push_delivery_log": {
+   "columns": {
+    "body": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 240, "nullable": false, "type": "varchar(240)"},
+    "campaign_id": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": true, "type": "varchar(36)"},
+    "created_at": {"collation": null, "data_type": "datetime", "default": "CURRENT_TIMESTAMP(6)", "max_length": null, "nullable": false, "type": "datetime(6)"},
+    "dedupe_key": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 160, "nullable": false, "type": "varchar(160)"},
+    "device_count": {"collation": null, "data_type": "smallint", "default": "0", "max_length": null, "nullable": false, "type": "smallint"},
+    "id": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": false, "type": "varchar(36)"},
+    "kind": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 50, "nullable": false, "type": "varchar(50)"},
+    "opened_at": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": true, "type": "datetime(6)"},
+    "route": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 255, "nullable": true, "type": "varchar(255)"},
+    "source": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 12, "nullable": false, "type": "varchar(12)"},
+    "status": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 20, "nullable": false, "type": "varchar(20)"},
+    "title": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 100, "nullable": false, "type": "varchar(100)"},
+    "user_id": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": false, "type": "varchar(36)"},
+    "variant": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 40, "nullable": true, "type": "varchar(40)"}
+   },
+   "foreign_keys": {
+    "fk_push_log_user": {"columns": ["user_id"], "on_delete": "CASCADE", "on_update": "NO ACTION", "referenced_columns": ["id"], "references": "user"}
+   },
+   "indexes": {
+    "PRIMARY": {"columns": ["id"], "type": "BTREE", "unique": true},
+    "idx_push_log_campaign": {"columns": ["campaign_id"], "type": "BTREE", "unique": false},
+    "idx_push_log_created": {"columns": ["created_at"], "type": "BTREE", "unique": false},
+    "idx_push_log_kind_created": {"columns": ["kind", "created_at"], "type": "BTREE", "unique": false},
+    "idx_push_log_user_created": {"columns": ["user_id", "created_at"], "type": "BTREE", "unique": false},
+    "uq_push_log_user_dedupe": {"columns": ["user_id", "dedupe_key"], "type": "BTREE", "unique": true}
+   }
+  },
   "quiz": {
    "columns": {
     "description": {"collation": "utf8mb4_0900_ai_ci", "data_type": "text", "default": null, "max_length": 65535, "nullable": true, "type": "text"},
@@ -3334,7 +3473,7 @@
   },
   "system_action_log": {
    "columns": {
-    "action_type": {"collation": "utf8mb4_0900_ai_ci", "data_type": "enum", "default": null, "max_length": 22, "nullable": false, "type": "enum('PERSONA_SWITCH','TASK_REVIEW','EVENT_REVIEW','SESSION_CREATE','SESSION_UPDATE','SESSION_STATUS','KARMA_AWARD','MANUAL_HOURS_LOG','IG_CONTENT_UPDATE','OPPORTUNITY_POST','MENTOR_VERIFY','INTERN_TASK_UPDATE','INTERN_LEAVE_REQUEST','INTERN_LEAVE_REVIEW','INTERN_TIMESHEET_EDIT','INTERN_GUILD_REASSIGN','MENTOR_APP_SUBMITTED','MENTOR_DEACTIVATE','DELEGATE_INVITED','DELEGATE_RESPONDED','DELEGATE_REVOKED','MENTOR_REACTIVATE','MENTOR_APPLY','MENTOR_NOMINATE','COMPANY_MENTOR_VERIFY','JOB_APPROVE','JOB_REJECT','COMPANY_EVENT_APPROVE','COMPANY_EVENT_REJECT','CAMPUS_EVENT_APPROVE','CAMPUS_EVENT_REJECT','IG_EVENT_APPROVE','IG_EVENT_REJECT','IMPACT_PROJECT_PUBLISH','COMPANY_DEACTIVATED')"},
+    "action_type": {"collation": "utf8mb4_0900_ai_ci", "data_type": "enum", "default": null, "max_length": 23, "nullable": false, "type": "enum('PERSONA_SWITCH','TASK_REVIEW','EVENT_REVIEW','SESSION_CREATE','SESSION_UPDATE','SESSION_STATUS','KARMA_AWARD','MANUAL_HOURS_LOG','IG_CONTENT_UPDATE','OPPORTUNITY_POST','MENTOR_VERIFY','INTERN_TASK_UPDATE','INTERN_LEAVE_REQUEST','INTERN_LEAVE_REVIEW','INTERN_TIMESHEET_EDIT','INTERN_GUILD_REASSIGN','MENTOR_APP_SUBMITTED','MENTOR_DEACTIVATE','DELEGATE_INVITED','DELEGATE_RESPONDED','DELEGATE_REVOKED','MENTOR_REACTIVATE','MENTOR_APPLY','MENTOR_NOMINATE','COMPANY_MENTOR_VERIFY','JOB_APPROVE','JOB_REJECT','COMPANY_EVENT_APPROVE','COMPANY_EVENT_REJECT','CAMPUS_EVENT_APPROVE','CAMPUS_EVENT_REJECT','IG_EVENT_APPROVE','IG_EVENT_REJECT','IMPACT_PROJECT_PUBLISH','COMPANY_DEACTIVATED','NOTIF_BROADCAST_CREATE','NOTIF_BROADCAST_SEND','NOTIF_BROADCAST_UPDATE','NOTIF_BROADCAST_DELETE','NOTIF_BROADCAST_DEL_ALL','PUSH_CAMPAIGN_CREATE','PUSH_CAMPAIGN_SEND','PUSH_CAMPAIGN_CANCEL','PUSH_TEST_SEND','PUSH_CONFIG_UPDATE')"},
     "actor_user_id": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": false, "type": "varchar(36)"},
     "created_at": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": false, "type": "datetime"},
     "entity_id": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": false, "type": "varchar(36)"},
@@ -4045,6 +4184,48 @@
     "uk_user_partner_name": {"columns": ["name"], "type": "BTREE", "unique": true},
     "uk_user_partner_slug": {"columns": ["slug"], "type": "BTREE", "unique": true},
     "uk_user_partner_user_link": {"columns": ["user_link_id"], "type": "BTREE", "unique": true}
+   }
+  },
+  "user_push_device": {
+   "columns": {
+    "app_version": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 20, "nullable": true, "type": "varchar(20)"},
+    "created_at": {"collation": null, "data_type": "datetime", "default": "CURRENT_TIMESTAMP(6)", "max_length": null, "nullable": false, "type": "datetime(6)"},
+    "failure_count": {"collation": null, "data_type": "int", "default": "0", "max_length": null, "nullable": false, "type": "int"},
+    "id": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": false, "type": "varchar(36)"},
+    "is_active": {"collation": null, "data_type": "tinyint", "default": "1", "max_length": null, "nullable": false, "type": "tinyint(1)"},
+    "last_seen_at": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": false, "type": "datetime(6)"},
+    "platform": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 10, "nullable": false, "type": "varchar(10)"},
+    "timezone": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 40, "nullable": true, "type": "varchar(40)"},
+    "token": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 255, "nullable": false, "type": "varchar(255)"},
+    "updated_at": {"collation": null, "data_type": "datetime", "default": "CURRENT_TIMESTAMP(6)", "max_length": null, "nullable": false, "type": "datetime(6)"},
+    "user_id": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": false, "type": "varchar(36)"}
+   },
+   "foreign_keys": {
+    "fk_push_device_user": {"columns": ["user_id"], "on_delete": "CASCADE", "on_update": "NO ACTION", "referenced_columns": ["id"], "references": "user"}
+   },
+   "indexes": {
+    "PRIMARY": {"columns": ["id"], "type": "BTREE", "unique": true},
+    "idx_push_device_active_id": {"columns": ["is_active", "id"], "type": "BTREE", "unique": false},
+    "idx_push_device_user_active": {"columns": ["user_id", "is_active"], "type": "BTREE", "unique": false},
+    "uq_push_device_token": {"columns": ["token"], "type": "BTREE", "unique": true}
+   }
+  },
+  "user_push_preference": {
+   "columns": {
+    "engagement_enabled": {"collation": null, "data_type": "tinyint", "default": "1", "max_length": null, "nullable": false, "type": "tinyint(1)"},
+    "muted_categories": {"collation": null, "data_type": "json", "default": null, "max_length": null, "nullable": true, "type": "json"},
+    "push_enabled": {"collation": null, "data_type": "tinyint", "default": "1", "max_length": null, "nullable": false, "type": "tinyint(1)"},
+    "quiet_end": {"collation": null, "data_type": "smallint", "default": "8", "max_length": null, "nullable": false, "type": "smallint"},
+    "quiet_start": {"collation": null, "data_type": "smallint", "default": "22", "max_length": null, "nullable": false, "type": "smallint"},
+    "timezone": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": "Asia/Kolkata", "max_length": 40, "nullable": false, "type": "varchar(40)"},
+    "updated_at": {"collation": null, "data_type": "datetime", "default": "CURRENT_TIMESTAMP(6)", "max_length": null, "nullable": false, "type": "datetime(6)"},
+    "user_id": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": false, "type": "varchar(36)"}
+   },
+   "foreign_keys": {
+    "fk_push_pref_user": {"columns": ["user_id"], "on_delete": "CASCADE", "on_update": "NO ACTION", "referenced_columns": ["id"], "references": "user"}
+   },
+   "indexes": {
+    "PRIMARY": {"columns": ["user_id"], "type": "BTREE", "unique": true}
    }
   },
   "user_referral_link": {

@@ -3318,3 +3318,208 @@ CREATE TABLE IF NOT EXISTS `notification_log` (
   KEY `idx_notif_type_sent` (`type`, `sent_at`),
   CONSTRAINT `fk_notif_log_user` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `user_push_device` (
+  `id` VARCHAR(36) NOT NULL,
+  `user_id` VARCHAR(36) NOT NULL,
+  `token` VARCHAR(255) NOT NULL,
+  `platform` VARCHAR(10) NOT NULL,
+  `app_version` VARCHAR(20) NULL,
+  `timezone` VARCHAR(40) NULL,
+  `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+  `failure_count` INT NOT NULL DEFAULT 0,
+  `last_seen_at` DATETIME(6) NOT NULL,
+  `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_push_device_token` (`token`),
+  KEY `idx_push_device_user_active` (`user_id`, `is_active`),
+  KEY `idx_push_device_active_id` (`is_active`, `id`),
+  CONSTRAINT `fk_push_device_user` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `user_push_preference` (
+  `user_id` VARCHAR(36) NOT NULL,
+  `push_enabled` TINYINT(1) NOT NULL DEFAULT 1,
+  `engagement_enabled` TINYINT(1) NOT NULL DEFAULT 1,
+  `muted_categories` JSON NULL,
+  `quiet_start` SMALLINT NOT NULL DEFAULT 22,
+  `quiet_end` SMALLINT NOT NULL DEFAULT 8,
+  `timezone` VARCHAR(40) NOT NULL DEFAULT 'Asia/Kolkata',
+  `updated_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (`user_id`),
+  CONSTRAINT `fk_push_pref_user` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `push_delivery_log` (
+  `id` VARCHAR(36) NOT NULL,
+  `user_id` VARCHAR(36) NOT NULL,
+  `source` VARCHAR(12) NOT NULL,
+  `kind` VARCHAR(50) NOT NULL,
+  `campaign_id` VARCHAR(36) NULL,
+  `dedupe_key` VARCHAR(160) NOT NULL,
+  `status` VARCHAR(20) NOT NULL,
+  `title` VARCHAR(100) NOT NULL,
+  `body` VARCHAR(240) NOT NULL,
+  `route` VARCHAR(255) NULL,
+  `device_count` SMALLINT NOT NULL DEFAULT 0,
+  `opened_at` DATETIME(6) NULL,
+  `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_push_log_user_dedupe` (`user_id`, `dedupe_key`),
+  KEY `idx_push_log_user_created` (`user_id`, `created_at`),
+  KEY `idx_push_log_kind_created` (`kind`, `created_at`),
+  KEY `idx_push_log_campaign` (`campaign_id`),
+  KEY `idx_push_log_created` (`created_at`),
+  CONSTRAINT `fk_push_log_user` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `push_campaign` (
+  `id` VARCHAR(36) NOT NULL,
+  `title` VARCHAR(100) NOT NULL,
+  `body` VARCHAR(240) NOT NULL,
+  `route` VARCHAR(255) NULL,
+  `audience` JSON NOT NULL,
+  `status` VARCHAR(10) NOT NULL DEFAULT 'draft',
+  `scheduled_at` DATETIME(6) NULL,
+  `respect_quiet_hours` TINYINT(1) NOT NULL DEFAULT 1,
+  `target_count` INT NOT NULL DEFAULT 0,
+  `sent_count` INT NOT NULL DEFAULT 0,
+  `skipped_count` INT NOT NULL DEFAULT 0,
+  `failed_count` INT NOT NULL DEFAULT 0,
+  `created_by` VARCHAR(36) NULL,
+  `created_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+  `sent_at` DATETIME(6) NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_push_campaign_status_sched` (`status`, `scheduled_at`),
+  CONSTRAINT `fk_push_campaign_created_by` FOREIGN KEY (`created_by`) REFERENCES `user` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `push_config` (
+  `key` VARCHAR(60) NOT NULL,
+  `value` JSON NOT NULL,
+  `updated_by` VARCHAR(36) NULL,
+  `updated_at` DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (`key`),
+  CONSTRAINT `fk_push_config_updated_by` FOREIGN KEY (`updated_by`) REFERENCES `user` (`id`) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+SET @old_type = NULL;
+SELECT COLUMN_TYPE INTO @old_type FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA = DATABASE()
+    AND TABLE_NAME = 'system_action_log'
+    AND COLUMN_NAME = 'action_type';
+
+SET @new_type = @old_type;
+SET @new_type = IF(LOCATE('''NOTIF_BROADCAST_CREATE''', @new_type) = 0, CONCAT(LEFT(@new_type, CHAR_LENGTH(@new_type) - 1), ',''NOTIF_BROADCAST_CREATE'')'), @new_type);
+SET @new_type = IF(LOCATE('''NOTIF_BROADCAST_SEND''', @new_type) = 0, CONCAT(LEFT(@new_type, CHAR_LENGTH(@new_type) - 1), ',''NOTIF_BROADCAST_SEND'')'), @new_type);
+SET @new_type = IF(LOCATE('''NOTIF_BROADCAST_UPDATE''', @new_type) = 0, CONCAT(LEFT(@new_type, CHAR_LENGTH(@new_type) - 1), ',''NOTIF_BROADCAST_UPDATE'')'), @new_type);
+SET @new_type = IF(LOCATE('''NOTIF_BROADCAST_DELETE''', @new_type) = 0, CONCAT(LEFT(@new_type, CHAR_LENGTH(@new_type) - 1), ',''NOTIF_BROADCAST_DELETE'')'), @new_type);
+SET @new_type = IF(LOCATE('''NOTIF_BROADCAST_DEL_ALL''', @new_type) = 0, CONCAT(LEFT(@new_type, CHAR_LENGTH(@new_type) - 1), ',''NOTIF_BROADCAST_DEL_ALL'')'), @new_type);
+SET @new_type = IF(LOCATE('''PUSH_CAMPAIGN_CREATE''', @new_type) = 0, CONCAT(LEFT(@new_type, CHAR_LENGTH(@new_type) - 1), ',''PUSH_CAMPAIGN_CREATE'')'), @new_type);
+SET @new_type = IF(LOCATE('''PUSH_CAMPAIGN_SEND''', @new_type) = 0, CONCAT(LEFT(@new_type, CHAR_LENGTH(@new_type) - 1), ',''PUSH_CAMPAIGN_SEND'')'), @new_type);
+SET @new_type = IF(LOCATE('''PUSH_CAMPAIGN_CANCEL''', @new_type) = 0, CONCAT(LEFT(@new_type, CHAR_LENGTH(@new_type) - 1), ',''PUSH_CAMPAIGN_CANCEL'')'), @new_type);
+SET @new_type = IF(LOCATE('''PUSH_TEST_SEND''', @new_type) = 0, CONCAT(LEFT(@new_type, CHAR_LENGTH(@new_type) - 1), ',''PUSH_TEST_SEND'')'), @new_type);
+SET @new_type = IF(LOCATE('''PUSH_CONFIG_UPDATE''', @new_type) = 0, CONCAT(LEFT(@new_type, CHAR_LENGTH(@new_type) - 1), ',''PUSH_CONFIG_UPDATE'')'), @new_type);
+
+SET @sql = IF(
+  @old_type IS NULL,
+  'SELECT ''[skip] system_action_log.action_type does not exist'' AS status',
+  IF(
+    @new_type = @old_type,
+    'SELECT ''[skip] system_action_log.action_type already has every NOTIF_/PUSH_ value'' AS status',
+    CONCAT('ALTER TABLE `system_action_log` MODIFY COLUMN `action_type` ', @new_type, ' NOT NULL')
+  )
+);
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @sql = NULL;
+SET @sql = IF(
+  (SELECT COUNT(*) FROM information_schema.TABLES
+     WHERE TABLE_SCHEMA = DATABASE()
+       AND TABLE_NAME = 'push_delivery_log') = 0,
+  'SELECT ''[skip] push_delivery_log does not exist (run alter-1.93 first)'' AS status',
+  IF(
+    (SELECT COUNT(*) FROM information_schema.COLUMNS
+       WHERE TABLE_SCHEMA = DATABASE()
+         AND TABLE_NAME = 'push_delivery_log'
+         AND COLUMN_NAME = 'variant') = 0,
+    'ALTER TABLE `push_delivery_log` ADD COLUMN `variant` VARCHAR(40) NULL AFTER `kind`',
+    'SELECT ''[skip] column push_delivery_log.variant already exists'' AS status'
+  )
+);
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @sql = IF(
+  (SELECT COUNT(*) FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'interest_group' AND COLUMN_NAME = 'cover_image_key') > 0,
+  'SELECT ''[skip] interest_group.cover_image_key already exists'' AS status',
+  'ALTER TABLE `interest_group` ADD COLUMN `cover_image_key` VARCHAR(255) NULL DEFAULT NULL AFTER `code`'
+);
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @sql = IF(
+  (SELECT COUNT(*) FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'interest_group' AND COLUMN_NAME = 'icon_image_key') > 0,
+  'SELECT ''[skip] interest_group.icon_image_key already exists'' AS status',
+  'ALTER TABLE `interest_group` ADD COLUMN `icon_image_key` VARCHAR(255) NULL DEFAULT NULL AFTER `cover_image_key`'
+);
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+CREATE TABLE IF NOT EXISTS `outbox_event` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `event_id` CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `type` VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `source` VARCHAR(64) NOT NULL,
+  `subject` VARCHAR(191) NOT NULL,
+  `envelope` JSON NOT NULL,
+  `occurred_at` DATETIME(6) NOT NULL,
+  `claimed_until` DATETIME(6) NULL DEFAULT NULL,
+  `published_at` DATETIME(6) NULL DEFAULT NULL,
+  `attempts` INT NOT NULL DEFAULT 0,
+  `relay_partition` TINYINT UNSIGNED AS (CRC32(`subject`) % 16) STORED,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_outbox_event_event_id` (`event_id`),
+  KEY `idx_outbox_event_pending` (`published_at`, `id`, `claimed_until`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS `inbox_record` (
+  `consumer` VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `event_id` CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `processed_at` DATETIME(6) NOT NULL,
+  PRIMARY KEY (`consumer`, `event_id`),
+  KEY `idx_inbox_record_processed_at` (`processed_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS `dead_letter` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `consumer` VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `event_id` CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `envelope` JSON NOT NULL,
+  `error` TEXT NOT NULL,
+  `attempts` INT NOT NULL,
+  `created_at` DATETIME(6) NOT NULL,
+  `resolved_at` DATETIME(6) NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_dead_letter_consumer_open` (`consumer`, `resolved_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS `idempotency_record` (
+  `idem_key` VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `scope` VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `request_hash` CHAR(64) NOT NULL,
+  `status_code` SMALLINT NULL DEFAULT NULL,
+  `response` JSON NULL,
+  `expires_at` DATETIME(6) NOT NULL,
+  PRIMARY KEY (`scope`, `idem_key`),
+  KEY `idx_idempotency_record_expires_at` (`expires_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
