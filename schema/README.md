@@ -29,4 +29,13 @@ A maintainer with access to `db-scripts` refreshes it after alters merge there. 
    grep -nE '(^|[[:space:]])--([[:space:]]|$)|/\*|^[[:space:]]*#' schema/latest.sql
    ```
 
-4. Update `SOURCE`, and have a second maintainer read the diff before merging.
+4. Refresh `latest.json`, the snapshot `manage.py schema_drift` compares live databases with (issue 0055). Load the new `latest.sql` into a fresh throwaway database (named `test_…`), then run `manage.py schema_drift --export schema/latest.json` against it. A unit test fails while `latest.json` was built from a different `latest.sql`, and CI's MySQL job exports the file too: when it differs, the job fails and keeps the refreshed file as an artifact.
+5. Update `SOURCE`, and have a second maintainer read the diff before merging.
+
+## The drift report
+
+`manage.py schema_drift` reads the connected database's `information_schema` (tables, columns with type, nullability, default and collation, indexes and foreign keys), compares it with `latest.json`, and prints every difference. An index or foreign key with the same definition under another name is reported as renamed. `--format json` prints the same report for automation.
+
+- **Exit codes:** 0 when there are no differences, 1 when there are, and 2 when it couldn't compare (no snapshot, a database that isn't MySQL, a database error, bad arguments).
+- **Read-only:** it opens the connection first, then sends four plain `SELECT` statements. Any other statement is refused before it reaches the server, including a second statement after a `;`, `SELECT … INTO` and locking reads (`FOR UPDATE`, `FOR SHARE`, `LOCK IN SHARE MODE`). The guard covers statements sent through Django, so run it with a database user that can only `SELECT` as well.
+- **Not compared yet:** column `EXTRA` (`auto_increment`, `ON UPDATE CURRENT_TIMESTAMP`), `CHECK` constraints, index sort order (`ASC`/`DESC`) and visibility, table options (engine, table collation), views, triggers and routines. A difference in any of these isn't reported.

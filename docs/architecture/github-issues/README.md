@@ -104,7 +104,7 @@ When the integration resumes, the maintainers bring these back, and [#3175](http
 
 `schema/latest.sql` is a schema-only copy of `db-scripts`' `latest.sql`, and `schema/SOURCE` records the commit it came from (issue 0003). After every alter merges in `db-scripts`, a maintainer:
 1. copies the new `latest.sql`, stripped of data statements and of every comment, following issue 0003's rules, and checks it with that issue's two `grep` commands;
-2. updates `schema/SOURCE`;
+2. refreshes `schema/latest.json` with `manage.py schema_drift --export` against a throwaway database loaded from the new copy (issue 0055, `schema/README.md`), and updates `schema/SOURCE`;
 3. opens a pull request titled `schema: refresh from db-scripts <short sha>`, which the CI MySQL tier checks and a second maintainer reads before merge.
 
 
