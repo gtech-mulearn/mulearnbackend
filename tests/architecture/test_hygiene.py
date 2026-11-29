@@ -40,7 +40,8 @@ def does_nothing(body: list[ast.stmt]) -> bool:
 
 
 def file_violations(path: Path, relative: str) -> list[tuple[int, str]]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=relative)
+    # utf-8-sig: a file saved with a byte-order mark (some Windows editors add one) still parses.
+    tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=relative)
     found = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "print":
@@ -119,3 +120,9 @@ def test_only_new_code_is_scanned(tmp_path):
     write(tmp_path, "scripts/tool.py", 'print("a script")\n')
 
     assert hygiene_violations(tmp_path) == []
+
+
+def test_a_file_saved_with_a_byte_order_mark_is_still_scanned(tmp_path):
+    write(tmp_path, "building_blocks/bom.py", "\ufeffdef f():\n    print('x')\n")
+
+    assert len(hygiene_violations(tmp_path)) == 1

@@ -91,7 +91,8 @@ def same_module(target: ast.expr | None, module: str, imports: dict[str, str], c
 
 def file_violations(path: Path, root: Path, module: str) -> list[str]:
     relative = path.relative_to(root)
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=relative.as_posix())
+    # utf-8-sig: a file saved with a byte-order mark (some Windows editors add one) still parses.
+    tree = ast.parse(path.read_text(encoding="utf-8-sig"), filename=relative.as_posix())
     imports = imported_names(tree, package_of(relative))
     classes = {node.name for node in tree.body if isinstance(node, ast.ClassDef)}
     found = []
@@ -212,3 +213,37 @@ def test_every_file_under_data_is_scanned(tmp_path):
     )
 
     assert lines(cross_module_relations(tmp_path)) == ["modules/karma/data/models/ledger.py:3"]
+
+
+def test_a_two_level_relative_import_inside_the_module_passes(tmp_path):
+    # From modules/events/data/models.py, "..venues" is modules.events.venues: the same module.
+    write_models(
+        tmp_path,
+        "events",
+        "from django.db import models\nfrom ..venues import Venue\n"
+        "class Event(models.Model):\n    venue = models.ForeignKey(Venue, on_delete=models.CASCADE)\n",
+    )
+
+    assert cross_module_relations(tmp_path) == []
+
+
+def test_a_module_whose_name_starts_with_this_one_is_another_module(tmp_path):
+    write_models(
+        tmp_path,
+        "events",
+        "from django.db import models\nfrom modules.events_archive.data.models import Old\n"
+        "class Event(models.Model):\n    old = models.ForeignKey(Old, on_delete=models.CASCADE)\n",
+    )
+
+    assert len(cross_module_relations(tmp_path)) == 1
+
+
+def test_a_file_saved_with_a_byte_order_mark_is_still_scanned(tmp_path):
+    write_models(
+        tmp_path,
+        "events",
+        "\ufefffrom django.db import models\nfrom db.user import User\n"
+        "class Event(models.Model):\n    user = models.ForeignKey(User, on_delete=models.CASCADE)\n",
+    )
+
+    assert len(cross_module_relations(tmp_path)) == 1
