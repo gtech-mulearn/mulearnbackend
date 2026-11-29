@@ -83,6 +83,12 @@ ALLOWED = {
         "modules.events.services.cancel": "from modules.events.selectors import x\n",
         "modules.events.selectors.x": "",
     },
+    "building_blocks.http importing requests": {
+        "building_blocks.http": "import requests\n",
+    },
+    "legacy code importing requests, until it moves": {
+        "utils.partner": "import requests\n",
+    },
 }
 
 FORBIDDEN = {
@@ -98,6 +104,15 @@ FORBIDDEN = {
     },
     "opentelemetry in a domain": {
         "modules.events.domain.otel": "import opentelemetry\n",
+    },
+    "a module importing requests instead of building_blocks.http": {
+        "modules.events.data.partner": "import requests\n",
+    },
+    "a module importing httpx": {
+        "modules.events.services.fetch": "import httpx\n",
+    },
+    "building_blocks code other than http importing requests": {
+        "building_blocks.mail": "import requests\n",
     },
 }
 

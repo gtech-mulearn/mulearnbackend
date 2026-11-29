@@ -65,6 +65,7 @@ DOMAIN_FORBIDDEN = (
     "building_blocks.http",
     "building_blocks.cache",
 )
+HTTP_LIBRARIES = ("requests", "httpx")
 # Direct imports only, and ignores that match nothing yet are fine: a public surface may use its own
 # module's internals, and a new module doesn't import every surface it may.
 DIRECT_ONLY = "allow_indirect_imports = True\nunmatched_ignore_imports_alerting = none\n"
@@ -138,6 +139,26 @@ def render(graph: dict[str, list[str]]) -> str:
             "forbidden",
             block("source_modules", ["modules"]),
             block("forbidden_modules", LEGACY_PACKAGES),
+        )
+        # Issue 0022: outbound calls go through building_blocks.http, which brings the timeouts,
+        # retries and circuit breaker. Legacy packages keep their direct calls until they move.
+        + contract(
+            "http-client",
+            "only building_blocks.http imports an HTTP client library in new code",
+            "forbidden",
+            block("source_modules", ["building_blocks", "modules"]),
+            block("forbidden_modules", list(HTTP_LIBRARIES)),
+            block(
+                "ignore_imports",
+                [
+                    f"{source} -> {library}"
+                    # Its tests build fake responses; tests make no outbound calls.
+                    for source in ("building_blocks.http", "building_blocks.tests.**")
+                    for library in HTTP_LIBRARIES
+                ],
+            ),
+            # Direct imports only: modules use requests through building_blocks.http.
+            extra=DIRECT_ONLY,
         )
     )
     for module in sorted(graph):
