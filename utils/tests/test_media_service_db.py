@@ -272,3 +272,17 @@ def test_clear_target(users):
     ms.clear_target("test_record", "rec-1")
     assert slot(GALLERY, "rec-1") == []
     assert {status_of(a), status_of(b)} == {MediaStatus.DELETING}
+
+
+def test_shared_image_is_kept_until_its_last_use_is_removed(users):
+    """An asset used in two places (allowed later) is only DELETING when the last use goes."""
+    [media_id] = upload_ready(COVER, users.a)
+    ms.set_attachments(COVER, "ig-test-1", media_id, users.a)
+    # A second place uses the same asset (no API does this yet; set up directly).
+    MediaAttachment.objects.create(media_id=media_id, target_type="test_record", target_id="rec-1", role="banner")
+
+    ms.set_attachments(COVER, "ig-test-1", None, users.a)  # remove the first use
+    assert status_of(media_id) == MediaStatus.ATTACHED  # still used by rec-1
+
+    ms.clear_target("test_record", "rec-1")  # remove the last use
+    assert status_of(media_id) == MediaStatus.DELETING
