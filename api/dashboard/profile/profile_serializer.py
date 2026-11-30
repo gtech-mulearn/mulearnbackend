@@ -20,6 +20,7 @@ from db.task import (
 )
 from db.user import User, UserSettings, Socials, UserRoleLink
 from utils.exception import CustomException
+from utils.ig_limits import get_max_interest_groups, max_interest_groups_for_level
 from utils.permission import JWTUtils
 from utils.types import (
     OrganizationType,
@@ -205,6 +206,7 @@ def get_karma_rank(user, roles):
 class UserProfileSerializer(serializers.ModelSerializer):
     joined = serializers.DateTimeField(source="created_at")
     level = serializers.CharField(source="user_lvl_link_user.level.name", default=None)
+    max_interest_groups = serializers.SerializerMethodField()
     grit = serializers.IntegerField(source="user_lvl_link_user.grit", default=None)
     is_public = serializers.BooleanField(
         source="user_settings_user.is_public", default=None
@@ -247,6 +249,7 @@ class UserProfileSerializer(serializers.ModelSerializer):
             "profile_pic",
             "cover_pic",
             "interest_groups",
+            "max_interest_groups",
             "is_public",
             "percentile",
         )
@@ -340,6 +343,12 @@ class UserProfileSerializer(serializers.ModelSerializer):
 
     def get_karma_distribution(self, obj):
         return get_karma_breakdown(obj.id)
+
+    def get_max_interest_groups(self, obj):
+        # Reuses the user's level row already loaded for the "level" field.
+        lvl_link = getattr(obj, "user_lvl_link_user", None)
+        level_order = lvl_link.level.level_order if lvl_link else None
+        return max_interest_groups_for_level(level_order)
 
     def get_interest_groups(self, obj):
         # The user's currently selected IGs, from the links the view prefetched.
@@ -622,9 +631,11 @@ class UserIgEditSerializer(serializers.ModelSerializer):
     )
 
     def validate_interest_group(self, value):
-        if len(value) > 3:
+        # Limit depends on the user's level (3, or 6 from level 5).
+        max_igs = get_max_interest_groups(self.instance.id)
+        if len(value) > max_igs:
             raise serializers.ValidationError(
-                "Cannot select more than 3 interest groups"
+                f"Cannot select more than {max_igs} interest groups"
             )
 
         unique_ids = {str(ig_id) for ig_id in value}
