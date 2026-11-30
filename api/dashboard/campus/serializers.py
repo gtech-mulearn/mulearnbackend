@@ -16,6 +16,7 @@ from utils.utils import DateTimeUtils
 from .dash_campus_helper import validate_campus_member, assign_ig_campus_lead, ensure_ig_execom_catalog_entries
 from db.events import Event
 from db.learning_circle import LearningCircle, UserCircleLink
+from utils.media_serializers import IgImagesListSerializer, ig_images_list_serializer
 
 def get_college_karma_rank(org):
     """
@@ -615,8 +616,8 @@ class CampusIGChapterListSerializer(serializers.ModelSerializer):
     ig_id = serializers.ReadOnlyField(source="ig.id")
     ig_name = serializers.ReadOnlyField(source="ig.name")
     ig_code = serializers.ReadOnlyField(source="ig.code")
-    ig_cover_image_key = serializers.ReadOnlyField(source="ig.cover_image_key")
-    ig_icon_image_key = serializers.ReadOnlyField(source="ig.icon_image_key")
+    ig_cover_media_id = serializers.ReadOnlyField(source="ig.cover_media_id")
+    ig_icon_media_id = serializers.ReadOnlyField(source="ig.icon_media_id")
     ig_cover_image =serializers.ReadOnlyField(source="ig.cover_image")
     ig_icon_image = serializers.ReadOnlyField(source="ig.icon_image")
     lead_id = serializers.ReadOnlyField(source="lead.id")
@@ -627,13 +628,14 @@ class CampusIGChapterListSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = CampusIGChapter
+        list_serializer_class = ig_images_list_serializer("ig")  # one image query per page
         fields = [
             "id",
             "ig_id",
             "ig_name",
             "ig_code",
-            "ig_cover_image_key",
-            "ig_icon_image_key",
+            "ig_cover_media_id",
+            "ig_icon_media_id",
             "ig_cover_image",
             "ig_icon_image",
             "lead_id",
@@ -887,6 +889,7 @@ class CampusIGListSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = InterestGroup
+        list_serializer_class = IgImagesListSerializer  # one image query per page, not per IG
         fields = ["id", "name", "code", "campus_member_count", "cover_image", "icon_image"]
 
 class CampusIGMemberSerializer(serializers.ModelSerializer):

@@ -408,3 +408,17 @@ class BackendApiKeyPermission(BasePermission):
     def has_permission(self, request, view):
         api_key = request.headers.get("Api-Key")
         return api_key == settings.BACKEND_API_KEY
+
+
+class MediaServicePermission(BasePermission):
+    """
+    Calls between the backend and the media worker (mulearn-media-worker).
+    Header X-Media-Service-Key must equal MEDIA_SERVICE_SECRET. Kept separate
+    from BACKEND_API_KEY so the worker cannot call other Api-Key endpoints.
+    """
+    def has_permission(self, request, view):
+        import hmac
+
+        expected = getattr(settings, "MEDIA_SERVICE_SECRET", "") or ""
+        given = request.headers.get("X-Media-Service-Key") or ""
+        return bool(expected) and hmac.compare_digest(given.encode(), expected.encode())

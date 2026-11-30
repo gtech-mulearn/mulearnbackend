@@ -355,14 +355,23 @@ PUSH_ENABLED = decouple_config("PUSH_ENABLED", default=True, cast=bool)
 
 DEFAULT_FILE_STORAGE = "django.core.files.storage.FileSystemStorage"
 
-# Public base URL of the R2 bucket (custom domain). Images are uploaded by the
-# media worker (mulearn-media-worker), which returns a key; the backend only
-# stores that key and builds the public URL from it (see utils/media_keys.py).
-# Upload modules (module -> R2 folder) are defined in utils/media_modules.py.
-# No R2 credentials are needed here.
-# Required (no default): without it image URLs would silently become relative
-# paths that 404, so a missing value must stop startup instead.
-R2_PUBLIC_BASE_URL = decouple_config("R2_PUBLIC_BASE_URL")
+# Images (see utils/media_service.py). The backend never handles image bytes
+# and holds no R2 credentials: it signs short-lived upload grants, the media
+# worker (mulearn-media-worker) stores and serves the images.
+# Required (no defaults): a missing value must stop startup, not break uploads later.
+#   MEDIA_GRANT_PRIVATE_KEY  ES256 (P-256) private key, PEM; a one-line value may use a literal backslash-n for newlines.
+#                            The worker has only the public key (GRANT_PUBLIC_KEYS).
+#   MEDIA_GRANT_KEY_ID       "kid" of that key, so keys can be rotated.
+#   MEDIA_WORKER_URL         worker base URL, for upload URLs and cleanup calls.
+#   MEDIA_PUBLIC_BASE_URL    base URL of image links (<base>/v1/media/<media_id>).
+#   MEDIA_SERVICE_SECRET     shared secret for backend <-> worker calls.
+MEDIA_GRANT_PRIVATE_KEY = decouple_config("MEDIA_GRANT_PRIVATE_KEY")
+MEDIA_GRANT_KEY_ID = decouple_config("MEDIA_GRANT_KEY_ID")
+MEDIA_WORKER_URL = decouple_config("MEDIA_WORKER_URL")
+MEDIA_PUBLIC_BASE_URL = decouple_config("MEDIA_PUBLIC_BASE_URL")
+MEDIA_SERVICE_SECRET = decouple_config("MEDIA_SERVICE_SECRET")
+# true = the cleanup task only logs what it would delete (mu_celery/media_cleanup.py).
+MEDIA_CLEANUP_DRY_RUN = decouple_config("MEDIA_CLEANUP_DRY_RUN", default=True, cast=bool)
 
 import socket
 
@@ -434,5 +443,10 @@ CELERY_BEAT_SCHEDULE = {
     'push-purge-logs-daily': {
         'task': 'mu_celery.push_tasks.purge_push_logs',
         'schedule': crontab(hour=1, minute=40),
+    },
+    # Expire unfinished uploads and delete unused images (via the media worker).
+    'media-cleanup': {
+        'task': 'mu_celery.media_cleanup.media_cleanup',
+        'schedule': crontab(minute='*/30'),
     },
 }

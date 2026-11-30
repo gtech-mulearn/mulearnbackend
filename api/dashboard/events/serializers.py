@@ -30,12 +30,14 @@ class MinimalUserSerializer(serializers.ModelSerializer):
 
 
 class MinimalIGSerializer(serializers.ModelSerializer):
+    cover_media_id = serializers.ReadOnlyField()
+    icon_media_id = serializers.ReadOnlyField()
     cover_image = serializers.ReadOnlyField()
     icon_image = serializers.ReadOnlyField()
 
     class Meta:
         model = InterestGroup
-        fields = ['id', 'name', 'cover_image_key', 'icon_image_key', 'cover_image', 'icon_image']
+        fields = ['id', 'name', 'cover_media_id', 'icon_media_id', 'cover_image', 'icon_image']
 
 
 class MinimalCampusSerializer(serializers.ModelSerializer):
