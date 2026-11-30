@@ -8,6 +8,7 @@ from db.user import User, Role
 from db.campus import CampusExecomRole
 from utils.permission import CustomizePermission
 from utils.permission import JWTUtils, role_required
+from utils.ig_limits import get_max_interest_groups
 from utils.response import CustomResponse
 from utils.types import RoleType, WebHookActions, WebHookCategory, InterestGroupStatus
 from utils.utils import CommonUtils, DiscordWebhooks
@@ -1271,9 +1272,14 @@ class InterestGroupMembershipAPI(APIView):
                 is_active=True
             ).count()
 
-            # enforce max 3 selected learner IGs
-            if not existing_link and active_learner_ig_count >= 3:
-                return CustomResponse(general_message="Cannot join more than 3 interest groups").get_failure_response()
+            # Enforce the level-based learner IG limit (3, or 6 from level 5).
+            # Also applies when re-activating an old link, so leaving and
+            # re-joining can't push a user past the limit.
+            max_igs = get_max_interest_groups(user_id)
+            if active_learner_ig_count >= max_igs:
+                return CustomResponse(
+                    general_message=f"Cannot join more than {max_igs} interest groups"
+                ).get_failure_response()
 
             if existing_link:
                 existing_link.is_active = True
