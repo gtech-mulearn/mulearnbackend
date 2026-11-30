@@ -9,6 +9,7 @@ from db.company import Company
 from db.organization import Department, Organization, UserOrganizationLink
 from db.task import UserIgLink
 from db.user import Role, User, UserDomains, UserMentor, UserRoleLink
+from utils.ig_limits import DEFAULT_MAX_INTEREST_GROUPS, get_max_interest_groups
 from utils.permission import JWTUtils
 from utils.types import OrganizationType, RoleType
 from utils.utils import DateTimeUtils, check_alumni_status
@@ -452,9 +453,15 @@ class UserDetailsEditSerializer(serializers.ModelSerializer):
         ]
 
     def validate_interest_groups(self, interest_group_ids):
-        if len(interest_group_ids) > 3:
+        # Limit depends on the edited user's level (3, or 6 from level 5).
+        max_igs = (
+            get_max_interest_groups(self.instance.id)
+            if self.instance
+            else DEFAULT_MAX_INTEREST_GROUPS
+        )
+        if len(interest_group_ids) > max_igs:
             raise serializers.ValidationError(
-                "Cannot select more than 3 interest groups"
+                f"Cannot select more than {max_igs} interest groups"
             )
         return interest_group_ids
 
