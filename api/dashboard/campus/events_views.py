@@ -69,8 +69,10 @@ class CampusEventsAPI(APIView):
         if scope := params.get("scope"):
             events = events.filter(scope=scope)
 
+        # The event's type (hackathon, workshop, ...), as the dashboard sends it;
+        # this filtered organiser_type before, so every type matched nothing.
         if event_type := params.get("event_type"):
-            events = events.filter(organiser_type=event_type)
+            events = events.filter(event_type=event_type)
 
         if date_from := params.get("date_from"):
             events = events.filter(start_datetime__date__gte=date_from)
