@@ -417,4 +417,10 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'mu_celery.leaderboard_cron.refresh_leaderboards',
         'schedule': crontab(hour='0,12', minute=0),  # 00:00 and 12:00 UTC
     },
+    # Temporary: checks that celery beat runs. Count goes up by 1 every 60s.
+    # See mu_celery/beat_test_cron.py. Remove once beat is confirmed.
+    'beat-test-counter': {
+        'task': 'mu_celery.beat_test_cron.beat_test_counter',
+        'schedule': 60.0,
+    },
 }
