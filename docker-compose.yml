@@ -31,7 +31,8 @@ services:
     env_file:
       - .env
     command: celery -A mulearnbackend.celery worker -l info
-  # Runs CELERY_BEAT_SCHEDULE (crons, push engagement, scheduled campaigns).
+  # Runs the CELERY_BEAT_SCHEDULE entries CELERY_BEAT_JOBS selects (default:
+  # push engagement and scheduled campaigns only).
   # Exactly ONE beat per deployment: the pod compose file must not add one,
   # or every scheduled task would run once per pod.
   celery-beat:
@@ -45,4 +46,6 @@ services:
       - /var/log/mulearnbackend:/var/log/mulearnbackend
     env_file:
       - .env
+    environment:
+      CELERY_BEAT_JOBS: ${CELERY_BEAT_JOBS:-push-}
     command: celery -A mulearnbackend.celery beat -l info --schedule /tmp/celerybeat-schedule
