@@ -437,6 +437,12 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'mu_celery.push_tasks.purge_push_logs',
         'schedule': crontab(hour=1, minute=40),
     },
+    # Temporary: checks that celery beat runs. Count goes up by 1 every 60s.
+    # See mu_celery/beat_test_cron.py. Remove once beat is confirmed.
+    'beat-test-counter': {
+        'task': 'mu_celery.beat_test_cron.beat_test_counter',
+        'schedule': 60.0,
+    },
 }
 
 # Which CELERY_BEAT_SCHEDULE entries a beat process runs, as comma-separated
