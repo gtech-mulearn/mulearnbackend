@@ -80,7 +80,9 @@ Each rule's on/off switch, thresholds, cooldown and copy can be edited in `push_
 | `dispatch_due_campaigns` | Every minute (scheduled campaigns) |
 | `purge_push_logs` | Daily |
 
-These are entries in `CELERY_BEAT_SCHEDULE`, so the Celery beat the servers already run picks them up like the other crons; there is no extra beat service. Restart that beat (and the worker, which must load `mu_celery.push_tasks`) after deploying.
+`docker-compose` gains a `celery-beat` service. Until now, no beat scheduler process was defined, so the other `CELERY_BEAT_SCHEDULE` entries (alumni status, org and learning-circle aggregates, leaderboards, intern, mentor, company and event jobs) have never run on a deployment.
+
+So that container runs only the push jobs by default. `CELERY_BEAT_JOBS` lists the schedule-name prefixes a beat runs (`*` for all). docker-compose sets it to `push-` for the `celery-beat` service unless `.env` sets it, and anything else that starts beat keeps the setting's default, `*`. Before this reaches an environment, check whether that environment already runs a beat some other way (`ps aux | grep "celery.*beat"` on the server). If it does, do not also start this container, or the push jobs would run twice. Turn the other jobs on per environment, on purpose. Note that the intern, mentor, company and event tasks are not in the worker's `include` list in `mulearnbackend/celery.py`, so they also need adding there before they can run.
 
 ## Configuration (environment)
 

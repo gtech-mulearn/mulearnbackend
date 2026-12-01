@@ -438,3 +438,17 @@ CELERY_BEAT_SCHEDULE = {
         'schedule': crontab(hour=1, minute=40),
     },
 }
+
+# Which CELERY_BEAT_SCHEDULE entries a beat process runs, as comma-separated
+# name prefixes ("*", the default, runs them all). The celery-beat service in
+# docker-compose.yml sets it to "push-": no deployment ran that container before
+# push, so the other entries have never run from it and are switched on
+# deliberately, per environment. A beat started any other way is unaffected.
+CELERY_BEAT_JOBS = decouple_config("CELERY_BEAT_JOBS", default="*").strip() or "*"
+_beat_prefixes = [p.strip() for p in CELERY_BEAT_JOBS.split(",") if p.strip()]
+if "*" not in _beat_prefixes:
+    CELERY_BEAT_SCHEDULE = {
+        name: entry
+        for name, entry in CELERY_BEAT_SCHEDULE.items()
+        if any(name.startswith(prefix) for prefix in _beat_prefixes)
+    }
