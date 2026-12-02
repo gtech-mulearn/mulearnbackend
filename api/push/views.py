@@ -505,8 +505,14 @@ class AdminStatsAPI(APIView):
         })
 
 
+def _slice_page(qs, page_index: int, per_page: int):
+    offset = (page_index - 1) * per_page
+    rows = list(qs[offset : offset + per_page + 1])
+    return rows[:per_page], len(rows) > per_page
+
+
 class AdminAudienceOptionsAPI(APIView):
-    """Searchable audience options scoped to Push Notifications access."""
+    """Paginated, searchable audience options scoped to Push Notifications access."""
 
     permission_classes = [CustomizePermission]
 
@@ -518,54 +524,80 @@ class AdminAudienceOptionsAPI(APIView):
 
         kind = (request.query_params.get("type") or "").strip()
         search = (request.query_params.get("search") or "").strip()
-        limit = 30 if kind in {"colleges", "muids"} else 100
+        after = (request.query_params.get("after") or "").strip()
+        try:
+            page_index = max(int(request.query_params.get("pageIndex", 1) or 1), 1)
+        except ValueError:
+            page_index = 1
+        try:
+            per_page = min(max(int(request.query_params.get("perPage", 25) or 25), 1), 50)
+        except ValueError:
+            per_page = 25
+
+        next_cursor = None
 
         if kind == "roles":
             qs = Role.objects.all()
             if search:
                 qs = qs.filter(title__icontains=search)
-            options = [
-                {"id": title, "label": title}
-                for title in qs.order_by("title").values_list("title", flat=True)[:limit]
-                if title
-            ]
+            qs = qs.order_by("title", "id").values_list("title", flat=True)
+            rows, has_next = _slice_page(qs, page_index, per_page)
+            options = [{"id": title, "label": title} for title in rows if title]
         elif kind == "igs":
             qs = InterestGroup.objects.all()
             if search:
                 qs = qs.filter(name__icontains=search)
-            options = [
-                {"id": str(row_id), "label": name}
-                for row_id, name in qs.order_by("name").values_list("id", "name")[:limit]
-                if name
-            ]
+            qs = qs.order_by("name", "id").values_list("id", "name")
+            rows, has_next = _slice_page(qs, page_index, per_page)
+            options = [{"id": str(row_id), "label": name} for row_id, name in rows if name]
         elif kind == "colleges":
             qs = Organization.objects.filter(org_type=OrganizationType.COLLEGE.value)
             if search:
                 qs = qs.filter(Q(title__icontains=search) | Q(code__icontains=search))
+            qs = qs.order_by("title", "id").values_list("id", "title", "code")
+            rows, has_next = _slice_page(qs, page_index, per_page)
             options = [
                 {
                     "id": str(org_id),
                     "label": f"{title} ({code})" if code else title,
                 }
-                for org_id, title, code in qs.order_by("title").values_list(
-                    "id", "title", "code"
-                )[:limit]
+                for org_id, title, code in rows
                 if title
             ]
         elif kind == "muids":
+            # Keyset pagination on the unique indexed `muid` column avoids
+            # filesorts, COUNT(*), and deep OFFSET scans across 500k+ users.
             qs = User.objects.filter(muid__isnull=False).exclude(muid="")
             if search:
                 qs = qs.filter(Q(full_name__icontains=search) | Q(muid__icontains=search))
+            qs = qs.order_by("muid")
+            if after:
+                qs = qs.filter(muid__gt=after)
+                rows = list(qs.values_list("muid", "full_name")[: per_page + 1])
+                has_next = len(rows) > per_page
+                rows = rows[:per_page]
+            else:
+                rows, has_next = _slice_page(
+                    qs.values_list("muid", "full_name"), page_index, per_page
+                )
             options = [
                 {
                     "id": muid,
                     "label": f"{full_name} ({muid})" if full_name else muid,
                 }
-                for muid, full_name in qs.order_by("full_name", "muid").values_list(
-                    "muid", "full_name"
-                )[:limit]
+                for muid, full_name in rows
             ]
+            if has_next and options:
+                next_cursor = options[-1]["id"]
         else:
             return _fail("type must be one of roles, igs, colleges, muids.")
 
-        return _ok({"options": options})
+        return _ok({
+            "options": options,
+            "pagination": {
+                "pageIndex": page_index,
+                "perPage": per_page,
+                "hasNext": has_next,
+                "nextCursor": next_cursor,
+            },
+        })
