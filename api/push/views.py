@@ -3,8 +3,9 @@
 
 Learner endpoints are cheap by design: device registration is one upsert and
 writes last_seen_at at most once an hour; nothing here sends a push inline.
-Admin endpoints need a verified team role (Admins, Fellows, Associates);
-changing engine settings needs a verified Admin.
+Admin endpoints require a verified Admin or a user/role granted the
+`Push Notifications` dynamic capability; changing engine settings needs a
+verified Admin.
 """
 from datetime import datetime, timedelta, timezone as dt_timezone
 
@@ -24,9 +25,14 @@ from db.push import (
     UserPushDevice,
     UserPushPreference,
 )
-from utils.permission import CustomizePermission, JWTUtils, verified_role_required
+from utils.permission import (
+    CustomizePermission,
+    JWTUtils,
+    capability_required,
+    verified_role_required,
+)
 from utils.response import CustomResponse
-from utils.types import TEAM_ROLES, RoleType
+from utils.types import ManagementType, RoleType
 
 SEEN_WRITE_INTERVAL = timedelta(hours=1)
 PLATFORMS = {c.value for c in UserPushDevice.Platform}
@@ -200,7 +206,7 @@ class _ConfigError(Exception):
 class AdminConfigAPI(APIView):
     permission_classes = [CustomizePermission]
 
-    @verified_role_required(list(TEAM_ROLES))
+    @capability_required(ManagementType.PUSH_NOTIFICATIONS.value)
     def get(self, request):
         config = push_config.get_config()
         from api.notification.types import TYPE_META
@@ -325,12 +331,12 @@ def _route_ok(route):
 class AdminCampaignAPI(APIView):
     permission_classes = [CustomizePermission]
 
-    @verified_role_required(list(TEAM_ROLES))
+    @capability_required(ManagementType.PUSH_NOTIFICATIONS.value)
     def get(self, request):
         rows = PushCampaign.objects.select_related("created_by").order_by("-created_at")[:100]
         return _ok({"campaigns": [_campaign_dict(c) for c in rows]})
 
-    @verified_role_required(list(TEAM_ROLES))
+    @capability_required(ManagementType.PUSH_NOTIFICATIONS.value)
     def post(self, request):
         user_id = JWTUtils.fetch_user_id(request)
         d = request.data
@@ -387,7 +393,7 @@ class AdminCampaignAPI(APIView):
 class AdminCampaignActionAPI(APIView):
     permission_classes = [CustomizePermission]
 
-    @verified_role_required(list(TEAM_ROLES))
+    @capability_required(ManagementType.PUSH_NOTIFICATIONS.value)
     def post(self, request, campaign_id, action):
         user_id = JWTUtils.fetch_user_id(request)
         campaign = PushCampaign.objects.filter(id=campaign_id).first()
@@ -434,7 +440,7 @@ class AdminTestAPI(APIView):
 
     permission_classes = [CustomizePermission]
 
-    @verified_role_required(list(TEAM_ROLES))
+    @capability_required(ManagementType.PUSH_NOTIFICATIONS.value)
     def post(self, request):
         user_id = JWTUtils.fetch_user_id(request)
         title = (request.data.get("title") or "Test push").strip()[:100]
@@ -473,7 +479,7 @@ class AdminTestAPI(APIView):
 class AdminStatsAPI(APIView):
     permission_classes = [CustomizePermission]
 
-    @verified_role_required(list(TEAM_ROLES))
+    @capability_required(ManagementType.PUSH_NOTIFICATIONS.value)
     def get(self, request):
         days = min(max(int(request.query_params.get("days", 14) or 14), 1), 90)
         since = _now() - timedelta(days=days)
