@@ -351,3 +351,48 @@ class AdminAudienceOptionsTests(UnmanagedDbTestCase):
             {"type": "invalid"},
         )
         self.assertTrue(bad.data["hasError"])
+
+    def test_audience_options_paginates_with_keyset_and_page_index(self):
+        # Multiple users: verify keyset cursor pagination across muids without duplicates.
+        make_user("u2", {"Student": True})
+        make_user("u3", {"Student": True})
+
+        page1 = hit(
+            AdminAudienceOptionsAPI,
+            "get",
+            f"{P}audience-options/",
+            "a1",
+            ["Admins"],
+            {"type": "muids", "perPage": 2},
+        )
+        self.assertFalse(page1.data["hasError"], page1.data)
+        p1_opts = page1.data["response"]["options"]
+        p1_meta = page1.data["response"]["pagination"]
+        self.assertEqual(len(p1_opts), 2)
+        self.assertTrue(p1_meta["hasNext"])
+        self.assertEqual(p1_meta["nextCursor"], p1_opts[-1]["id"])
+
+        page2 = hit(
+            AdminAudienceOptionsAPI,
+            "get",
+            f"{P}audience-options/",
+            "a1",
+            ["Admins"],
+            {"type": "muids", "perPage": 2, "after": p1_meta["nextCursor"]},
+        )
+        self.assertFalse(page2.data["hasError"], page2.data)
+        p2_opts = page2.data["response"]["options"]
+        self.assertTrue(p2_opts)
+        self.assertTrue({o["id"] for o in p1_opts}.isdisjoint({o["id"] for o in p2_opts}))
+
+        # Roles also report pagination metadata accurately.
+        r1 = hit(
+            AdminAudienceOptionsAPI,
+            "get",
+            f"{P}audience-options/",
+            "a1",
+            ["Admins"],
+            {"type": "roles", "perPage": 1, "pageIndex": 1},
+        )
+        self.assertEqual(len(r1.data["response"]["options"]), 1)
+        self.assertTrue(r1.data["response"]["pagination"]["hasNext"])
