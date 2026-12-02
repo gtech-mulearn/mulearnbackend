@@ -32,7 +32,7 @@ from utils.permission import (
     verified_role_required,
 )
 from utils.response import CustomResponse
-from utils.types import ManagementType, RoleType
+from utils.types import ManagementType, OrganizationType, RoleType
 
 SEEN_WRITE_INTERVAL = timedelta(hours=1)
 PLATFORMS = {c.value for c in UserPushDevice.Platform}
@@ -503,3 +503,69 @@ class AdminStatsAPI(APIView):
         return _ok({
             "days": days, "devices": devices, "rows": list(rows), "variants": list(variants),
         })
+
+
+class AdminAudienceOptionsAPI(APIView):
+    """Searchable audience options scoped to Push Notifications access."""
+
+    permission_classes = [CustomizePermission]
+
+    @capability_required(ManagementType.PUSH_NOTIFICATIONS.value)
+    def get(self, request):
+        from db.organization import Organization
+        from db.task import InterestGroup
+        from db.user import Role, User
+
+        kind = (request.query_params.get("type") or "").strip()
+        search = (request.query_params.get("search") or "").strip()
+        limit = 30 if kind in {"colleges", "muids"} else 100
+
+        if kind == "roles":
+            qs = Role.objects.all()
+            if search:
+                qs = qs.filter(title__icontains=search)
+            options = [
+                {"id": title, "label": title}
+                for title in qs.order_by("title").values_list("title", flat=True)[:limit]
+                if title
+            ]
+        elif kind == "igs":
+            qs = InterestGroup.objects.all()
+            if search:
+                qs = qs.filter(name__icontains=search)
+            options = [
+                {"id": str(row_id), "label": name}
+                for row_id, name in qs.order_by("name").values_list("id", "name")[:limit]
+                if name
+            ]
+        elif kind == "colleges":
+            qs = Organization.objects.filter(org_type=OrganizationType.COLLEGE.value)
+            if search:
+                qs = qs.filter(Q(title__icontains=search) | Q(code__icontains=search))
+            options = [
+                {
+                    "id": str(org_id),
+                    "label": f"{title} ({code})" if code else title,
+                }
+                for org_id, title, code in qs.order_by("title").values_list(
+                    "id", "title", "code"
+                )[:limit]
+                if title
+            ]
+        elif kind == "muids":
+            qs = User.objects.filter(muid__isnull=False).exclude(muid="")
+            if search:
+                qs = qs.filter(Q(full_name__icontains=search) | Q(muid__icontains=search))
+            options = [
+                {
+                    "id": muid,
+                    "label": f"{full_name} ({muid})" if full_name else muid,
+                }
+                for muid, full_name in qs.order_by("full_name", "muid").values_list(
+                    "muid", "full_name"
+                )[:limit]
+            ]
+        else:
+            return _fail("type must be one of roles, igs, colleges, muids.")
+
+        return _ok({"options": options})
