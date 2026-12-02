@@ -3,19 +3,29 @@ Run ONLY with the in-memory SQLite env."""
 from unittest import mock
 
 from django.core.cache import cache
-from django.db import transaction
+from django.db import connection, transaction
 from django.test import override_settings
 
 from api.notification.tests.helpers import hit
 from api.push import config as push_config
 from api.push import fcm
 from api.push.views import (
+    AdminAudienceOptionsAPI,
     AdminCampaignActionAPI,
     AdminCampaignAPI,
     AdminConfigAPI,
     AdminTestAPI,
 )
+from db.company import Company
 from db.mentor import SystemActionLog
+from db.organization import (
+    Country,
+    District,
+    OrgAffiliation,
+    Organization,
+    State,
+    Zone,
+)
 from db.push import (
     PushCampaign,
     PushConfig,
@@ -23,6 +33,7 @@ from db.push import (
     UserPushDevice,
     UserPushPreference,
 )
+from db.task import InterestGroup
 from db.user import DynamicRole, DynamicUser, Role, User, UserRoleLink
 from utils.permission import invalidate_dynamic_access
 from utils.tests.unmanaged_db import UnmanagedDbTestCase, make_user
@@ -216,3 +227,127 @@ class PushAdminAuditTests(UnmanagedDbTestCase):
                 raise RuntimeError
         self.assertIsNotNone(cache.get(push_config.CACHE_KEY))
         self.assertEqual(PushConfig.objects.count(), 0)
+
+
+class AdminAudienceOptionsTests(UnmanagedDbTestCase):
+    MODELS = [
+        DynamicUser,
+        DynamicRole,
+        UserRoleLink,
+        Role,
+        InterestGroup,
+        Company,
+        Organization,
+        OrgAffiliation,
+        District,
+        Zone,
+        State,
+        Country,
+        User,
+    ]
+
+    def setUp(self):
+        super().setUp()
+        admin = make_user("a1", {"Admins": True})
+        make_user("u1", {"Student": True})
+        make_user("f1", {"Fellow": True})
+        DynamicUser.objects.create(
+            id="du-f1",
+            type=ManagementType.PUSH_NOTIFICATIONS.value,
+            user_id="f1",
+            created_by_id=admin.id,
+            updated_by_id=admin.id,
+        )
+        invalidate_dynamic_access(ManagementType.PUSH_NOTIFICATIONS.value)
+
+        country = Country.objects.create(id="c1", name="India", created_by=admin, updated_by=admin)
+        state = State.objects.create(id="s1", name="Kerala", country=country, created_by=admin, updated_by=admin)
+        zone = Zone.objects.create(id="z1", name="Central", state=state, created_by=admin, updated_by=admin)
+        district = District.objects.create(id="d1", name="Kottayam", zone=zone, created_by=admin, updated_by=admin)
+        Organization.objects.create(
+            id="org-college",
+            title="St Josephs College",
+            code="SJC",
+            org_type="College",
+            district=district,
+            created_by=admin,
+            updated_by=admin,
+        )
+        Organization.objects.create(
+            id="org-company",
+            title="Acme Corp",
+            code="ACME",
+            org_type="Company",
+            district=district,
+            created_by=admin,
+            updated_by=admin,
+        )
+        InterestGroup.objects.create(
+            id="ig-1",
+            name="Web Dev",
+            code="WEB",
+            created_by=admin,
+            updated_by=admin,
+        )
+
+    def tearDown(self):
+        with connection.cursor() as cursor:
+            for model in (
+                InterestGroup,
+                Company,
+                Organization,
+                OrgAffiliation,
+                District,
+                Zone,
+                State,
+                Country,
+                DynamicUser,
+                DynamicRole,
+                UserRoleLink,
+                Role,
+                User,
+            ):
+                cursor.execute(f'DELETE FROM "{model._meta.db_table}"')
+        super().tearDown()
+
+    def test_ungranted_user_is_refused(self):
+        for kind in ("roles", "igs", "colleges", "muids"):
+            res = hit(
+                AdminAudienceOptionsAPI,
+                "get",
+                f"{P}audience-options/",
+                "u1",
+                ["Student"],
+                {"type": kind},
+            )
+            self.assertTrue(res.data["hasError"], kind)
+
+    def test_granted_user_and_admin_can_search_all_audience_types(self):
+        cases = [
+            ("roles", "stu", [{"id": "Student", "label": "Student"}]),
+            ("igs", "web", [{"id": "ig-1", "label": "Web Dev"}]),
+            ("colleges", "sjc", [{"id": "org-college", "label": "St Josephs College (SJC)"}]),
+            ("muids", "u1", [{"id": "u1@mulearn", "label": "u1 (u1@mulearn)"}]),
+        ]
+        for uid, roles in [("f1", ["Fellow"]), ("a1", ["Admins"])]:
+            for kind, search, expected in cases:
+                res = hit(
+                    AdminAudienceOptionsAPI,
+                    "get",
+                    f"{P}audience-options/",
+                    uid,
+                    roles,
+                    {"type": kind, "search": search},
+                )
+                self.assertFalse(res.data["hasError"], (uid, kind, res.data))
+                self.assertEqual(res.data["response"]["options"], expected)
+
+        bad = hit(
+            AdminAudienceOptionsAPI,
+            "get",
+            f"{P}audience-options/",
+            "a1",
+            ["Admins"],
+            {"type": "invalid"},
+        )
+        self.assertTrue(bad.data["hasError"])
