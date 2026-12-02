@@ -23,8 +23,10 @@ from db.push import (
     UserPushDevice,
     UserPushPreference,
 )
-from db.user import Role, User, UserRoleLink
+from db.user import DynamicRole, DynamicUser, Role, User, UserRoleLink
+from utils.permission import invalidate_dynamic_access
 from utils.tests.unmanaged_db import UnmanagedDbTestCase, make_user
+from utils.types import ManagementType
 
 P = "/api/v1/push/admin/"
 CHUNK = "mu_celery.push_tasks.send_campaign_chunk.delay"
@@ -36,6 +38,8 @@ class PushAdminAuditTests(UnmanagedDbTestCase):
         User,
         Role,
         UserRoleLink,
+        DynamicRole,
+        DynamicUser,
         SystemActionLog,
         PushCampaign,
         PushConfig,
@@ -48,6 +52,26 @@ class PushAdminAuditTests(UnmanagedDbTestCase):
         super().setUp()
         self.fellow = make_user("f1", {"Fellow": True})
         self.admin = make_user("a1", {"Admins": True})
+        DynamicUser.objects.create(
+            id="du1",
+            type=ManagementType.PUSH_NOTIFICATIONS.value,
+            user=self.fellow,
+            created_by=self.admin,
+            updated_by=self.admin,
+        )
+        invalidate_dynamic_access(ManagementType.PUSH_NOTIFICATIONS.value)
+
+    def test_ungranted_user_cannot_access_push_admin_but_admin_can(self):
+        make_user("s1", {"Student": True})
+        make_user("assoc1", {"Associate": True})
+        r_student = hit(AdminCampaignAPI, "get", P, "s1", ["Student"])
+        self.assertTrue(r_student.data["hasError"])
+        # Roles alone (even Associate) no longer grant access without DynamicUser.
+        r_assoc = hit(AdminCampaignAPI, "get", P, "assoc1", ["Associate"])
+        self.assertTrue(r_assoc.data["hasError"])
+        # Verified Admins always have access.
+        r_admin = hit(AdminCampaignAPI, "get", P, "a1", ["Admins"])
+        self.assertFalse(r_admin.data["hasError"])
 
     def rows(self, action):
         return SystemActionLog.objects.filter(action_type=action)

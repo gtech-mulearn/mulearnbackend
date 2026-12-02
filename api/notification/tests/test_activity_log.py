@@ -22,7 +22,8 @@ from db.push import (
     UserPushDevice,
     UserPushPreference,
 )
-from db.user import Role, User, UserRoleLink
+from db.user import DynamicRole, DynamicUser, Role, User, UserRoleLink
+from utils.types import ManagementType
 from utils.tests.unmanaged_db import UnmanagedDbTestCase, make_user
 
 PATH = "/api/v1/notification/activity-log/"
@@ -218,6 +219,8 @@ class ActivityTitlesFromRealWritesTests(UnmanagedDbTestCase):
         User,
         Role,
         UserRoleLink,
+        DynamicRole,
+        DynamicUser,
         SystemActionLog,
         BroadcastNotification,
         BroadcastNotificationRead,
@@ -231,6 +234,13 @@ class ActivityTitlesFromRealWritesTests(UnmanagedDbTestCase):
     def setUp(self):
         super().setUp()
         make_user("f1", {"Fellow": True})
+        DynamicUser.objects.create(
+            id="du-f1",
+            type=ManagementType.PUSH_NOTIFICATIONS.value,
+            user_id="f1",
+            created_by_id="f1",
+            updated_by_id="f1",
+        )
 
     def items(self):
         r = hit(ActivityLogAPI, "get", PATH, "f1", ["Fellow"], {})

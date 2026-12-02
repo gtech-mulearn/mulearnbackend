@@ -17,6 +17,7 @@ class ManagementType(Enum):
     CHANNELS = "Channels"
     URL_SHORTENER = "Url Shortener"
     DISCORD_MODERATION = "Discord Moderation"
+    PUSH_NOTIFICATIONS = "Push Notifications"
 
     @classmethod
     def get_all_values(cls):

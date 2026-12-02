@@ -107,6 +107,8 @@ class DynamicUserAPI(APIView):
     )
     def get(self, request):
         dynamic_users = DynamicUser.objects.values('type').annotate(user_name=Min('user__full_name')).order_by('type')
+        if type_filter := request.query_params.get("type"):
+            dynamic_users = dynamic_users.filter(type=type_filter)
 
         paginated_queryset = CommonUtils.get_paginated_queryset(
             dynamic_users, request,
