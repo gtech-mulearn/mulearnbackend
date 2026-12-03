@@ -23,6 +23,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from db.media import MediaAsset, MediaAttachment, MediaStatus, MediaVisibility
+from db.user import User
 from utils import media_grants
 from utils.media_purposes import ALLOWED_CONTENT_TYPES
 
@@ -67,6 +68,10 @@ def create_uploads(purpose, files, user_id, now=None):
 
     now = now or timezone.now()
     with transaction.atomic():
+        # Lock the user's row so two requests at once cannot both pass the
+        # quota check (works even when the user has no uploads yet).
+        if not User.objects.select_for_update().filter(id=user_id).exists():
+            raise MediaError("User not found")
         open_count = MediaAsset.objects.filter(
             owner_id=user_id, status=MediaStatus.PENDING, expires_at__gt=now
         ).count()
@@ -78,6 +83,8 @@ def create_uploads(purpose, files, user_id, now=None):
                 id=media_grants.new_media_id(),
                 upload_id=media_grants.new_upload_id(),
                 owner_id=user_id,
+                created_by_id=user_id,
+                updated_by_id=user_id,
                 purpose=purpose.name,
                 storage_key=media_grants.new_storage_key(purpose),
                 status=MediaStatus.PENDING,
@@ -88,17 +95,19 @@ def create_uploads(purpose, files, user_id, now=None):
         ]
         MediaAsset.objects.bulk_create(assets)
 
-    out = []
-    for asset in assets:
-        token, expires_in = media_grants.make_upload_grant(asset, purpose)
-        out.append({
-            "media_id": asset.id,
-            "upload_id": asset.upload_id,
-            "upload_url": media_grants.upload_url(asset.upload_id),
-            "upload_token": token,
-            "expires_in": expires_in,
-            "max_bytes": purpose.max_bytes,
-        })
+        # Signed inside the transaction: if signing fails, the rows roll back
+        # instead of filling the user's quota with uploads they never got.
+        out = []
+        for asset in assets:
+            token, expires_in = media_grants.make_upload_grant(asset, purpose)
+            out.append({
+                "media_id": asset.id,
+                "upload_id": asset.upload_id,
+                "upload_url": media_grants.upload_url(asset.upload_id),
+                "upload_token": token,
+                "expires_in": expires_in,
+                "max_bytes": purpose.max_bytes,
+            })
     return out
 
 
@@ -223,7 +232,7 @@ def set_attachments(purpose, target_id, value, user_id, now=None):
         removed = [a for a in current if a.media_id not in media_ids]
         if removed:
             MediaAttachment.objects.filter(id__in=[a.id for a in removed]).delete()
-            _release_unused([a.media_id for a in removed])
+            _release_unused([a.media_id for a in removed], user_id)
 
         # Keep / add, in the given order.
         for order, media_id in enumerate(media_ids):
@@ -240,20 +249,25 @@ def set_attachments(purpose, target_id, value, user_id, now=None):
             asset = assets[media_id]
             asset.move_to(MediaStatus.ATTACHED)
             asset.expires_at = None
-            asset.save(update_fields=["status", "expires_at", "updated_at"])
+            asset.updated_by_id = user_id
+            asset.save(update_fields=["status", "expires_at", "updated_by", "updated_at"])
 
 
-def _release_unused(media_ids):
+def _release_unused(media_ids, user_id=None):
     """Mark assets that no attachment uses any more as DELETING."""
     still_used = set(
         MediaAttachment.objects.filter(media_id__in=media_ids).values_list("media_id", flat=True)
     )
     for asset in MediaAsset.objects.select_for_update().filter(id__in=set(media_ids) - still_used):
         asset.move_to(MediaStatus.DELETING)
-        asset.save(update_fields=["status", "updated_at"])
+        fields = ["status", "updated_at"]
+        if user_id:
+            asset.updated_by_id = user_id
+            fields.append("updated_by")
+        asset.save(update_fields=fields)
 
 
-def clear_target(target_type, target_id):
+def clear_target(target_type, target_id, user_id=None):
     """Detach every image of a record (e.g. when the record is deleted)."""
     with transaction.atomic():
         rows = list(
@@ -262,7 +276,7 @@ def clear_target(target_type, target_id):
         )
         if rows:
             MediaAttachment.objects.filter(id__in=[a.id for a in rows]).delete()
-            _release_unused([a.media_id for a in rows])
+            _release_unused([a.media_id for a in rows], user_id)
 
 
 # ─────────────────────────────── reading ───────────────────────────────
@@ -280,7 +294,7 @@ def get_media(target_type, target_ids, role):
             target_type=target_type, target_id__in=target_ids, role=role,
             media__status=MediaStatus.ATTACHED,
         )
-        .order_by("target_id", "sort_order", "id")
+        .order_by("target_id", "sort_order", "created_at", "id")
         .values_list("target_id", "media_id", "media__width", "media__height")
     )
     out = {}

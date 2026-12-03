@@ -11,6 +11,9 @@ Schema: db-scripts alter-1.96 (media_asset, media_attachment).
   have one image (IG cover) or an ordered list (a gallery), see
   utils/media_service.py.
 """
+import uuid
+
+from django.conf import settings
 from django.db import models
 
 from .user import User
@@ -60,6 +63,15 @@ class MediaAsset(models.Model):
     height = models.PositiveSmallIntegerField(null=True, blank=True)
     etag = models.CharField(max_length=128, null=True, blank=True)
     expires_at = models.DateTimeField(null=True, blank=True)
+    # owner = who may attach the upload; created_by/updated_by = audit trail.
+    created_by = models.ForeignKey(
+        User, on_delete=models.SET(settings.SYSTEM_ADMIN_ID), db_column="created_by",
+        related_name="media_asset_created_by",
+    )
+    updated_by = models.ForeignKey(
+        User, on_delete=models.SET(settings.SYSTEM_ADMIN_ID), db_column="updated_by",
+        related_name="media_asset_updated_by",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -77,7 +89,7 @@ class MediaAsset(models.Model):
 
 
 class MediaAttachment(models.Model):
-    id = models.BigAutoField(primary_key=True)
+    id = models.CharField(primary_key=True, max_length=36, default=uuid.uuid4)
     media = models.ForeignKey(
         MediaAsset, on_delete=models.RESTRICT, db_column="media_id",
         related_name="attachments",

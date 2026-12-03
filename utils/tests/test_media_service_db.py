@@ -65,6 +65,11 @@ def users(db_tx):
     ids = list(User.objects.values_list("id", flat=True)[:2])
     if len(ids) < 2:
         pytest.skip("needs two users in the database")
+    # Uploads these users already have would count toward the quota; make
+    # them FAILED for this test (rolled back afterwards).
+    MediaAsset.objects.filter(owner_id__in=ids, status=MediaStatus.PENDING).update(
+        status=MediaStatus.FAILED
+    )
     return SimpleNamespace(a=ids[0], b=ids[1])
 
 
@@ -98,6 +103,7 @@ def test_create_upload_makes_pending_row_and_grant(users):
     asset = MediaAsset.objects.get(id=u["media_id"])
     assert asset.status == MediaStatus.PENDING
     assert asset.owner_id == users.a
+    assert asset.created_by_id == users.a and asset.updated_by_id == users.a
     assert asset.storage_key.startswith("interest_group/cover/")
     assert asset.expires_at > timezone.now()
     assert u["upload_url"].endswith(f"/v1/uploads/{asset.upload_id}")
@@ -130,6 +136,22 @@ def test_open_upload_limit(users):
     with pytest.raises(ms.MediaError, match="Too many unfinished uploads"):
         ms.create_uploads(COVER, [JPEG], users.a)
     ms.create_uploads(COVER, [JPEG], users.b)  # another user is not affected
+
+
+def test_signing_failure_leaves_no_rows(users, monkeypatch):
+    def boom(asset, purpose):
+        raise ValueError("bad key")
+
+    monkeypatch.setattr(ms.media_grants, "make_upload_grant", boom)
+    before = MediaAsset.objects.count()
+    with pytest.raises(ValueError):
+        ms.create_uploads(COVER, [JPEG], users.a)
+    assert MediaAsset.objects.count() == before
+
+
+def test_unknown_user_refused(db_tx):
+    with pytest.raises(ms.MediaError, match="User not found"):
+        ms.create_uploads(COVER, [JPEG], "00000000-0000-0000-0000-000000000000")
 
 
 # ── complete ──

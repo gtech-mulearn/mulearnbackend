@@ -471,7 +471,9 @@ class InterestGroupAPI(APIView):
             ig_lead_role.delete()
         with transaction.atomic():
             # Its images are no longer used; the cleanup task deletes them.
-            media_service.clear_target(InterestGroup.MEDIA_TARGET_TYPE, ig.id)
+            media_service.clear_target(
+                InterestGroup.MEDIA_TARGET_TYPE, ig.id, JWTUtils.fetch_user_id(request)
+            )
             ig.delete()
 
         DiscordWebhooks.general_updates(

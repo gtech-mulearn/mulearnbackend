@@ -13,7 +13,6 @@ for the lifecycle and utils/media_purposes.py for what may be uploaded.
 """
 from drf_spectacular.utils import extend_schema
 from rest_framework import status
-from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from utils.media_purposes import get_purpose
@@ -80,8 +79,12 @@ class MediaUploadCompleteAPI(APIView):
             asset = complete_upload(upload_id, request.data)
         except MediaError as e:
             code = status.HTTP_404_NOT_FOUND if str(e) == "Unknown upload" else status.HTTP_409_CONFLICT
-            return Response({"error": str(e)}, status=code)
-        return Response({"media_id": asset.id, "status": asset.status})
+            return CustomResponse(general_message=str(e)).get_failure_response(
+                status_code=code, http_status_code=code
+            )
+        return CustomResponse(
+            response={"media_id": asset.id, "status": asset.status}
+        ).get_success_response()
 
 
 class MediaResolveAPI(APIView):
@@ -93,11 +96,13 @@ class MediaResolveAPI(APIView):
     def get(self, request, media_id):
         asset = resolve_public(media_id)
         if not asset:
-            return Response({"error": "Not found"}, status=status.HTTP_404_NOT_FOUND)
-        return Response({
+            return CustomResponse(general_message="Not found").get_failure_response(
+                status_code=404, http_status_code=status.HTTP_404_NOT_FOUND
+            )
+        return CustomResponse(response={
             "media_id": asset.id,
             "storage_key": asset.storage_key,
             "status": asset.status,
             "visibility": asset.visibility,
             "mime_type": asset.mime_type,
-        })
+        }).get_success_response()

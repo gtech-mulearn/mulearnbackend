@@ -115,7 +115,7 @@ def test_complete_needs_service_key(monkeypatch, key):
 
 def test_complete_ok(monkeypatch):
     res = complete(monkeypatch, SimpleNamespace(id="med_1", status="READY"))
-    assert res.status_code == 200 and res.data == {"media_id": "med_1", "status": "READY"}
+    assert res.status_code == 200 and res.data["response"] == {"media_id": "med_1", "status": "READY"}
 
 
 def test_complete_unknown_is_404_and_conflict_is_409(monkeypatch):
@@ -136,6 +136,6 @@ def test_resolve(monkeypatch):
     monkeypatch.setattr(views, "resolve_public", lambda media_id: asset if media_id == "med_1" else None)
     view = views.MediaResolveAPI.as_view()
     ok = view(factory.get("/x/", HTTP_X_MEDIA_SERVICE_KEY=SECRET), media_id="med_1")
-    assert ok.status_code == 200 and ok.data["storage_key"] == "interest_group/cover/a.webp"
+    assert ok.status_code == 200 and ok.data["response"]["storage_key"] == "interest_group/cover/a.webp"
     assert view(factory.get("/x/", HTTP_X_MEDIA_SERVICE_KEY=SECRET), media_id="med_2").status_code == 404
     assert view(factory.get("/x/"), media_id="med_1").status_code == 403

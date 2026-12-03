@@ -459,6 +459,7 @@ CELERY_BEAT_SCHEDULE = {
     'media-cleanup': {
         'task': 'mu_celery.media_cleanup.media_cleanup',
         'schedule': crontab(minute='*/30'),
+    },
     # Temporary: checks that celery beat runs. Count goes up by 1 every 60s.
     # See mu_celery/beat_test_cron.py. Remove once beat is confirmed.
     'beat-test-counter': {

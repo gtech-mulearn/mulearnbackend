@@ -13,6 +13,7 @@ MEDIA_CLEANUP_DRY_RUN=True (the default) only logs what would happen.
 The backend holds no R2 credentials; only the worker can delete objects.
 """
 import logging
+from urllib.parse import urlsplit
 
 import requests
 from celery import shared_task
@@ -46,10 +47,27 @@ def expire_unfinished(now=None, dry_run=False):
     return expired.update(status=MediaStatus.DELETING, updated_at=now)
 
 
+LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _worker_base_url():
+    """
+    MEDIA_WORKER_URL, refused unless it is https (http only for localhost),
+    so the service secret is never sent in clear text.
+    """
+    url = settings.MEDIA_WORKER_URL.rstrip("/")
+    parts = urlsplit(url)
+    if parts.scheme == "https" and parts.hostname:
+        return url
+    if parts.scheme == "http" and parts.hostname in LOOPBACK_HOSTS:
+        return url
+    raise WorkerError("MEDIA_WORKER_URL must use https (http is allowed only for localhost)")
+
+
 def _ask_worker_to_delete(keys, media_ids=()):
     """Worker deletes the objects (and drops cached copies of media_ids)."""
     res = requests.post(
-        f"{settings.MEDIA_WORKER_URL.rstrip('/')}{BATCH_DELETE_PATH}",
+        f"{_worker_base_url()}{BATCH_DELETE_PATH}",
         json={"keys": keys, "media_ids": list(media_ids)},
         headers={"X-Media-Service-Key": settings.MEDIA_SERVICE_SECRET},
         timeout=WORKER_TIMEOUT_SECONDS,
@@ -57,11 +75,14 @@ def _ask_worker_to_delete(keys, media_ids=()):
     if res.status_code != 200:
         raise WorkerError(f"worker answered HTTP {res.status_code}")
     try:
-        deleted = res.json().get("deleted")
+        payload = res.json()
     except ValueError as exc:
         raise WorkerError("worker answer is not JSON") from exc
-    if not isinstance(deleted, list):
-        raise WorkerError("worker answer has no 'deleted' list")
+    if not isinstance(payload, dict):
+        raise WorkerError("worker answer is not an object")
+    deleted = payload.get("deleted")
+    if not isinstance(deleted, list) or not all(isinstance(k, str) for k in deleted):
+        raise WorkerError("worker answer has no valid 'deleted' list")
     # Only trust keys we asked about.
     return set(deleted) & set(keys)
 
