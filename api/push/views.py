@@ -11,6 +11,8 @@ from datetime import datetime, timedelta, timezone as dt_timezone
 
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Q
+from drf_spectacular.utils import OpenApiParameter, extend_schema, inline_serializer
+from rest_framework import serializers
 from rest_framework.views import APIView
 
 from api.notification import audit
@@ -516,6 +518,43 @@ class AdminAudienceOptionsAPI(APIView):
 
     permission_classes = [CustomizePermission]
 
+    @extend_schema(
+        tags=["Push"],
+        description=(
+            "Verified Admins and users granted the Push Notifications capability. "
+            "Searchable, paginated options for a campaign audience. `muids` "
+            "pages by keyset: pass the previous page's `nextCursor` as `after`."
+        ),
+        parameters=[
+            OpenApiParameter("type", str, required=True, enum=["roles", "igs", "colleges", "muids"]),
+            OpenApiParameter("search", str, description="Matches title/name, code, full name or muid."),
+            OpenApiParameter("pageIndex", int, description="1-based page (default 1)."),
+            OpenApiParameter("perPage", int, description="1-50 (default 25)."),
+            OpenApiParameter("after", str, description="muids only: the previous page's nextCursor."),
+        ],
+        responses={
+            200: inline_serializer(
+                name="PushAudienceOptionsResponse",
+                fields={
+                    "options": serializers.ListField(
+                        child=inline_serializer(
+                            name="PushAudienceOption",
+                            fields={"id": serializers.CharField(), "label": serializers.CharField()},
+                        )
+                    ),
+                    "pagination": inline_serializer(
+                        name="PushAudienceOptionsPagination",
+                        fields={
+                            "pageIndex": serializers.IntegerField(),
+                            "perPage": serializers.IntegerField(),
+                            "hasNext": serializers.BooleanField(),
+                            "nextCursor": serializers.CharField(allow_null=True),
+                        },
+                    ),
+                },
+            )
+        },
+    )
     @capability_required(ManagementType.PUSH_NOTIFICATIONS.value)
     def get(self, request):
         from db.organization import Organization
@@ -540,7 +579,8 @@ class AdminAudienceOptionsAPI(APIView):
             qs = Role.objects.all()
             if search:
                 qs = qs.filter(title__icontains=search)
-            qs = qs.order_by("title", "id").values_list("title", flat=True)
+            # Titles are not unique; the audience is by title, so list each once.
+            qs = qs.order_by("title").values_list("title", flat=True).distinct()
             rows, has_next = _slice_page(qs, page_index, per_page)
             options = [{"id": title, "label": title} for title in rows if title]
         elif kind == "igs":
