@@ -328,6 +328,28 @@ def dynamic_role_required(type):
     return decorator
 
 
+def get_dynamic_access(type):
+    """{"roles": [...], "users": [...]} granted a dynamic management type.
+
+    Read straight from DynamicRole / DynamicUser, like dynamic_role_required
+    and the user-info dynamic_type: this branch has no access cache, so a
+    grant or revoke applies on the next request.
+    """
+    return {
+        "roles": list(
+            DynamicRole.objects.filter(type=type).values_list("role__title", flat=True)
+        ),
+        "users": list(
+            DynamicUser.objects.filter(type=type).values_list("user__id", flat=True)
+        ),
+    }
+
+
+def invalidate_dynamic_access(type):
+    """No-op: get_dynamic_access is uncached here. Kept so callers written
+    against the cached version (dev-server) work unchanged."""
+
+
 def has_capability(user_id, jwt_roles, management_type, allow_admin=True) -> bool:
     """True when the caller is a verified Admin (if allow_admin) or holds the
     given dynamic management capability via DynamicUser or a verified DynamicRole."""
