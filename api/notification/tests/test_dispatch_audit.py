@@ -8,7 +8,7 @@ from django.test import override_settings
 from api.notification.audience import Audience
 from api.notification.notification_view import AdminBroadcastDispatchAPI
 from api.notification.service import NotificationService
-from api.notification.tests.helpers import hit
+from api.notification.tests.helpers import grant_push, hit
 from api.notification.types import NotificationType
 from db.mentor import SystemActionLog
 from db.notification import (
@@ -16,7 +16,7 @@ from db.notification import (
     BroadcastNotificationRead,
     Notification,
 )
-from db.user import Role, User, UserRoleLink
+from db.user import DynamicRole, DynamicUser, Role, User, UserRoleLink
 from utils.tests.unmanaged_db import UnmanagedDbTestCase, make_user
 
 P = "/api/v1/notification/broadcast/dispatch/"
@@ -27,6 +27,8 @@ class DispatchAuditTests(UnmanagedDbTestCase):
         User,
         Role,
         UserRoleLink,
+        DynamicRole,
+        DynamicUser,
         Notification,
         BroadcastNotification,
         BroadcastNotificationRead,
@@ -36,6 +38,7 @@ class DispatchAuditTests(UnmanagedDbTestCase):
     def setUp(self):
         super().setUp()
         make_user("f1", {"Fellow": True})
+        grant_push("f1")
         make_user("s1", {"Student": True})
         make_user("s2", {"Student": True})
         # Personal rows carry created_by = SYSTEM_ADMIN_ID, an FK to user.

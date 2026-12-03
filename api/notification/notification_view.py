@@ -9,9 +9,9 @@ from rest_framework import status
 
 from db.notification import Notification, BroadcastNotification, BroadcastNotificationRead
 from db.events import EventConnection, EventInterest
-from utils.permission import CustomizePermission, JWTUtils, verified_role_required
+from utils.permission import CustomizePermission, JWTUtils, capability_required
 from utils.response import CustomResponse
-from utils.types import TEAM_ROLES
+from utils.types import ManagementType
 from utils.utils import DateTimeUtils
 from .audience import Audience
 from .notifications_utils import get_unread_count, invalidate_unread_count
@@ -642,8 +642,8 @@ def get_merged_feed_queryset(
 class BroadcastNotificationDeleteAPI(APIView):
     authentication_classes = [CustomizePermission]
 
-    @extend_schema(tags=['Notification'], description="Delete a broadcast notification. Verified team (Admins, Fellows, Associates).")
-    @verified_role_required(list(TEAM_ROLES))
+    @extend_schema(tags=['Notification'], description="Delete a broadcast notification. Verified Admins and users granted the Push Notifications capability.")
+    @capability_required(ManagementType.PUSH_NOTIFICATIONS.value)
     def delete(self, request, broadcast_id):
         try:
             broadcast = BroadcastNotification.objects.get(id=broadcast_id)
@@ -667,8 +667,8 @@ class BroadcastNotificationDeleteAPI(APIView):
 class BroadcastNotificationDeleteAllAPI(APIView):
     authentication_classes = [CustomizePermission]
 
-    @extend_schema(tags=['Notification'], description="Delete all broadcast notifications. Verified team (Admins, Fellows, Associates).")
-    @verified_role_required(list(TEAM_ROLES))
+    @extend_schema(tags=['Notification'], description="Delete all broadcast notifications. Verified Admins and users granted the Push Notifications capability.")
+    @capability_required(ManagementType.PUSH_NOTIFICATIONS.value)
     def delete(self, request):
         broadcasts = BroadcastNotification.objects.all()
         if not broadcasts.exists():
@@ -697,8 +697,8 @@ class BroadcastNotificationDeleteAllAPI(APIView):
 class BroadcastNotificationListAPI(APIView):
     authentication_classes = [CustomizePermission]
 
-    @extend_schema(tags=['Notification'], description="Verified team (Admins, Fellows, Associates). List all broadcast notifications.")
-    @verified_role_required(list(TEAM_ROLES))
+    @extend_schema(tags=['Notification'], description="Verified Admins and users granted the Push Notifications capability. List all broadcast notifications.")
+    @capability_required(ManagementType.PUSH_NOTIFICATIONS.value)
     def get(self, request):
         # '-id' breaks created_at ties, so offset pages never skip or repeat a row.
         broadcasts = BroadcastNotification.objects.select_related('created_by').order_by('-created_at', '-id')
@@ -725,8 +725,8 @@ class BroadcastNotificationListAPI(APIView):
 class BroadcastNotificationCreateAPI(APIView):
     authentication_classes = [CustomizePermission]
 
-    @extend_schema(tags=['Notification'], description="Verified team (Admins, Fellows, Associates). Create a new global broadcast announcement.")
-    @verified_role_required(list(TEAM_ROLES))
+    @extend_schema(tags=['Notification'], description="Verified Admins and users granted the Push Notifications capability. Create a new global broadcast announcement.")
+    @capability_required(ManagementType.PUSH_NOTIFICATIONS.value)
     def post(self, request):
         user_id = JWTUtils.fetch_user_id(request)
         write_serializer = serializers.BroadcastNotificationWriteSerializer(data=request.data)
@@ -769,8 +769,8 @@ class BroadcastNotificationCreateAPI(APIView):
 class BroadcastNotificationUpdateAPI(APIView):
     authentication_classes = [CustomizePermission]
 
-    @extend_schema(tags=['Notification'], description="Verified team (Admins, Fellows, Associates). Partially update a broadcast notification.")
-    @verified_role_required(list(TEAM_ROLES))
+    @extend_schema(tags=['Notification'], description="Verified Admins and users granted the Push Notifications capability. Partially update a broadcast notification.")
+    @capability_required(ManagementType.PUSH_NOTIFICATIONS.value)
     def patch(self, request, broadcast_id):
         try:
             broadcast = BroadcastNotification.objects.get(id=broadcast_id)
@@ -826,8 +826,8 @@ class BroadcastNotificationUpdateAPI(APIView):
 class AdminBroadcastDispatchAPI(APIView):
     authentication_classes = [CustomizePermission]
 
-    @extend_schema(tags=['Notification'], description="Verified team (Admins, Fellows, Associates). Dispatch a global notification broadcast.")
-    @verified_role_required(list(TEAM_ROLES))
+    @extend_schema(tags=['Notification'], description="Verified Admins and users granted the Push Notifications capability. Dispatch a global notification broadcast.")
+    @capability_required(ManagementType.PUSH_NOTIFICATIONS.value)
     def post(self, request):
         user_id = JWTUtils.fetch_user_id(request)
         serializer = serializers.AdminBroadcastDispatchSerializer(data=request.data)

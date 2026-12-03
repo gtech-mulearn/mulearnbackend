@@ -13,10 +13,10 @@ from api.notification.notification_view import (
     BroadcastNotificationListAPI,
     BroadcastNotificationUpdateAPI,
 )
-from api.notification.tests.helpers import hit
+from api.notification.tests.helpers import grant_push, hit
 from db.mentor import SystemActionLog
 from db.notification import BroadcastNotification, BroadcastNotificationRead
-from db.user import Role, User, UserRoleLink
+from db.user import DynamicRole, DynamicUser, Role, User, UserRoleLink
 from utils.tests.unmanaged_db import UnmanagedDbTestCase, make_user
 
 P = "/api/v1/notification/broadcast/"
@@ -42,6 +42,8 @@ class BroadcastAuditTests(UnmanagedDbTestCase):
         User,
         Role,
         UserRoleLink,
+        DynamicRole,
+        DynamicUser,
         BroadcastNotification,
         BroadcastNotificationRead,
         SystemActionLog,
@@ -50,6 +52,7 @@ class BroadcastAuditTests(UnmanagedDbTestCase):
     def setUp(self):
         super().setUp()
         self.f1 = make_user("f1", {"Fellow": True})
+        grant_push("f1")
 
     def call(self, view, method, data=None, **kw):
         return hit(view, method, P, "f1", ["Fellow"], data, **kw)
