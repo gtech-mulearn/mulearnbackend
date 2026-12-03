@@ -13,6 +13,7 @@ app = Celery(
         "mu_celery.learning_circle_aggregates_cron",
         "mu_celery.push_tasks",
         "mu_celery.media_cleanup",
+        "mu_celery.beat_test_cron",
     ],
 )
 

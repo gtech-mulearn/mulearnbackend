@@ -384,9 +384,20 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'mu_celery.intern_cron.intern_daily_status_cron',
         'schedule': crontab(hour=0, minute=5),
     },
+    # 18:30 UTC = 00:00 IST: ends tenures whose end_date passed the IST day before.
+    'intern-tenure-end-cron': {
+        'task': 'mu_celery.intern_cron.intern_tenure_end_cron',
+        'schedule': crontab(hour=18, minute=30),
+    },
     'intern-task-deadline-cron': {
         'task': 'mu_celery.intern_cron.intern_task_deadline_cron',
         'schedule': crontab(hour=0, minute=10),
+    },
+    # 18:35 UTC = 00:05 IST the next day, so it fires at the start of the IST
+    # day the monthly review window opens / closes.
+    'intern-monthly-review-window-cron': {
+        'task': 'mu_celery.intern_cron.intern_monthly_review_window_cron',
+        'schedule': crontab(hour=18, minute=35),
     },
     'update-alumni-status-cron': {
         'task': 'mu_celery.alumni_cron.update_alumni_status_cron',
@@ -448,5 +459,10 @@ CELERY_BEAT_SCHEDULE = {
     'media-cleanup': {
         'task': 'mu_celery.media_cleanup.media_cleanup',
         'schedule': crontab(minute='*/30'),
+    # Temporary: checks that celery beat runs. Count goes up by 1 every 60s.
+    # See mu_celery/beat_test_cron.py. Remove once beat is confirmed.
+    'beat-test-counter': {
+        'task': 'mu_celery.beat_test_cron.beat_test_counter',
+        'schedule': 60.0,
     },
 }
