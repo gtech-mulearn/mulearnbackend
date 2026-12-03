@@ -2,10 +2,12 @@
 verified Admins and to users granted the Push Notifications capability. Roles
 alone (Fellow, Associate) grant nothing. Only Admins may change engine
 settings. Run ONLY with the in-memory SQLite env."""
+from api.dashboard.dynamic_management.dynamic_management_view import DynamicUserAPI
 from api.notification.activity_log_view import ActivityLogAPI
 from api.notification.notification_view import BroadcastNotificationListAPI
 from api.notification.tests.helpers import hit
 from api.push.views import (
+    AdminAudienceOptionsAPI,
     AdminCampaignAPI,
     AdminConfigAPI,
     AdminStatsAPI,
@@ -117,3 +119,45 @@ class TeamAccessTests(UnmanagedDbTestCase):
             {"global": {"daily_cap": 2}},
         )
         assert r.data["hasError"] is False
+
+    def _grant_via_api(self, granter: str, roles: list[str], muid: str):
+        return hit(
+            DynamicUserAPI,
+            "post",
+            "/api/v1/dashboard/dynamic-management/dynamic-user/create/",
+            granter,
+            roles,
+            {"type": ManagementType.PUSH_NOTIFICATIONS.value, "user": muid},
+        )
+
+    def test_unverified_admin_cannot_grant_itself_the_capability(self):
+        # Otherwise the grant would reopen everything the verified-Admin check closes.
+        make_user("a3", {"Admins": False})
+        r = self._grant_via_api("a3", ["Admins"], "a3@mulearn")
+        assert r.data["hasError"] is True and DynamicUser.objects.count() == 0
+        for view, path in CAPABILITY_GETS:
+            assert hit(view, "get", path, "a3", ["Admins"]).data["hasError"] is True, view
+
+    def test_verified_admin_can_grant_the_capability(self):
+        make_user("a1", {"Admins": True})
+        make_user("s2", {"Student": True})
+        r = self._grant_via_api("a1", ["Admins"], "s2@mulearn")
+        assert r.data["hasError"] is False, r.data
+        for view, path in CAPABILITY_GETS:
+            assert hit(view, "get", path, "s2", ["Student"]).data["hasError"] is False, view
+
+    def test_role_audience_options_list_each_title_once(self):
+        admin = make_user("a1", {"Admins": True})
+        for i in range(2):
+            Role.objects.create(
+                id=f"role-mentor-{i}", title="Mentor", created_by=admin, updated_by=admin
+            )
+        r = hit(
+            AdminAudienceOptionsAPI,
+            "get",
+            "/api/v1/push/admin/audience-options/?type=roles&search=Mentor",
+            "a1",
+            ["Admins"],
+        )
+        assert r.data["hasError"] is False, r.data
+        assert r.data["response"]["options"] == [{"id": "Mentor", "label": "Mentor"}]
