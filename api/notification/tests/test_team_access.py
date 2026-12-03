@@ -1,6 +1,8 @@
-"""Verified Admins always have access; announcements & push endpoints refuse
-unverified/ungranted users; granted users can operate push admin endpoints, and
-only Admins may change engine settings. Run ONLY with the in-memory SQLite env."""
+"""Announcements, the activity log and the push admin endpoints are open to
+verified Admins and to users granted the Push Notifications capability. Roles
+alone (Fellow, Associate) grant nothing. Only Admins may change engine
+settings. Run ONLY with the in-memory SQLite env."""
+from api.notification.activity_log_view import ActivityLogAPI
 from api.notification.notification_view import BroadcastNotificationListAPI
 from api.notification.tests.helpers import hit
 from api.push.views import (
@@ -27,8 +29,9 @@ PUSH_GETS = [
     (AdminConfigAPI, "/api/v1/push/admin/config/"),
 ]
 
-TEAM_GETS = [
+CAPABILITY_GETS = [
     (BroadcastNotificationListAPI, "/api/v1/notification/broadcast/list/all/"),
+    (ActivityLogAPI, "/api/v1/notification/activity-log/"),
     *PUSH_GETS,
 ]
 
@@ -60,28 +63,28 @@ class TeamAccessTests(UnmanagedDbTestCase):
         SystemActionLog,
     ]
 
-    def test_verified_associate_broadcast_vs_push_grant(self):
+    def test_roles_alone_grant_nothing(self):
         make_user("as1", {"Associate": True})
-        assert (
-            hit(
-                BroadcastNotificationListAPI,
-                "get",
-                "/api/v1/notification/broadcast/list/all/",
-                "as1",
-                ["Associate"],
-            ).data["hasError"]
-            is False
-        )
-        for view, path in PUSH_GETS:
-            assert hit(view, "get", path, "as1", ["Associate"]).data["hasError"] is True, view
-        _grant_push("as1", "du-as1")
-        for view, path in PUSH_GETS:
-            assert hit(view, "get", path, "as1", ["Associate"]).data["hasError"] is False, view
+        make_user("f1", {"Fellow": True})
+        for user, role in [("as1", "Associate"), ("f1", "Fellow")]:
+            for view, path in CAPABILITY_GETS:
+                assert hit(view, "get", path, user, [role]).data["hasError"] is True, (role, view)
 
-    def test_unverified_fellow_is_refused_everywhere(self):
-        make_user("f1", {"Fellow": False})
-        for view, path in TEAM_GETS:
-            assert hit(view, "get", path, "f1", ["Fellow"]).data["hasError"] is True, view
+    def test_the_capability_opens_announcements_log_and_push(self):
+        make_user("s1", {"Student": True})
+        _grant_push("s1", "du-s1")
+        for view, path in CAPABILITY_GETS:
+            assert hit(view, "get", path, "s1", ["Student"]).data["hasError"] is False, view
+
+    def test_verified_admin_needs_no_grant(self):
+        make_user("a1", {"Admins": True})
+        for view, path in CAPABILITY_GETS:
+            assert hit(view, "get", path, "a1", ["Admins"]).data["hasError"] is False, view
+
+    def test_unverified_admin_is_refused_everywhere(self):
+        make_user("a2", {"Admins": False})
+        for view, path in CAPABILITY_GETS:
+            assert hit(view, "get", path, "a2", ["Admins"]).data["hasError"] is True, view
 
     def test_granted_user_can_create_a_campaign(self):
         make_user("f2", {"Fellow": True})

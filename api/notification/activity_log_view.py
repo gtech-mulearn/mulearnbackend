@@ -6,9 +6,9 @@ from rest_framework.views import APIView
 from db.mentor import SystemActionLog
 from db.push import PushCampaign
 from db.user import User
-from utils.permission import CustomizePermission, verified_role_required
+from utils.permission import CustomizePermission, capability_required
 from utils.response import CustomResponse
-from utils.types import TEAM_ROLES
+from utils.types import ManagementType
 from utils.utils import CommonUtils
 
 from .audit import ACTION_LABELS
@@ -80,11 +80,12 @@ class ActivityLogAPI(APIView):
     @extend_schema(
         tags=["Notification"],
         description=(
-            "Verified team (Admins, Fellows, Associates). Activity log of "
+            "Verified Admins and users granted the Push Notifications "
+            "capability. Activity log of "
             "announcement and push changes, newest first."
         ),
     )
-    @verified_role_required(list(TEAM_ROLES))
+    @capability_required(ManagementType.PUSH_NOTIFICATIONS.value)
     def get(self, request):
         params = request.query_params
         queryset = SystemActionLog.objects.filter(

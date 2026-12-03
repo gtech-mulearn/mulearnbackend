@@ -11,7 +11,7 @@ from django.utils import timezone
 from api.notification import audit
 from api.notification.activity_log_view import ActivityLogAPI
 from api.notification.notification_view import BroadcastNotificationUpdateAPI
-from api.notification.tests.helpers import hit
+from api.notification.tests.helpers import grant_push, hit
 from api.push.views import AdminCampaignActionAPI, AdminCampaignAPI
 from db.mentor import SystemActionLog
 from db.notification import BroadcastNotification, BroadcastNotificationRead
@@ -52,7 +52,15 @@ def _campaign(title="C", **counts):
 
 
 class ActivityLogTests(UnmanagedDbTestCase):
-    MODELS = [User, Role, UserRoleLink, SystemActionLog, PushCampaign]
+    MODELS = [
+        User,
+        Role,
+        UserRoleLink,
+        DynamicRole,
+        DynamicUser,
+        SystemActionLog,
+        PushCampaign,
+    ]
 
     def get(self, params=None, user="a1", roles=("Admins",)):
         return hit(ActivityLogAPI, "get", PATH, user, list(roles), params or {})
@@ -186,9 +194,15 @@ class ActivityLogTests(UnmanagedDbTestCase):
         no_audit = [i for i in self.get().data["response"]["data"] if i["action"] == "NOTIF_BROADCAST_CREATE"][0]
         assert no_audit["roles"] == [] and no_audit["new_data"] is None
 
-    def test_unverified_fellow_is_refused(self):
-        make_user("f1", {"Fellow": False})
+    def test_a_role_alone_is_refused(self):
+        # Access is the Push Notifications capability, not Fellow/Associate.
+        make_user("f1", {"Fellow": True})
         assert self.get(user="f1", roles=("Fellow",)).data["hasError"] is True
+
+    def test_a_user_granted_the_capability_can_read_it(self):
+        make_user("s1", {"Student": True})
+        grant_push("s1")
+        assert self.get(user="s1", roles=("Student",)).data["hasError"] is False
 
     def test_page_costs_a_constant_number_of_queries(self):
         # Role check, count, page, and one campaign lookup for the whole page.
