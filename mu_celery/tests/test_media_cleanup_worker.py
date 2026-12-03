@@ -43,3 +43,16 @@ def test_bad_worker_answer_is_worker_error(monkeypatch, payload):
     monkeypatch.setattr(mc.requests, "post", lambda *a, **k: _Res(payload))
     with pytest.raises(mc.WorkerError):
         mc._ask_worker_to_delete(["k"])
+
+
+def test_redirects_are_not_followed(monkeypatch):
+    seen = {}
+
+    def fake_post(*a, **k):
+        seen.update(k)
+        return _Res({}, status_code=302)
+
+    monkeypatch.setattr(mc.requests, "post", fake_post)
+    with pytest.raises(mc.WorkerError, match="HTTP 302"):
+        mc._ask_worker_to_delete(["k"])
+    assert seen["allow_redirects"] is False

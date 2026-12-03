@@ -71,6 +71,9 @@ def _ask_worker_to_delete(keys, media_ids=()):
         json={"keys": keys, "media_ids": list(media_ids)},
         headers={"X-Media-Service-Key": settings.MEDIA_SERVICE_SECRET},
         timeout=WORKER_TIMEOUT_SECONDS,
+        # Never follow a redirect: it would resend the secret to another URL.
+        # A 3xx then fails the status check below.
+        allow_redirects=False,
     )
     if res.status_code != 200:
         raise WorkerError(f"worker answered HTTP {res.status_code}")
