@@ -7,6 +7,7 @@ from datetime import datetime
 # pyrefly: ignore [missing-import]
 import jwt
 from django.conf import settings
+from django.core.cache import cache
 from django.http import HttpRequest
 from rest_framework import authentication
 from rest_framework.authentication import get_authorization_header
@@ -18,7 +19,7 @@ from utils.utils import DateTimeUtils
 from .exception import UnauthorizedAccessException
 from .response import CustomResponse
 
-from db.user import DynamicRole, DynamicUser
+from db.user import DynamicRole, DynamicUser, UserRoleLink
 from utils.types import RoleType
 
 
@@ -251,6 +252,60 @@ def role_required(roles):
     return decorator
 
 
+# Endpoints that act on every user (announcements, pushes) require, besides the
+# token's roles, a VERIFIED, active role link in the database. Answers are cached briefly.
+# invalidate_verified_roles() should be called when a link's `verified` or
+# `is_active` changes or a link is deleted, but no caller does so yet: the 60 s TTL
+# is the bound on how long a stale answer lasts.
+VERIFIED_ROLES_CACHE_TTL = 60
+
+
+def _verified_roles_cache_key(user_id):
+    return f"verified_roles:{user_id}"
+
+
+def verified_role_titles(user_id: str) -> frozenset[str]:
+    key = _verified_roles_cache_key(user_id)
+    try:
+        titles = cache.get(key)
+    except Exception:
+        titles = None
+    if titles is None:
+        titles = frozenset(
+            UserRoleLink.objects.filter(
+                user_id=user_id, verified=True, is_active=True
+            ).values_list("role__title", flat=True)
+        )
+        try:
+            cache.set(key, titles, VERIFIED_ROLES_CACHE_TTL)
+        except Exception:
+            pass
+    return titles
+
+
+def invalidate_verified_roles(user_id: str) -> None:
+    try:
+        cache.delete(_verified_roles_cache_key(user_id))
+    except Exception:
+        pass
+
+
+def verified_role_required(roles):
+    def decorator(view_func):
+        def wrapped_view_func(obj, request, *args, **kwargs):
+            if any(role in roles for role in JWTUtils.fetch_role(request)):
+                verified = verified_role_titles(JWTUtils.fetch_user_id(request))
+                if any(role in roles for role in verified):
+                    return view_func(obj, request, *args, **kwargs)
+            return CustomResponse(
+                general_message="You do not have the required role to access this page."
+            ).get_failure_response()
+
+        return wrapped_view_func
+
+    return decorator
+
+
 def dynamic_role_required(type):
     def decorator(view_func):
         def wrapped_view_func(obj, request, *args, **kwargs):
@@ -267,6 +322,75 @@ def dynamic_role_required(type):
                 return response
             res = CustomResponse().get_unauthorized_response()
             return res
+
+        return wrapped_view_func
+
+    return decorator
+
+
+def get_dynamic_access(type):
+    """{"roles": [...], "users": [...]} granted a dynamic management type.
+
+    Read straight from DynamicRole / DynamicUser, like dynamic_role_required
+    and the user-info dynamic_type: this branch has no access cache, so a
+    grant or revoke applies on the next request.
+    """
+    return {
+        "roles": list(
+            DynamicRole.objects.filter(type=type).values_list("role__title", flat=True)
+        ),
+        "users": list(
+            DynamicUser.objects.filter(type=type).values_list("user__id", flat=True)
+        ),
+    }
+
+
+def invalidate_dynamic_access(type):
+    """No-op: get_dynamic_access is uncached here. Kept so callers written
+    against the cached version (dev-server) work unchanged."""
+
+
+def has_capability(user_id, jwt_roles, management_type, allow_admin=True) -> bool:
+    """True when the caller is a verified Admin (if allow_admin) or holds the
+    given dynamic management capability via DynamicUser or a verified DynamicRole."""
+    jwt_role_set = set(jwt_roles or [])
+    verified = None
+
+    def get_verified():
+        nonlocal verified
+        if verified is None:
+            verified = set(verified_role_titles(user_id))
+        return verified
+
+    if allow_admin and RoleType.ADMIN.value in jwt_role_set:
+        if RoleType.ADMIN.value in get_verified():
+            return True
+
+    access = get_dynamic_access(management_type)
+    if user_id in access["users"]:
+        return True
+
+    dynamic_roles = set(access["roles"])
+    if dynamic_roles & jwt_role_set:
+        if dynamic_roles & get_verified():
+            return True
+    return False
+
+
+def capability_required(management_type: str, allow_admin: bool = True):
+    """Reusable DRF method decorator granting access to verified Admins (by
+    default) plus any user or verified role assigned to `management_type` in
+    DynamicUser / DynamicRole."""
+    def decorator(view_func):
+        @wraps(view_func)
+        def wrapped_view_func(obj, request, *args, **kwargs):
+            user_id = JWTUtils.fetch_user_id(request)
+            jwt_roles = JWTUtils.fetch_role(request)
+            if has_capability(user_id, jwt_roles, management_type, allow_admin=allow_admin):
+                return view_func(obj, request, *args, **kwargs)
+            return CustomResponse(
+                general_message="You do not have permission to access this resource."
+            ).get_failure_response()
 
         return wrapped_view_func
 
