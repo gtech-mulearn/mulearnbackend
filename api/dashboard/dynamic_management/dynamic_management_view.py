@@ -2,7 +2,7 @@ from django.db.models import Min
 from rest_framework.views import APIView
 
 from db.user import DynamicRole, Role, DynamicUser
-from utils.permission import CustomizePermission, JWTUtils, role_required
+from utils.permission import CustomizePermission, JWTUtils, verified_role_required
 from utils.response import CustomResponse
 from utils.types import RoleType, ManagementType
 from utils.utils import CommonUtils
@@ -16,7 +16,9 @@ from rest_framework import serializers as s
 class DynamicRoleAPI(APIView):
     authentication_classes = [CustomizePermission]
 
-    @role_required([RoleType.ADMIN.value])
+    # Verified Admins only: a grant here opens capability-gated endpoints
+    # (capability_required), which require a verified Admin themselves.
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(
         tags=['Dashboard - Dynamic Management'],
         description="Create Dynamic Role.",
@@ -31,7 +33,9 @@ class DynamicRoleAPI(APIView):
                                   response=serializer.data).get_success_response()
         return CustomResponse(message=serializer.errors).get_failure_response()
 
-    @role_required([RoleType.ADMIN.value])
+    # Verified Admins only: a grant here opens capability-gated endpoints
+    # (capability_required), which require a verified Admin themselves.
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(
         tags=['Dashboard - Dynamic Management'],
         description="Retrieve Dynamic Role.",
@@ -50,7 +54,9 @@ class DynamicRoleAPI(APIView):
         return CustomResponse().paginated_response(data=dynamic_role_serializer,
                                                    pagination=paginated_queryset.get('pagination'))
 
-    @role_required([RoleType.ADMIN.value])
+    # Verified Admins only: a grant here opens capability-gated endpoints
+    # (capability_required), which require a verified Admin themselves.
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(
         tags=['Dashboard - Dynamic Management'],
         description="Delete Dynamic Role.",
@@ -66,7 +72,9 @@ class DynamicRoleAPI(APIView):
             general_message='Invalid Dynamic Role'
         ).get_failure_response()
 
-    @role_required([RoleType.ADMIN.value])
+    # Verified Admins only: a grant here opens capability-gated endpoints
+    # (capability_required), which require a verified Admin themselves.
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(tags=['Dashboard - Dynamic Management'], description="Partially update Dynamic Role.",
         responses={200: DynamicRoleCreateSerializer},
     )
@@ -84,7 +92,9 @@ class DynamicRoleAPI(APIView):
 class DynamicUserAPI(APIView):
     authentication_classes = [CustomizePermission]
 
-    @role_required([RoleType.ADMIN.value])
+    # Verified Admins only: a grant here opens capability-gated endpoints
+    # (capability_required), which require a verified Admin themselves.
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(
         tags=['Dashboard - Dynamic Management'],
         description="Create Dynamic User.",
@@ -99,7 +109,9 @@ class DynamicUserAPI(APIView):
                                   response=serializer.data).get_success_response()
         return CustomResponse(message=serializer.errors).get_failure_response()
 
-    @role_required([RoleType.ADMIN.value])
+    # Verified Admins only: a grant here opens capability-gated endpoints
+    # (capability_required), which require a verified Admin themselves.
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(
         tags=['Dashboard - Dynamic Management'],
         description="Retrieve Dynamic User.",
@@ -120,7 +132,9 @@ class DynamicUserAPI(APIView):
         return CustomResponse().paginated_response(data=dynamic_user_serializer,
                                                    pagination=paginated_queryset.get('pagination'))
 
-    @role_required([RoleType.ADMIN.value])
+    # Verified Admins only: a grant here opens capability-gated endpoints
+    # (capability_required), which require a verified Admin themselves.
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(
         tags=['Dashboard - Dynamic Management'],
         description="Delete Dynamic User.",
@@ -136,7 +150,9 @@ class DynamicUserAPI(APIView):
             general_message='Invalid Dynamic User'
         ).get_failure_response()
 
-    @role_required([RoleType.ADMIN.value])
+    # Verified Admins only: a grant here opens capability-gated endpoints
+    # (capability_required), which require a verified Admin themselves.
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(tags=['Dashboard - Dynamic Management'], description="Partially update Dynamic User.",
         responses={200: DynamicUserCreateSerializer},
     )
