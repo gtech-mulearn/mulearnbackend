@@ -17,6 +17,7 @@ class ManagementType(Enum):
     CHANNELS = "Channels"
     URL_SHORTENER = "Url Shortener"
     DISCORD_MODERATION = "Discord Moderation"
+    PUSH_NOTIFICATIONS = "Push Notifications"
 
     @classmethod
     def get_all_values(cls):
@@ -62,8 +63,9 @@ class RoleType(Enum):
         return f"{ig_code} IGLead"
 
 
-# Roles allowed to send announcements and pushes. Always enforced with
-# verified_role_required (checks the database), never role_required alone.
+# Roles named on activity-log entries (api/notification/audit.py). Not an
+# access rule: announcements, pushes and the activity log need a verified
+# Admin or the Push Notifications capability (utils.permission.capability_required).
 TEAM_ROLES: tuple[str, ...] = (
     RoleType.ADMIN.value,
     RoleType.FELLOW.value,

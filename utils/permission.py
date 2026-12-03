@@ -422,6 +422,53 @@ def dynamic_role_required(type):
 
     return decorator
 
+
+def has_capability(user_id, jwt_roles, management_type, allow_admin=True) -> bool:
+    """True when the caller is a verified Admin (if allow_admin) or holds the
+    given dynamic management capability via DynamicUser or a verified DynamicRole."""
+    jwt_role_set = set(jwt_roles or [])
+    verified = None
+
+    def get_verified():
+        nonlocal verified
+        if verified is None:
+            verified = set(verified_role_titles(user_id))
+        return verified
+
+    if allow_admin and RoleType.ADMIN.value in jwt_role_set:
+        if RoleType.ADMIN.value in get_verified():
+            return True
+
+    access = get_dynamic_access(management_type)
+    if user_id in access["users"]:
+        return True
+
+    dynamic_roles = set(access["roles"])
+    if dynamic_roles & jwt_role_set:
+        if dynamic_roles & get_verified():
+            return True
+    return False
+
+
+def capability_required(management_type: str, allow_admin: bool = True):
+    """Reusable DRF method decorator granting access to verified Admins (by
+    default) plus any user or verified role assigned to `management_type` in
+    DynamicUser / DynamicRole."""
+    def decorator(view_func):
+        @wraps(view_func)
+        def wrapped_view_func(obj, request, *args, **kwargs):
+            user_id = JWTUtils.fetch_user_id(request)
+            jwt_roles = JWTUtils.fetch_role(request)
+            if has_capability(user_id, jwt_roles, management_type, allow_admin=allow_admin):
+                return view_func(obj, request, *args, **kwargs)
+            return CustomResponse(
+                general_message="You do not have permission to access this resource."
+            ).get_failure_response()
+
+        return wrapped_view_func
+
+    return decorator
+
 class RoleRequired:
     """
     Class-based view that restricts access to views based on user roles.

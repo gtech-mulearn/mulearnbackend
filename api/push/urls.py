@@ -15,4 +15,9 @@ urlpatterns = [
     ),
     path("admin/test/", views.AdminTestAPI.as_view(), name="push-admin-test"),
     path("admin/stats/", views.AdminStatsAPI.as_view(), name="push-admin-stats"),
+    path(
+        "admin/audience-options/",
+        views.AdminAudienceOptionsAPI.as_view(),
+        name="push-admin-audience-options",
+    ),
 ]

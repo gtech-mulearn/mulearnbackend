@@ -3,19 +3,29 @@ Run ONLY with the in-memory SQLite env."""
 from unittest import mock
 
 from django.core.cache import cache
-from django.db import transaction
+from django.db import connection, transaction
 from django.test import override_settings
 
 from api.notification.tests.helpers import hit
 from api.push import config as push_config
 from api.push import fcm
 from api.push.views import (
+    AdminAudienceOptionsAPI,
     AdminCampaignActionAPI,
     AdminCampaignAPI,
     AdminConfigAPI,
     AdminTestAPI,
 )
+from db.company import Company
 from db.mentor import SystemActionLog
+from db.organization import (
+    Country,
+    District,
+    OrgAffiliation,
+    Organization,
+    State,
+    Zone,
+)
 from db.push import (
     PushCampaign,
     PushConfig,
@@ -23,8 +33,11 @@ from db.push import (
     UserPushDevice,
     UserPushPreference,
 )
-from db.user import Role, User, UserRoleLink
+from db.task import InterestGroup
+from db.user import DynamicRole, DynamicUser, Role, User, UserRoleLink
+from utils.permission import invalidate_dynamic_access
 from utils.tests.unmanaged_db import UnmanagedDbTestCase, make_user
+from utils.types import ManagementType
 
 P = "/api/v1/push/admin/"
 CHUNK = "mu_celery.push_tasks.send_campaign_chunk.delay"
@@ -36,6 +49,8 @@ class PushAdminAuditTests(UnmanagedDbTestCase):
         User,
         Role,
         UserRoleLink,
+        DynamicRole,
+        DynamicUser,
         SystemActionLog,
         PushCampaign,
         PushConfig,
@@ -48,6 +63,26 @@ class PushAdminAuditTests(UnmanagedDbTestCase):
         super().setUp()
         self.fellow = make_user("f1", {"Fellow": True})
         self.admin = make_user("a1", {"Admins": True})
+        DynamicUser.objects.create(
+            id="du1",
+            type=ManagementType.PUSH_NOTIFICATIONS.value,
+            user=self.fellow,
+            created_by=self.admin,
+            updated_by=self.admin,
+        )
+        invalidate_dynamic_access(ManagementType.PUSH_NOTIFICATIONS.value)
+
+    def test_ungranted_user_cannot_access_push_admin_but_admin_can(self):
+        make_user("s1", {"Student": True})
+        make_user("assoc1", {"Associate": True})
+        r_student = hit(AdminCampaignAPI, "get", P, "s1", ["Student"])
+        self.assertTrue(r_student.data["hasError"])
+        # Roles alone (even Associate) no longer grant access without DynamicUser.
+        r_assoc = hit(AdminCampaignAPI, "get", P, "assoc1", ["Associate"])
+        self.assertTrue(r_assoc.data["hasError"])
+        # Verified Admins always have access.
+        r_admin = hit(AdminCampaignAPI, "get", P, "a1", ["Admins"])
+        self.assertFalse(r_admin.data["hasError"])
 
     def rows(self, action):
         return SystemActionLog.objects.filter(action_type=action)
@@ -192,3 +227,172 @@ class PushAdminAuditTests(UnmanagedDbTestCase):
                 raise RuntimeError
         self.assertIsNotNone(cache.get(push_config.CACHE_KEY))
         self.assertEqual(PushConfig.objects.count(), 0)
+
+
+class AdminAudienceOptionsTests(UnmanagedDbTestCase):
+    MODELS = [
+        DynamicUser,
+        DynamicRole,
+        UserRoleLink,
+        Role,
+        InterestGroup,
+        Company,
+        Organization,
+        OrgAffiliation,
+        District,
+        Zone,
+        State,
+        Country,
+        User,
+    ]
+
+    def setUp(self):
+        super().setUp()
+        admin = make_user("a1", {"Admins": True})
+        make_user("u1", {"Student": True})
+        make_user("f1", {"Fellow": True})
+        DynamicUser.objects.create(
+            id="du-f1",
+            type=ManagementType.PUSH_NOTIFICATIONS.value,
+            user_id="f1",
+            created_by_id=admin.id,
+            updated_by_id=admin.id,
+        )
+        invalidate_dynamic_access(ManagementType.PUSH_NOTIFICATIONS.value)
+
+        country = Country.objects.create(id="c1", name="India", created_by=admin, updated_by=admin)
+        state = State.objects.create(id="s1", name="Kerala", country=country, created_by=admin, updated_by=admin)
+        zone = Zone.objects.create(id="z1", name="Central", state=state, created_by=admin, updated_by=admin)
+        district = District.objects.create(id="d1", name="Kottayam", zone=zone, created_by=admin, updated_by=admin)
+        Organization.objects.create(
+            id="org-college",
+            title="St Josephs College",
+            code="SJC",
+            org_type="College",
+            district=district,
+            created_by=admin,
+            updated_by=admin,
+        )
+        Organization.objects.create(
+            id="org-company",
+            title="Acme Corp",
+            code="ACME",
+            org_type="Company",
+            district=district,
+            created_by=admin,
+            updated_by=admin,
+        )
+        InterestGroup.objects.create(
+            id="ig-1",
+            name="Web Dev",
+            code="WEB",
+            created_by=admin,
+            updated_by=admin,
+        )
+
+    def tearDown(self):
+        with connection.cursor() as cursor:
+            for model in (
+                InterestGroup,
+                Company,
+                Organization,
+                OrgAffiliation,
+                District,
+                Zone,
+                State,
+                Country,
+                DynamicUser,
+                DynamicRole,
+                UserRoleLink,
+                Role,
+                User,
+            ):
+                cursor.execute(f'DELETE FROM "{model._meta.db_table}"')
+        super().tearDown()
+
+    def test_ungranted_user_is_refused(self):
+        for kind in ("roles", "igs", "colleges", "muids"):
+            res = hit(
+                AdminAudienceOptionsAPI,
+                "get",
+                f"{P}audience-options/",
+                "u1",
+                ["Student"],
+                {"type": kind},
+            )
+            self.assertTrue(res.data["hasError"], kind)
+
+    def test_granted_user_and_admin_can_search_all_audience_types(self):
+        cases = [
+            ("roles", "stu", [{"id": "Student", "label": "Student"}]),
+            ("igs", "web", [{"id": "ig-1", "label": "Web Dev"}]),
+            ("colleges", "sjc", [{"id": "org-college", "label": "St Josephs College (SJC)"}]),
+            ("muids", "u1", [{"id": "u1@mulearn", "label": "u1 (u1@mulearn)"}]),
+        ]
+        for uid, roles in [("f1", ["Fellow"]), ("a1", ["Admins"])]:
+            for kind, search, expected in cases:
+                res = hit(
+                    AdminAudienceOptionsAPI,
+                    "get",
+                    f"{P}audience-options/",
+                    uid,
+                    roles,
+                    {"type": kind, "search": search},
+                )
+                self.assertFalse(res.data["hasError"], (uid, kind, res.data))
+                self.assertEqual(res.data["response"]["options"], expected)
+
+        bad = hit(
+            AdminAudienceOptionsAPI,
+            "get",
+            f"{P}audience-options/",
+            "a1",
+            ["Admins"],
+            {"type": "invalid"},
+        )
+        self.assertTrue(bad.data["hasError"])
+
+    def test_audience_options_paginates_with_keyset_and_page_index(self):
+        # Multiple users: verify keyset cursor pagination across muids without duplicates.
+        make_user("u2", {"Student": True})
+        make_user("u3", {"Student": True})
+
+        page1 = hit(
+            AdminAudienceOptionsAPI,
+            "get",
+            f"{P}audience-options/",
+            "a1",
+            ["Admins"],
+            {"type": "muids", "perPage": 2},
+        )
+        self.assertFalse(page1.data["hasError"], page1.data)
+        p1_opts = page1.data["response"]["options"]
+        p1_meta = page1.data["response"]["pagination"]
+        self.assertEqual(len(p1_opts), 2)
+        self.assertTrue(p1_meta["hasNext"])
+        self.assertEqual(p1_meta["nextCursor"], p1_opts[-1]["id"])
+
+        page2 = hit(
+            AdminAudienceOptionsAPI,
+            "get",
+            f"{P}audience-options/",
+            "a1",
+            ["Admins"],
+            {"type": "muids", "perPage": 2, "after": p1_meta["nextCursor"]},
+        )
+        self.assertFalse(page2.data["hasError"], page2.data)
+        p2_opts = page2.data["response"]["options"]
+        self.assertTrue(p2_opts)
+        self.assertTrue({o["id"] for o in p1_opts}.isdisjoint({o["id"] for o in p2_opts}))
+
+        # Roles also report pagination metadata accurately.
+        r1 = hit(
+            AdminAudienceOptionsAPI,
+            "get",
+            f"{P}audience-options/",
+            "a1",
+            ["Admins"],
+            {"type": "roles", "perPage": 1, "pageIndex": 1},
+        )
+        self.assertEqual(len(r1.data["response"]["options"]), 1)
+        self.assertTrue(r1.data["response"]["pagination"]["hasNext"])
