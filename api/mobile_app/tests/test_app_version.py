@@ -9,9 +9,11 @@ DATABASE_USER= DATABASE_PASSWORD= DATABASE_HOST= DATABASE_PORT= \
   python -m pytest api/mobile_app/tests -q
 """
 from datetime import datetime, timezone
+from unittest import mock
 
 import pytest
-from django.urls import resolve
+from django.urls import path, resolve
+from drf_spectacular.generators import SchemaGenerator
 from rest_framework.test import APIClient
 
 from api.dashboard.feature.feature_views import AppVersionSettingsAPI
@@ -207,7 +209,7 @@ class AppVersionEndpointTests(UnmanagedDbTestCase):
         )
         self.assertEqual(res["response"], expected)
         self.assertEqual(self.public_get(), expected)
-        self.assertFalse(SystemSetting.objects.filter(key="app_android_min_version").exists())
+        self.assertEqual(SystemSetting.objects.get(key="app_android_min_version").value, "")
 
     def test_admin_get_returns_the_same_data(self):
         self.put_row("app_ios_store_url", "https://apps.apple.com/app/id1")
@@ -237,6 +239,57 @@ class AppVersionEndpointTests(UnmanagedDbTestCase):
         self.assertIn("min_version", res["message"]["android"])
         self.assertIn("store_url", res["message"]["ios"])
         self.assertEqual(
-            sorted(SystemSetting.objects.values_list("key", flat=True)),
-            ["app_android_latest_version"],
+            dict(SystemSetting.objects.exclude(value="").values_list("key", "value")),
+            {"app_android_latest_version": "1.4.0"},
         )
+
+    def test_save_checks_the_values_a_concurrent_save_stored(self):
+        # This request read latest 3.0.0; meanwhile another Admin's save
+        # lowered it to 1.5.0. Raising the minimum to 2.0.0 must be refused.
+        self.put_row("app_android_min_version", "1.0.0")
+        self.put_row("app_android_latest_version", "1.5.0")
+        stale = current(android={"min_version": "1.0.0", "latest_version": "3.0.0"})
+        with mock.patch.object(versions, "get_app_versions", return_value=stale):
+            res = self.admin_post({"android": {"min_version": "2.0.0"}})
+        self.assertTrue(res["hasError"], res)
+        self.assertIn("can't be above the latest version (1.5.0)", res["message"]["general"][0])
+        self.assertEqual(SystemSetting.objects.get(key="app_android_min_version").value, "1.0.0")
+
+    def test_answer_read_before_a_save_is_not_served_after_it(self):
+        real_read = versions.get_app_versions
+
+        def read_then_save():
+            old = real_read()  # this GET reads the settings,
+            self.put_row("app_android_latest_version", "1.4.0")  # an Admin save commits
+            versions.clear_cache()  # and clears the cache,
+            return old  # then this GET caches what it read
+
+        with mock.patch.object(versions, "get_app_versions", side_effect=read_then_save):
+            self.assertEqual(self.public_get(), EMPTY)
+        self.assertEqual(self.public_get(), current(android={"latest_version": "1.4.0"}))
+
+
+def test_admin_endpoint_is_documented():
+    schema = SchemaGenerator(
+        patterns=[path("api/v1/dashboard/feature/app-version/", AppVersionSettingsAPI.as_view())]
+    ).get_schema(request=None, public=True)
+    operations = schema["paths"][ADMIN_URL]
+    components = schema["components"]["schemas"]
+
+    def resolve_ref(node):
+        return components[node["$ref"].rsplit("/", 1)[1]] if "$ref" in node else node
+
+    # Tags are set from the path by utils.spectacular's hook, which also wraps
+    # 200 responses in the CustomResponse envelope.
+    for method in ("get", "post"):
+        ok = resolve_ref(operations[method]["responses"]["200"]["content"]["application/json"]["schema"])
+        data = resolve_ref(ok["properties"]["response"])
+        assert set(data["properties"]) == {"android", "ios"}
+        assert set(resolve_ref(data["properties"]["ios"])["properties"]) == set(versions.FIELDS)
+
+    body = resolve_ref(operations["post"]["requestBody"]["content"]["application/json"]["schema"])
+    assert set(body["properties"]) == {"android", "ios"}
+    assert not body.get("required")
+    android = resolve_ref(body["properties"]["android"])
+    assert set(android["properties"]) == set(versions.FIELDS)
+    assert not android.get("required")
