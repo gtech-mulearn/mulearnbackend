@@ -25,20 +25,42 @@ APP_VERSION_SCHEMA = inline_serializer(
 )
 
 
+def _platform_update_schema(platform):
+    def optional():
+        return s.CharField(required=False, allow_blank=True, allow_null=True)
+
+    return inline_serializer(
+        name=f"AppVersion{platform.capitalize()}Update",
+        fields={
+            "min_version": optional(),
+            "latest_version": optional(),
+            "store_url": optional(),
+        },
+        required=False,
+    )
+
+
+# Admin update body: leave out a platform or field to keep it; "" unsets it.
+APP_VERSION_UPDATE_SCHEMA = inline_serializer(
+    name="AppVersionUpdateRequest",
+    fields={platform: _platform_update_schema(platform) for platform in versions.PLATFORMS},
+)
+
+
 class AppVersionAPI(APIView):
     """
     Minimum and latest mobile app version per platform, and the store link.
     Located at /api/v1/app/version/
 
     Public: the app also checks it on the sign-in screen, so no token is read.
-    Same answer for every caller, cached under one fixed key and cleared when
-    an Admin saves (see api/dashboard/feature/feature_views.py).
+    Same answer for every caller, cached briefly; an Admin save (see
+    api/dashboard/feature/feature_views.py) moves readers to a fresh entry.
     """
 
     authentication_classes = []
     permission_classes = []
 
-    @cache_view_response(versions.CACHE_KEY, versions.CACHE_TTL)
+    @cache_view_response(versions.cache_key, versions.CACHE_TTL)
     @extend_schema(
         tags=["App"],
         description=(

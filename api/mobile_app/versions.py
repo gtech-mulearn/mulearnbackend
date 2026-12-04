@@ -6,12 +6,13 @@
 
 Kept in the system_setting key/value table (keys app_<platform>_<field>, the
 same way grit_meter_enabled is kept), so there is no migration. An unset value
-has no row and reads as "".
+is "" (or has no row yet).
 
-Read publicly by the app at GET /api/v1/app/version/ (cached under CACHE_KEY)
+Read publicly by the app at GET /api/v1/app/version/ (cached, see cache_key)
 and edited by Admins at /api/v1/dashboard/feature/app-version/.
 """
 import re
+import uuid
 
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
@@ -25,9 +26,11 @@ PLATFORMS = ("android", "ios")
 FIELDS = ("min_version", "latest_version", "store_url")
 VERSION_FIELDS = ("min_version", "latest_version")
 
-# The public GET has exactly one possible answer: one fixed key, cleared on save.
+# The public GET has exactly one possible answer, cached under
+# "app:version:<generation>". Every save replaces the generation (clear_cache).
 CACHE_KEY = "app:version"
 CACHE_TTL = 60 * 5
+_GENERATION_KEY = "app:version:generation"
 
 # system_setting.value is varchar(100).
 MAX_VALUE_LENGTH = 100
@@ -52,16 +55,19 @@ def setting_key(platform: str, field: str) -> str:
 ALL_KEYS = [setting_key(p, f) for p in PLATFORMS for f in FIELDS]
 
 
-def get_app_versions() -> dict:
-    """{"android": {"min_version", "latest_version", "store_url"}, "ios": {...}},
-    with "" for anything unset."""
-    stored = dict(
-        SystemSetting.objects.filter(key__in=ALL_KEYS).values_list("key", "value")
-    )
+def _settings_from(stored: dict) -> dict:
     return {
         platform: {field: stored.get(setting_key(platform, field)) or "" for field in FIELDS}
         for platform in PLATFORMS
     }
+
+
+def get_app_versions() -> dict:
+    """{"android": {"min_version", "latest_version", "store_url"}, "ios": {...}},
+    with "" for anything unset."""
+    return _settings_from(dict(
+        SystemSetting.objects.filter(key__in=ALL_KEYS).values_list("key", "value")
+    ))
 
 
 def parse_version(value: str):
@@ -89,7 +95,7 @@ def validate_update(data, current: dict):
 
     Returns (changes, general, fields):
     - changes: {setting key: new value} for values that differ from `current`
-      ("" means delete the row),
+      ("" unsets it),
     - general: readable error sentences (empty when the body is valid),
     - fields: the same errors as {platform: {field: [error]}}.
     """
@@ -161,30 +167,79 @@ def validate_update(data, current: dict):
     return changes, general, fields
 
 
-def clear_cache() -> None:
+def cache_key():
+    """Key for the public GET's cached answer, read before the view reads the
+    settings. A GET that read the settings just before a save committed stores
+    its old answer under the old generation, which no later GET reads."""
     try:
-        cache.delete(CACHE_KEY)
+        generation = cache.get(_GENERATION_KEY)
+        if generation is None:
+            cache.add(_GENERATION_KEY, uuid.uuid4().hex, None)
+            generation = cache.get(_GENERATION_KEY)
+    except Exception:
+        return None  # cache down: serve uncached
+    return f"{CACHE_KEY}:{generation}" if generation else None
+
+
+def clear_cache() -> None:
+    """Move the public GET to a new generation (old entries expire in CACHE_TTL)."""
+    try:
+        cache.set(_GENERATION_KEY, uuid.uuid4().hex, None)
     except Exception:
         # A cache outage must not fail the save; the entry expires in CACHE_TTL.
         pass
 
 
-def save_app_versions(changes: dict) -> None:
-    """Write validated changes (from validate_update) and clear the public cache."""
-    now = DateTimeUtils.get_current_utc_time()
-    with transaction.atomic():
-        for key, value in changes.items():
-            if not value:
-                SystemSetting.objects.filter(key=key).delete()
-                continue
-            setting, created = SystemSetting.objects.get_or_create(
-                key=key,
-                defaults={"value": value, "created_at": now, "updated_at": now},
+def _ensure_rows(now) -> None:
+    """Create any missing setting row as "" (unset), so a save has all six rows
+    to lock. Runs outside the save's transaction: each insert commits on its
+    own, and a concurrent insert of the same key is picked up by get_or_create."""
+    existing = set(
+        SystemSetting.objects.filter(key__in=ALL_KEYS).values_list("key", flat=True)
+    )
+    for key in ALL_KEYS:
+        if key not in existing:
+            SystemSetting.objects.get_or_create(
+                key=key, defaults={"value": "", "created_at": now, "updated_at": now}
             )
-            if not created:
-                setting.value = value
-                setting.updated_at = now
-                setting.save(update_fields=["value", "updated_at"])
+
+
+def update_app_versions(data):
+    """Validate an update body (see validate_update) and save it.
+
+    Returns (general, fields) errors; both empty means saved. Saves are
+    serialised: all six rows are locked before the stored values are read and
+    checked, so two Admins saving at once can't together store a minimum above
+    the latest version.
+    """
+    # Shape and format errors need no lock and leave the table untouched.
+    _, general, fields = validate_update(data, get_app_versions())
+    if general:
+        return general, fields
+
+    now = DateTimeUtils.get_current_utc_time()
+    _ensure_rows(now)
+    with transaction.atomic():
+        rows = {
+            row.key: row
+            for row in SystemSetting.objects.select_for_update()
+            .filter(key__in=ALL_KEYS)
+            .order_by("key")
+        }
+        changes, general, fields = validate_update(
+            data, _settings_from({key: row.value for key, row in rows.items()})
+        )
+        if general:
+            return general, fields
+        for key, value in changes.items():
+            row = rows.get(key)
+            if row is None:  # removed since _ensure_rows
+                SystemSetting.objects.create(key=key, value=value, created_at=now, updated_at=now)
+                continue
+            row.value = value
+            row.updated_at = now
+            row.save(update_fields=["value", "updated_at"])
         # Clear only once the change is committed: clearing inside the open
         # transaction would let a concurrent reader re-cache the old values.
         transaction.on_commit(clear_cache)
+    return [], {}
