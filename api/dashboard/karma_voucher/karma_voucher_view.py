@@ -25,6 +25,21 @@ from .karma_voucher_serializer import VoucherLogCSVSerializer, VoucherLogSeriali
 from drf_spectacular.utils import extend_schema, OpenApiResponse
 
 
+def voucher_serializer_rows(rows):
+    """Keep only the fields VoucherLogCSVSerializer accepts from each import row.
+
+    By this point the row's muid and hashtag have been looked up and stored on it as
+    user_id and task_id, which is what voucher_log saves, so the text columns aren't
+    passed on (the response reads them back from the linked user and task). Columns
+    the serializer doesn't know are left out too: extra spreadsheet columns, and the
+    None key openpyxl gives a column without a header, e.g. formatted empty cells past
+    column G. The project-wide strict serializer patch (mulearnbackend/__init__.py)
+    would otherwise fail every row with "<key>: Unknown field.".
+    """
+    fields = set(VoucherLogCSVSerializer.Meta.fields)
+    return [{key: value for key, value in row.items() if key in fields} for row in rows]
+
+
 class ImportVoucherLogAPI(APIView):
     authentication_classes = [CustomizePermission]
 
@@ -127,13 +142,8 @@ class ImportVoucherLogAPI(APIView):
                     count += 1
                     valid_rows.append(row)
 
-        # Strip muid/hashtag (not serializer fields) so the strict-serializer patch doesn't reject them.
         voucher_serializer = VoucherLogCSVSerializer(
-            data=[
-                {k: v for k, v in row.items() if k not in ('muid', 'hashtag')}
-                for row in valid_rows
-            ],
-            many=True)
+            data=voucher_serializer_rows(valid_rows), many=True)
         with transaction.atomic():
             if voucher_serializer.is_valid():
                 voucher_serializer.save()
