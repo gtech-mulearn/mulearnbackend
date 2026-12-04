@@ -310,7 +310,7 @@ class CommonUtils:
         return compressed_response
 
 
-def cache_view_response(key: str, timeout: int):
+def cache_view_response(key, timeout: int):
     """
     Cache a parameterless GET view's success envelope under one fixed key.
 
@@ -320,6 +320,10 @@ def cache_view_response(key: str, timeout: int):
     Redis). Only 200 responses are cached; the cached value is the rendered
     JSON, so the response bytes are identical to an uncached call. A cache
     outage falls back to running the view.
+
+    `key` may also be a function returning the key, called once per request
+    before the view runs (None skips the cache for that request). This lets a
+    writer move readers to a new key, e.g. a key carrying a generation.
     """
     from functools import wraps
     from rest_framework.renderers import JSONRenderer
@@ -330,8 +334,11 @@ def cache_view_response(key: str, timeout: int):
     def decorator(view_method):
         @wraps(view_method)
         def wrapper(view, request, *args, **kwargs):
+            cache_key = key() if callable(key) else key
+            if cache_key is None:
+                return view_method(view, request, *args, **kwargs)
             try:
-                cached = _cache.get(key)
+                cached = _cache.get(cache_key)
             except Exception:
                 cached = None
             if cached is not None:
@@ -339,7 +346,7 @@ def cache_view_response(key: str, timeout: int):
             response = view_method(view, request, *args, **kwargs)
             if getattr(response, "status_code", None) == 200 and hasattr(response, "data"):
                 try:
-                    _cache.set(key, _json.loads(JSONRenderer().render(response.data)), timeout)
+                    _cache.set(cache_key, _json.loads(JSONRenderer().render(response.data)), timeout)
                 except Exception:
                     pass
             return response
