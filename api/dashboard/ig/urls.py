@@ -12,8 +12,7 @@ urlpatterns = [
     path('<str:ig_id>/impact-projects/', impact_project_view.ImpactProjectListCreateAPI.as_view()),
     path('<str:ig_id>/impact-projects/<str:project_id>/', impact_project_view.ImpactProjectDetailAPI.as_view()),
     path('<str:ig_id>/impact-projects/<str:project_id>/image/', impact_project_view.ImpactProjectImageAPI.as_view()),
-    path('<str:pk>/cover-image/', dash_ig_view.InterestGroupImageAPI.as_view(), {'image_type': 'cover'}),
-    path('<str:pk>/icon-image/', dash_ig_view.InterestGroupImageAPI.as_view(), {'image_type': 'icon'}),
+    # IG cover/icon are set through create (POST '') and edit (PATCH 'get/<pk>/', PUT '<pk>/') with cover_media_id/icon_media_id.
     path('<str:pk>/', dash_ig_view.InterestGroupAPI.as_view()),  # for edit and delete
     path('<str:pk>/activate/', dash_ig_view.InterestGroupActivateAPIView.as_view()),
     path('<str:pk>/deactivate/', dash_ig_view.InterestGroupDeactivateAPIView.as_view()),
