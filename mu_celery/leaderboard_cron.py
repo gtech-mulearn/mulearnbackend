@@ -2,7 +2,7 @@ import json
 import datetime
 from celery import shared_task
 from django.core.cache import cache
-from django.db.models import Exists, OuterRef, Prefetch, Sum, Q
+from django.db.models import Exists, OuterRef, Prefetch, Subquery, Sum, Q
 from django.db.models.functions import Coalesce
 from django.db.models import Value
 from db.user import User, UserRoleLink
@@ -63,6 +63,31 @@ def _build_students_leaderboard():
     ]
 
 
+def _intern_karma_this_month(user_path, start, next_month):
+    """
+    Subquery: intern karma earned this month, for the outer row. Intern karma
+    is logged in intern_karma_activity_log, not karma_activity_log, so the
+    monthly boards add it on top. user_path is the lookup from the log row to
+    the outer row (for example "user" for users).
+    """
+    from db.intern import InternKarmaActivityLog
+
+    return Coalesce(
+        Subquery(
+            InternKarmaActivityLog.objects.filter(
+                **{user_path: OuterRef("pk")},
+                created_at__gte=start,
+                created_at__lt=next_month,
+            )
+            .order_by()
+            .values(user_path)
+            .annotate(total=Sum("karma"))
+            .values("total")[:1]
+        ),
+        Value(0),
+    )
+
+
 def _build_students_monthly_leaderboard():
     """Build the monthly student board and return a plain list of dicts.
 
@@ -106,6 +131,7 @@ def _build_students_monthly_leaderboard():
                 ),
                 Value(0),
             )
+            + _intern_karma_this_month("user", start, next_month)
         )
         .order_by("-total_karma")[:20]
     )
@@ -170,7 +196,8 @@ def _build_college_monthly_leaderboard():
                     ),
                 ),
                 Value(0),
-            ),
+            )
+            + _intern_karma_this_month("user__user_organization_link_user__org", start, next_month),
             students=Count("user_organization_link_org__user", distinct=True),
         )
         .values("id", "code", "title", "total_karma", "students")
