@@ -211,16 +211,6 @@ class ManageInternTaskVerifyAPI(APIView):
     def post(self, request, task_id):
         admin_id = JWTUtils.fetch_user_id(request)
 
-        task = scoped_tasks(request).filter(id=task_id).first()
-        if not task:
-            return CustomResponse(general_message="Task not found.").get_failure_response()
-        own = self_review_error(request, task.assigned_to_id, "task")
-        if own:
-            return CustomResponse(general_message=own).get_failure_response()
-
-        if task.is_verified:
-            return CustomResponse(general_message="Task is already verified.").get_failure_response()
-
         karma_awarded = request.data.get('karma_awarded', 0)
         try:
             karma_awarded = int(karma_awarded)
@@ -231,9 +221,15 @@ class ManageInternTaskVerifyAPI(APIView):
             return CustomResponse(general_message="karma_awarded cannot be negative.").get_failure_response()
 
         with transaction.atomic():
-            # Lock the task and check again, so two verify requests at the same
-            # time can't both award karma.
-            task = InternTask.objects.select_for_update().get(id=task.id)
+            # Load and lock the task once, and run every check on that locked
+            # row: two verify requests at the same time can't both award karma,
+            # and a reassignment can't slip in between the checks and the award.
+            task = scoped_tasks(request).select_for_update(of=('self',)).filter(id=task_id).first()
+            if not task:
+                return CustomResponse(general_message="Task not found.").get_failure_response()
+            own = self_review_error(request, task.assigned_to_id, "task")
+            if own:
+                return CustomResponse(general_message=own).get_failure_response()
             if task.is_verified:
                 return CustomResponse(general_message="Task is already verified.").get_failure_response()
             intern_user_id = task.assigned_to_id
