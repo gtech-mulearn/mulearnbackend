@@ -165,7 +165,11 @@ class InternDailyTimesheet(models.Model):
 
 
 class InternWeeklyReview(models.Model):
-    id = models.CharField(primary_key=True, max_length=36, default=uuid.uuid4)
+    """
+    Unused: the weekly review system was removed. The table and its data are
+    kept for now and are to be dropped later, together with this model.
+    """
+    id =models.CharField(primary_key=True, max_length=36, default=uuid.uuid4)
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='intern_weekly_reviews', db_column='user_id')
     iso_year = models.SmallIntegerField()
     iso_week = models.IntegerField()
