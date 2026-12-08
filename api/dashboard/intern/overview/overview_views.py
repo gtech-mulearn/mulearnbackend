@@ -15,8 +15,19 @@ from api.dashboard.intern.leaderboard.scoring import ranked_members
 ACTIVITY_TITLES = {
     InternKarmaSource.DAILY_LOG.value: "Daily timesheet submitted",
     InternKarmaSource.MONTHLY_REVIEW.value: "Monthly review approved",
-    InternKarmaSource.TASK_VERIFIED.value: "Task verified",  # the task was deleted
+    InternKarmaSource.TASK_VERIFIED.value: "Task verified",  # the task was deleted or reassigned
 }
+
+
+def _activity_title(log, user_id):
+    """
+    The task's title while the task is still assigned to this intern. If the
+    task was deleted or moved to someone else, a fixed label, so the intern
+    doesn't keep seeing a task that is no longer theirs.
+    """
+    if log.task and str(log.task.assigned_to_id) == str(user_id):
+        return log.task.title
+    return ACTIVITY_TITLES.get(log.source, log.hashtag)
 
 
 class InternOverviewStatusAPI(APIView):
@@ -83,7 +94,7 @@ class InternOverviewActivityAPI(APIView):
 
         data = [{
             "id": log.id,
-            "task_title": log.task.title if log.task else ACTIVITY_TITLES.get(log.source, log.hashtag),
+            "task_title": _activity_title(log, user_id),
             "hashtag": log.hashtag,
             "source": log.source,
             "karma": log.karma,
