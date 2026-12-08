@@ -151,12 +151,23 @@ class ManageInternTaskSerializer(serializers.ModelSerializer):
         new_status = validated_data.get('status')
 
         with transaction.atomic():
-            # Lock the task and read its verification again, so a verify running
-            # at the same time can't slip past the revoke.
-            locked = InternTask.objects.select_for_update().only(
-                'id', 'is_verified', 'status'
-            ).get(id=instance.id)
-            instance.is_verified = locked.is_verified
+            # Lock the task and load it again, then apply this PATCH to the fresh
+            # row: a verify that finished after `instance` was read keeps its
+            # karma_awarded / verified_by, and can't slip past the revoke.
+            locked = InternTask.objects.select_for_update().get(id=instance.id)
+            for field in InternTask._meta.concrete_fields:
+                setattr(instance, field.attname, getattr(locked, field.attname))
+
+            # validate() checked this on the row it read; check it again on the
+            # locked row in case the task was verified in between.
+            if (
+                locked.is_verified and 'hashtag' in validated_data
+                and validated_data['hashtag'] != locked.hashtag
+            ):
+                raise serializers.ValidationError(
+                    {"hashtag": "A verified task's hashtag can't be changed. Revoke verification first."}
+                )
+
             should_revert = (
                 locked.is_verified and (
                     new_is_verified is False or

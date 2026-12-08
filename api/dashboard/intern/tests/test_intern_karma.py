@@ -98,10 +98,15 @@ def test_revoke_debits_the_user_on_the_log_row_not_the_current_assignee(db):
 
 def test_revoke_deletes_only_the_rows_it_counted(db):
     _rows(db, [("log-1", "user-a", 40), ("log-2", "user-a", 10)])
+    task_rows = db.log.objects.filter.return_value
+    counted = mock.Mock(name="id_in_queryset")
+    db.log.objects.filter.side_effect = lambda **kwargs: counted if "id__in" in kwargs else task_rows
 
     assert intern_karma.revoke_intern_task_karma(_task(), "lead-1") == 50
 
     db.log.objects.filter.assert_any_call(id__in=["log-1", "log-2"])
+    counted.delete.assert_called_once_with()
+    task_rows.delete.assert_not_called()
     assert [c.args for c in db.wallet.call_args_list] == [
         ("user-a", -40, "lead-1"), ("user-a", -10, "lead-1"),
     ]

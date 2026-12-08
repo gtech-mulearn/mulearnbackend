@@ -1,3 +1,4 @@
+from rest_framework import serializers
 from rest_framework.views import APIView
 from django.db import transaction
 from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiResponse
@@ -125,10 +126,14 @@ class ManageInternTaskAPI(APIView):
         )
         
         if serializer.is_valid():
-            serializer.save()
-            
+            try:
+                serializer.save()
+            except serializers.ValidationError as e:
+                # Re-checked on the locked task row (see the serializer's update()).
+                return CustomResponse(response=e.detail).get_failure_response()
+
             from db.mentor import SystemActionLog
-            new_data = {k: v for k, v in request_data.items() if k in old_data}
+            new_data ={k: v for k, v in request_data.items() if k in old_data}
             
             if new_data:
                 SystemActionLog.objects.create(
