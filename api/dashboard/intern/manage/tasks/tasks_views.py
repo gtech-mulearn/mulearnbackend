@@ -1,22 +1,16 @@
-import json
-import uuid
 from rest_framework.views import APIView
-from django.utils.timezone import now
 from django.db import transaction
-from django.db.models import F
 from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiResponse
 
+from utils.intern_karma import award_intern_karma
 from utils.intern_permissions import (
     by_current_members, include_former, is_admin, scope_records, self_review_error,
 )
 from utils.permission import CustomizePermission, JWTUtils, role_required
 from utils.response import CustomResponse
-from utils.types import RoleType, InternHashtag
+from utils.types import RoleType, InternHashtag, InternKarmaSource
 from utils.utils import CommonUtils
 from db.intern import InternTask
-from db.task import KarmaActivityLog, TaskList, Wallet
-from utils.karma import notify_karma_change
-from api.notification.types import NotificationType
 from .serializers import ManageInternTaskSerializer
 
 # Plain interns use intern/tasks/ for their own tasks.
@@ -120,6 +114,7 @@ class ManageInternTaskAPI(APIView):
             "title": task.title,
             "description": task.description,
             "category": task.category,
+            "hashtag": task.hashtag,
             "complexity": task.complexity,
             "assigned_to_id": task.assigned_to_id,
             "status": task.status
@@ -243,32 +238,19 @@ class ManageInternTaskVerifyAPI(APIView):
             task.karma_awarded = karma_awarded
             task.save()
 
-            # Award karma to intern's wallet and log it.
+            # Log the karma under the task's own hashtag and add it to the wallet.
+            # Tasks from before hashtags log the old shared hashtag as text.
             if karma_awarded > 0:
-                task_list = TaskList.objects.filter(
-                    hashtag=InternHashtag.TASK_VERIFIED_HASHTAG.value
-                ).first()
-                if task_list:
-                    kal = KarmaActivityLog.objects.create(
-                        id=str(uuid.uuid4()),
-                        user_id=intern_user_id,
-                        task=task_list,
-                        karma=karma_awarded,
-                        appraiser_approved=True,
-                        task_message_id=task.id,  # Store intern task ID for karma revert tracking
-                        updated_by_id=admin_id,
-                        updated_at=now(),
-                        created_by_id=admin_id,
-                        created_at=now()
-                    )
-                    wallet, _ = Wallet.objects.get_or_create(
-                        user_id=intern_user_id,
-                        defaults={'created_by_id': admin_id, 'updated_by_id': admin_id}
-                    )
-                    Wallet.objects.filter(id=wallet.id).update(karma=F('karma') + karma_awarded)
-                    notify_karma_change(
-                        NotificationType.KARMA_AWARDED, intern_user_id, admin_id, task_list.title, karma_awarded, kal.id
-                    )
+                award_intern_karma(
+                    user_id=intern_user_id,
+                    karma=karma_awarded,
+                    source=InternKarmaSource.TASK_VERIFIED.value,
+                    hashtag=task.hashtag or InternHashtag.TASK_VERIFIED_HASHTAG.value,
+                    actor_id=admin_id,
+                    reason=task.title,
+                    task=task,
+                    team_id=task.team_id,
+                )
 
             from db.mentor import SystemActionLog
             SystemActionLog.objects.create(
