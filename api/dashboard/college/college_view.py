@@ -1,4 +1,5 @@
 from django.db import transaction
+from rest_framework import serializers
 from rest_framework.views import APIView
 
 from db.organization import College, Organization, UserOrganizationLink, Department
@@ -6,8 +7,8 @@ from db.user import User
 from utils.permission import JWTUtils
 from utils.response import CustomResponse
 from utils.types import OrganizationType
-from utils.utils import CommonUtils
-from drf_spectacular.utils import extend_schema
+from utils.utils import CommonUtils, check_alumni_status
+from drf_spectacular.utils import extend_schema, inline_serializer
 from .serializer import (
     CollegeListSerializer,
     CollegeChangeSerializer,
@@ -46,7 +47,12 @@ class CollegeChangeAPI(APIView):
         tags=['Dashboard - College'],
         description="Partially update College Change.",
         request=CollegeChangeSerializer,
-        responses={200: CollegeChangeSerializer},
+        responses={200: inline_serializer(name="CollegeChangeResult", fields={
+            "org_id": serializers.CharField(), "org_title": serializers.CharField(),
+            "department_id": serializers.CharField(allow_null=True),
+            "department_title": serializers.CharField(allow_null=True),
+            "action": serializers.ChoiceField(choices=["created", "updated"]),
+        })},
     )
     def patch(self, request):
         user_id = JWTUtils.fetch_user_id(request)
@@ -58,8 +64,9 @@ class CollegeChangeAPI(APIView):
         org_id = serializer.validated_data["org_id"]
         department_id = serializer.validated_data.get("department_id")
 
+        graduation_year = serializer.validated_data.get("graduation_year")
+
         try:
-            user = User.objects.get(id=user_id)
             new_organization = Organization.objects.get(
                 id=org_id,
                 org_type=OrganizationType.COLLEGE.value
@@ -67,6 +74,7 @@ class CollegeChangeAPI(APIView):
             department = Department.objects.get(id=department_id) if department_id else None
 
             with transaction.atomic():
+                user = User.objects.select_for_update().get(id=user_id)
                 existing_links = UserOrganizationLink.objects.filter(
                     user_id=user_id,
                     org__org_type=OrganizationType.COLLEGE.value
@@ -90,6 +98,9 @@ class CollegeChangeAPI(APIView):
                     current_link.verified = True
                     if department_id is not None:
                         current_link.department = department
+                    if graduation_year is not None:
+                        current_link.graduation_year = graduation_year
+                        current_link.is_alumni = check_alumni_status(graduation_year)
                     current_link.save()
                     final_department = current_link.department
 
@@ -121,6 +132,8 @@ class CollegeChangeAPI(APIView):
                         department=department,
                         verified=True,
                         created_by=user,
+                        graduation_year=graduation_year,
+                        is_alumni=check_alumni_status(graduation_year),
                     )
                     final_department = new_link.department
 

@@ -142,6 +142,16 @@ class CollegeChangeSerializer(serializers.Serializer):
     org_id = serializers.CharField(max_length=36, required=True)
     department_id = serializers.CharField(max_length=36, required=False, allow_null=True)
 
+    graduation_year = serializers.RegexField(
+        r"^[0-9]{4}\Z", required=False,
+        help_text="Year of graduation, from 2000 through 2040. Omit to keep the current year.",
+    )
+
+    def validate_graduation_year(self, value):
+        if not 2000 <= int(value) <= 2040:
+            raise serializers.ValidationError("Graduation year must be between 2000 and 2040.")
+        return value
+
     def validate_org_id(self, value):
         if not Organization.objects.filter(
             id=value,

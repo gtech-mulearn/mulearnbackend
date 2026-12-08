@@ -536,6 +536,7 @@ class ShareUserProfileUpdateSerializer(ModelSerializer):
 
 
 class UserProfileEditSerializer(serializers.ModelSerializer):
+    graduation_year = serializers.CharField(read_only=True, allow_null=True)
     communities = serializers.ListField(write_only=True)
     district_id = serializers.PrimaryKeyRelatedField(
         queryset=District.objects.all(),
@@ -576,7 +577,8 @@ class UserProfileEditSerializer(serializers.ModelSerializer):
 
         college_link = instance.user_organization_link_user.filter(
             org__org_type=OrganizationType.COLLEGE.value
-        ).select_related("department").first()
+        ).select_related("department").order_by("-created_at", "-id").first()
+        data["graduation_year"] = (college_link.graduation_year or None) if college_link else None
         if college_link and college_link.department:
             data["department"] = {
                 "id": college_link.department.id,
@@ -619,6 +621,7 @@ class UserProfileEditSerializer(serializers.ModelSerializer):
             "communities",
             "gender",
             "dob",
+            "graduation_year",
             "district_id",
         ]
 
