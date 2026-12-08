@@ -260,11 +260,15 @@ class SocialPlatformType(Enum):
 class InternHashtag(Enum):
     DAILY_LOG_KARMA = 0
     DAILY_LOG_HASHTAG = "#intern-daily-log"
-    WEEKLY_REVIEW_KARMA = 0
-    WEEKLY_REVIEW_HASHTAG = "#intern-weekly-review"
     MONTHLY_REVIEW_KARMA = 0
     MONTHLY_REVIEW_HASHTAG = "#intern-monthly-review"
     TASK_VERIFIED_HASHTAG = "#intern-task-verified"
+
+class InternKarmaSource(Enum):
+    """source in intern_karma_activity_log: what the karma was given for."""
+    TASK_VERIFIED = "TASK_VERIFIED"
+    DAILY_LOG = "DAILY_LOG"
+    MONTHLY_REVIEW = "MONTHLY_REVIEW"
 
 class InternGuild(Enum):
     FRONTEND = "Frontend Guild"
@@ -354,15 +358,7 @@ class InternActorRole(Enum):
     SYSTEM = "SYSTEM"   # cron jobs; action_by is null
 
 
-# Old name, still used by the guild-based modules (weekly review, leaderboard,
-# minutes) and the code not yet moved to teams. Remove once nothing imports it.
+# Old name, still used by the guild-based modules (leaderboard, minutes) and
+# the code not yet moved to teams. Remove once nothing imports it.
 InternGuildStatus = InternStatus
 
-class InternLeaderboardWeights:
-    """Point-value multipliers for leaderboard scoring.
-    Tunable without code changes - only this class needs updating."""
-    KARMA_MULTIPLIER = 1           # karma value used directly
-    DAILY_STREAK_MULTIPLIER = 50   # each streak day = 50 points
-    WEEKLY_STREAK_MULTIPLIER = 200 # each streak week = 200 points
-    COMPLETED_TASKS_MULTIPLIER = 30  # each completed task = 30 points
-    COMPLEXITY_SCORE_MULTIPLIER = 20 # each complexity point = 20 points

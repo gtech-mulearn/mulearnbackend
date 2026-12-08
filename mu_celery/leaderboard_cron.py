@@ -2,7 +2,7 @@ import json
 import datetime
 from celery import shared_task
 from django.core.cache import cache
-from django.db.models import Exists, OuterRef, Prefetch, Sum, Q
+from django.db.models import Count, Exists, OuterRef, Prefetch, Subquery, Sum, Q
 from django.db.models.functions import Coalesce
 from django.db.models import Value
 from db.user import User, UserRoleLink
@@ -63,6 +63,31 @@ def _build_students_leaderboard():
     ]
 
 
+def _intern_karma_this_month(user_path, start, next_month):
+    """
+    Subquery: intern karma earned this month, for the outer row. Intern karma
+    is logged in intern_karma_activity_log, not karma_activity_log, so the
+    monthly boards add it on top. user_path is the lookup from the log row to
+    the outer row (for example "user" for users).
+    """
+    from db.intern import InternKarmaActivityLog
+
+    return Coalesce(
+        Subquery(
+            InternKarmaActivityLog.objects.filter(
+                **{user_path: OuterRef("pk")},
+                created_at__gte=start,
+                created_at__lt=next_month,
+            )
+            .order_by()
+            .values(user_path)
+            .annotate(total=Sum("karma"))
+            .values("total")[:1]
+        ),
+        Value(0),
+    )
+
+
 def _build_students_monthly_leaderboard():
     """Build the monthly student board and return a plain list of dicts.
 
@@ -106,6 +131,7 @@ def _build_students_monthly_leaderboard():
                 ),
                 Value(0),
             )
+            + _intern_karma_this_month("user", start, next_month)
         )
         .order_by("-total_karma")[:20]
     )
@@ -145,38 +171,35 @@ def refresh_leaderboards():
 
 def _build_college_monthly_leaderboard():
     """Build the monthly college board and return a plain list of dicts."""
-    from django.db.models import Sum, Q, Count, F
-    from django.db.models.functions import Coalesce
-    from django.db.models import Value
-    from db.organization import Organization
-    from utils.types import OrganizationType
+    from db.intern import InternKarmaActivityLog
+    from db.task import KarmaActivityLog
 
     start, next_month = DateTimeUtils.get_current_month_range()
+    month = {"created_at__gte": start, "created_at__lt": next_month}
+    ordinary = KarmaActivityLog.objects.filter(appraiser_approved=True, **month)
+    intern = InternKarmaActivityLog.objects.filter(**month)
+
+    def college_total(awards):
+        # Match each award once, even if its user has multiple membership rows.
+        members = UserOrganizationLink.objects.filter(org_id=OuterRef(OuterRef("pk")))
+        total = (
+            awards.filter(user_id__in=members.values("user_id"))
+            .order_by().values(group=Value(1))
+            .annotate(total=Sum("karma")).values("total")
+        )
+        return Coalesce(Subquery(total), Value(0))
 
     colleges = (
-        Organization.objects.filter(
-            org_type=OrganizationType.COLLEGE.value,
-            user_organization_link_org__user__karma_activity_log_user__created_at__gte=start,
-            user_organization_link_org__user__karma_activity_log_user__created_at__lt=next_month,
-            user_organization_link_org__user__karma_activity_log_user__appraiser_approved=True,
+        Organization.objects.filter(org_type=OrganizationType.COLLEGE.value)
+        .filter(
+            Q(user_organization_link_org__user_id__in=ordinary.values("user_id"))
+            | Q(user_organization_link_org__user_id__in=intern.values("user_id"))
         )
+        .values("id", "code", "title")
         .annotate(
-            total_karma=Coalesce(
-                Sum(
-                    "user_organization_link_org__user__karma_activity_log_user__karma",
-                    filter=Q(
-                        user_organization_link_org__user__karma_activity_log_user__created_at__gte=start,
-                        user_organization_link_org__user__karma_activity_log_user__created_at__lt=next_month,
-                    ),
-                ),
-                Value(0),
-            ),
-            students=Count("user_organization_link_org__user", distinct=True),
+            students=Count("user_organization_link_org__user_id", distinct=True),
+            total_karma=college_total(ordinary) + college_total(intern),
         )
-        .values("id", "code", "title", "total_karma", "students")
-        .order_by("-total_karma")[:20]
+        .order_by("-total_karma", "id")[:20]
     )
-
     return list(colleges)
-
-

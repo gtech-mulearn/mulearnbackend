@@ -2,9 +2,8 @@ from rest_framework import serializers
 from django.utils.timezone import now
 from db.intern import InternTask
 from db.user import User
+from utils.intern_karma import intern_hashtag_error, revoke_intern_task_karma
 from utils.intern_permissions import caller_team_id, current_membership, is_admin, team_ref, working_membership_error
-
-COMPLEXITY_WEIGHT_MAP = {'LOW': 1, 'MEDIUM': 2, 'HIGH': 3, 'CRITICAL': 5}
 
 class UserPrimaryKeyRelatedField(serializers.PrimaryKeyRelatedField):
     def to_internal_value(self, data):
@@ -29,7 +28,8 @@ class ManageInternTaskSerializer(serializers.ModelSerializer):
         choices=['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'],
         default='LOW'
     )
-    complexity_score = serializers.SerializerMethodField()
+    # #intern-{team code}-{slug}, for the assignee's team. Required on create.
+    hashtag = serializers.CharField(max_length=75, required=False)
     assigned_to_name = serializers.SerializerMethodField()
     assigned_to_muid = serializers.SerializerMethodField()
     # The team the task was assigned in (null on tasks from before teams). Set from
@@ -39,17 +39,14 @@ class ManageInternTaskSerializer(serializers.ModelSerializer):
     class Meta:
         model = InternTask
         fields = [
-            'id', 'title', 'description', 'category', 'complexity',
-            'complexity_score', 'assigned_to', 'assigned_to_name', 'assigned_to_muid',
+            'id', 'title', 'description', 'category', 'hashtag', 'complexity',
+            'assigned_to', 'assigned_to_name', 'assigned_to_muid',
             'status', 'remark', 'team', 'deadline', 'iso_week', 'output_link',
             'karma_awarded', 'is_verified', 'verified_by_id', 'created_at'
         ]
         # karma_awarded is set only by the verify endpoint (and reset when verification is
         # revoked), so it can't be written through create or update.
         read_only_fields = ['created_at', 'verified_by_id', 'karma_awarded']
-
-    def get_complexity_score(self, obj):
-        return COMPLEXITY_WEIGHT_MAP.get(obj.complexity, 1)
 
     def get_assigned_to_name(self, obj):
         return obj.assigned_to.full_name if obj.assigned_to else None
@@ -65,6 +62,8 @@ class ManageInternTaskSerializer(serializers.ModelSerializer):
         # assign to members of their own team. The task belongs to the assignee's
         # current team. Re-checked only when the assignee changes on an update.
         assigned_to = attrs.get('assigned_to')
+        team = self.instance.team if self.instance else None
+        team_changed = False
         if assigned_to and (not self.instance or assigned_to.id != self.instance.assigned_to_id):
             link = current_membership(assigned_to.id)
             if working_membership_error(link):
@@ -78,6 +77,10 @@ class ManageInternTaskSerializer(serializers.ModelSerializer):
                     {"assigned_to": "You can only assign tasks to members of your own team."}
                 )
             attrs['team_id'] = link.team_id
+            team_changed = team is None or team.id != link.team_id
+            team = link.team
+
+        self._validate_hashtag(attrs, team, team_changed)
 
         # Prevent creating tasks with a past deadline (only on create, not update)
         if not self.instance and 'deadline' in attrs:
@@ -101,6 +104,35 @@ class ManageInternTaskSerializer(serializers.ModelSerializer):
 
         return attrs
 
+    def _validate_hashtag(self, attrs, team, team_changed):
+        """
+        The hashtag must start with #intern-{team code}- of the task's team. Required
+        on create; on update it is re-checked when it is sent or the task moves to
+        another team. It can't change while the task is verified (its karma log
+        carries it). Tasks from before hashtags may keep none.
+        """
+        if 'hashtag' in attrs:
+            attrs['hashtag'] = attrs['hashtag'].strip().lower()
+        hashtag = attrs.get('hashtag', self.instance.hashtag if self.instance else None)
+
+        if not self.instance and not hashtag:
+            raise serializers.ValidationError({"hashtag": "This field is required."})
+        if (
+            self.instance and self.instance.is_verified
+            and 'hashtag' in attrs and hashtag != self.instance.hashtag
+        ):
+            raise serializers.ValidationError(
+                {"hashtag": "A verified task's hashtag can't be changed. Revoke verification first."}
+            )
+        if hashtag and ('hashtag' in attrs or team_changed):
+            if team is None:
+                raise serializers.ValidationError({"hashtag": "This task has no team, so it can't take a hashtag."})
+            error = intern_hashtag_error(hashtag, team)
+            if error:
+                if team_changed and 'hashtag' not in attrs:
+                    error = f"The task moves to team {team.code}, so it needs a new hashtag. {error}"
+                raise serializers.ValidationError({"hashtag": error})
+
     def create(self, validated_data):
         user_id = self.context.get('user_id')
         validated_data['created_by_id'] = user_id
@@ -109,12 +141,6 @@ class ManageInternTaskSerializer(serializers.ModelSerializer):
         return super().create(validated_data)
 
     def update(self, instance, validated_data):
-        from django.db import transaction
-        from django.db.models import F
-        from django.utils.timezone import now
-        from db.task import KarmaActivityLog, TaskList, Wallet
-        from utils.types import InternHashtag
-
         user_id = self.context.get('user_id')
         validated_data['updated_by_id'] = user_id
 
@@ -128,40 +154,14 @@ class ManageInternTaskSerializer(serializers.ModelSerializer):
                 new_is_verified is False or
                 (new_status is not None and new_status != instance.status)
             )
-        ) 
-
+        )
         if should_revert:
-            with transaction.atomic():
-                if instance.karma_awarded > 0:
-                    # Deduct karma from the intern's wallet
-                    Wallet.objects.filter(user_id=instance.assigned_to_id).update(
-                        karma=F('karma') - instance.karma_awarded
-                    )
-
-                    # Delete the corresponding KarmaActivityLog entry
-                    task_list = TaskList.objects.filter(
-                        hashtag=InternHashtag.TASK_VERIFIED_HASHTAG.value
-                    ).first()
-                    if task_list:
-                        # Primary lookup: by intern task ID stored in task_message_id
-                        karma_log = KarmaActivityLog.objects.filter(
-                            user_id=instance.assigned_to_id,
-                            task=task_list,
-                            task_message_id=instance.id
-                        ).first()
-                        # Fallback for older entries without task_message_id
-                        if not karma_log:
-                            karma_log = KarmaActivityLog.objects.filter(
-                                user_id=instance.assigned_to_id,
-                                task=task_list,
-                                karma=instance.karma_awarded
-                            ).order_by('-created_at').first()
-                        if karma_log:
-                            karma_log.delete()
-
-                # Reset verification fields
-                validated_data['is_verified'] = False
-                validated_data['verified_by_id'] = None
-                validated_data['karma_awarded'] = 0
+            # Takes the karma back from the people it was given to (the user
+            # on each intern karma log row), or removes the old
+            # karma_activity_log row for tasks verified before that table.
+            revoke_intern_task_karma(instance, user_id)
+            validated_data['is_verified'] = False
+            validated_data['verified_by_id'] = None
+            validated_data['karma_awarded'] = 0
 
         return super().update(instance, validated_data)

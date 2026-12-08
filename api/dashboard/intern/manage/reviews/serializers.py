@@ -1,21 +1,7 @@
 from rest_framework import serializers
-from db.intern import InternWeeklyReview, InternDailyTimesheet, InternMonthlyReview
+from db.intern import InternDailyTimesheet, InternMonthlyReview
 from api.dashboard.intern.monthly_review.leave import review_leave_days
 from utils.intern_permissions import team_ref, user_ref
-
-class ManageInternWeeklyReviewSerializer(serializers.ModelSerializer):
-    user_name = serializers.CharField(source='user.full_name', read_only=True)
-    muid = serializers.CharField(source='user.muid', read_only=True)
-
-    class Meta:
-        model = InternWeeklyReview
-        fields = [
-            'id', 'user_id', 'user_name', 'muid', 'iso_year', 'iso_week', 'week_start_date', 'week_end_date',
-            'team', 'is_on_leave', 'tasks_assigned', 'tasks_completed',
-            'weekly_review', 'task_remarks', 'hours_committed', 'blockers',
-            'leave_days', 'suggestions', 'is_late', 'status',
-            'review_note', 'created_at'
-        ]
 
 class ManageInternMonthlyReviewSerializer(serializers.ModelSerializer):
     user_name = serializers.CharField(source='user.full_name', read_only=True)
