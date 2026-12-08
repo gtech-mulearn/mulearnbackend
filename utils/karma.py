@@ -5,7 +5,7 @@ from utils.utils import DateTimeUtils
 from django.db.models import F
 
 
-def notify_karma_change(notif_type, recipient_id, actor_id, task_title, karma, kal_id):
+def notify_karma_change(notif_type, recipient_id, actor_id, task_title, karma, kal_id, entity_type=None):
     """
     Fire an individual KARMA_AWARDED/KARMA_REMOVED notification for one
     KarmaActivityLog row. Shared by every karma-writing call site in the
@@ -19,6 +19,9 @@ def notify_karma_change(notif_type, recipient_id, actor_id, task_title, karma, k
     audience IS the actor, so passing actor_id in that case would silently
     drop the only recipient. Only pass it through when someone else is
     actually the one who triggered it.
+
+    entity_type: the table kal_id belongs to. None means karma_activity_log
+    (derived from notif_type); intern karma passes intern_karma_activity_log.
     """
     from api.notification.service import NotificationService
     from api.notification.audience import Audience
@@ -33,6 +36,7 @@ def notify_karma_change(notif_type, recipient_id, actor_id, task_title, karma, k
         audience   = Audience.user(str(recipient_id)),
         context    = {"karma": karma, "reason": task_title},
         entity_id  = str(kal_id),
+        entity_type = entity_type,
         occurrence = "1",
         actor_id   = effective_actor,
     )

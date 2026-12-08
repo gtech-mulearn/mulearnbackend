@@ -112,6 +112,8 @@ class InternTask(models.Model):
         related_name='tasks', db_column='team_id'
     )
     category = models.CharField(max_length=50)
+    # The task's own hashtag, #intern-{team code}-{slug}. NULL on tasks from before hashtags.
+    hashtag = models.CharField(max_length=75, null=True, blank=True)
     status = models.CharField(max_length=20, default='NOT_STARTED')
     complexity = models.CharField(max_length=10, default='LOW')
     deadline = models.DateField()
@@ -333,3 +335,48 @@ class InternHistory(models.Model):
     class Meta:
         managed = False
         db_table = 'intern_history'
+
+
+class InternKarmaActivityLog(models.Model):
+    """
+    Intern karma log, kept apart from karma_activity_log. One row per award:
+    a verified task (task + its hashtag), a daily timesheet or an approved
+    monthly review (no task; hashtag is the fixed #intern-daily-log /
+    #intern-monthly-review). The karma itself is added to the normal wallet;
+    this table only records where it came from. source is InternKarmaSource.
+    """
+    id = models.CharField(primary_key=True, max_length=36, default=uuid.uuid4)
+    user = models.ForeignKey(
+        User, on_delete=models.CASCADE, related_name='intern_karma_logs', db_column='user_id'
+    )
+    karma = models.IntegerField(default=0)
+    task = models.ForeignKey(
+        InternTask, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='karma_logs', db_column='task_id'
+    )
+    hashtag = models.CharField(max_length=75)
+    source = models.CharField(max_length=20)
+    # The team the karma was earned in.
+    team = models.ForeignKey(
+        InternTeam, on_delete=models.PROTECT, null=True, blank=True,
+        related_name='karma_logs', db_column='team_id'
+    )
+    # Who gave it: the Lead/Admin who verified or approved, or the intern for a daily log.
+    awarded_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='intern_karma_awarded', db_column='awarded_by'
+    )
+    created_by = models.ForeignKey(
+        User, on_delete=models.SET(settings.SYSTEM_ADMIN_ID),
+        related_name='intern_karma_log_created', db_column='created_by'
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_by = models.ForeignKey(
+        User, on_delete=models.SET(settings.SYSTEM_ADMIN_ID),
+        related_name='intern_karma_log_updated', db_column='updated_by'
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        managed = False
+        db_table = 'intern_karma_activity_log'
