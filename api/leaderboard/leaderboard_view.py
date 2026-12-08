@@ -1,3 +1,4 @@
+from datetime import datetime
 from django.db.models import Sum, F, Value, Count, Q, Prefetch, Subquery, OuterRef, IntegerField
 from django.db.models.functions import Concat, Coalesce
 from rest_framework.views import APIView
@@ -8,9 +9,8 @@ from db.user import User, UserRoleLink, UserMentor, MentorScopeGrant, MentorAppl
 from db.mentor import MentorshipSession, MentorshipSessionUserLink
 from utils.response import CustomResponse
 from utils.types import OrganizationType, RoleType
-from utils.utils import DateTimeUtils
-from drf_spectacular.utils import extend_schema, inline_serializer
-from rest_framework import serializers as s
+from .boards import college_board, monthly_college_board, monthly_student_board, paginated_board, student_board
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 import json
 import logging
 import time
@@ -91,96 +91,92 @@ def get_or_rebuild_leaderboard(cache_key, builder_fn, timeout=TTL):
         return builder_fn()
 
 
-class StudentsLeaderboard(APIView):
-    @extend_schema(
-        tags=['Leaderboard'],
-        description="Retrieve Students Leaderboard.",
-        responses={200: serializers.StudentLeaderboardSerializer},
+def leaderboard_schema(fields):
+    properties = {
+        field: {"type": "integer" if field in ("total_karma", "students", "total_students") else "string"}
+        for field in fields
+    }
+    for field in ("institution", "profile_pic"):
+        if field in properties:
+            properties[field]["nullable"] = True
+    row = {"type": "object", "properties": properties}
+    ranked_row = {"type": "object", "properties": {**properties, "rank": {"type": "integer", "minimum": 1}}}
+    pagination = {
+        "type": "object",
+        "properties": {
+            "count": {"type": "integer"}, "totalPages": {"type": "integer"},
+            "isNext": {"type": "boolean"}, "isPrev": {"type": "boolean"},
+            "nextPage": {"type": "integer", "nullable": True},
+        },
+    }
+    return extend_schema(
+        tags=["Leaderboard"],
+        description=(
+            "Returns the top 20 by default. Supply any pagination or search parameter for "
+            "paged results. Rank is the 1-based position on the full board before search."
+        ),
+        parameters=[
+            OpenApiParameter("pageIndex", int, description="Page number, starting at 1."),
+            OpenApiParameter("perPage", int, description="Rows per page (default 10)."),
+            OpenApiParameter("search", str, description="Partial name or MUID for students, title or code for colleges."),
+        ],
+        responses={200: {"type": "object", "properties": {"response": {"oneOf": [
+            {"type": "array", "items": row},
+            {"type": "object", "properties": {"data": {"type": "array", "items": ranked_row}, "pagination": pagination}},
+        ]}}}},
     )
+
+
+def page_requested(request):
+    return any(key in request.query_params for key in ("pageIndex", "perPage", "search"))
+
+
+STUDENT_FIELDS = ("muid", "full_name", "total_karma", "institution", "profile_pic")
+
+
+class StudentsLeaderboard(APIView):
+    @leaderboard_schema(STUDENT_FIELDS)
     def get(self, request):
+        if page_requested(request):
+            return CustomResponse(response=paginated_board(student_board(), request)).get_success_response()
+
         data = get_or_rebuild_leaderboard(STUDENTS_ALL_KEY, _build_students_leaderboard)
         return CustomResponse(response=data).get_success_response()
 
 
 class StudentsMonthlyLeaderboard(APIView):
-    @extend_schema(tags=['Leaderboard'], description="Retrieve Students Monthly Leaderboard.",
-        responses={200: inline_serializer(
-            name='LeaderboardStudentsMonthlyItem',
-            fields={
-                'muid': s.CharField(),
-                'full_name': s.CharField(),
-                'total_karma': s.IntegerField(),
-                'institution': s.CharField(allow_null=True),
-                'profile_pic': s.CharField(allow_null=True),
-            },
-            many=True,
-        )},
-    )
+    @leaderboard_schema(STUDENT_FIELDS)
     def get(self, request):
-        from mu_celery.leaderboard_cron import _build_students_monthly_leaderboard
-        import datetime
+        if page_requested(request):
+            return CustomResponse(response=paginated_board(monthly_student_board(), request)).get_success_response()
 
-        month_label = datetime.datetime.utcnow().strftime("%Y-%m")
+        from mu_celery.leaderboard_cron import _build_students_monthly_leaderboard
+
+        month_label = datetime.utcnow().strftime("%Y-%m")
         monthly_key = f"leaderboard:students:month:{month_label}"
 
         data = get_or_rebuild_leaderboard(monthly_key, _build_students_monthly_leaderboard)
         return CustomResponse(response=data).get_success_response()
 
 
-
 class CollegeLeaderboard(APIView):
-    @extend_schema(tags=['Leaderboard'], description="Retrieve College Leaderboard.",
-        responses={200: inline_serializer(
-            name='LeaderboardCollegeItem',
-            fields={
-                'id': s.CharField(),
-                'code': s.CharField(),
-                'title': s.CharField(),
-                'total_students': s.IntegerField(),
-                'total_karma': s.IntegerField(),
-            },
-            many=True,
-        )},
-    )
+    @leaderboard_schema(("id", "code", "title", "total_karma", "total_students"))
     def get(self, request):
-        # cached_total_karma and cached_member_count are pre-computed columns on
-        # Organization, refreshed every 15 min by refresh_org_aggregates cron.
-        # Reading them avoids a 4-table JOIN + SUM over all college members.
-        college_leaderboard = (
-            Organization.objects
-            .filter(org_type=OrganizationType.COLLEGE.value)
-            .order_by("-cached_total_karma")
-            .values(
-                "id",
-                "code",
-                "title",
-                total_karma=F("cached_total_karma"),
-                total_students=F("cached_member_count"),
-            )[:20]
-        )
+        if page_requested(request):
+            return CustomResponse(response=paginated_board(college_board(), request)).get_success_response()
 
-        return CustomResponse(response=list(college_leaderboard)).get_success_response()
+        return CustomResponse(response=list(college_board()[:20])).get_success_response()
 
 
 class CollegeMonthlyLeaderboard(APIView):
-    @extend_schema(tags=['Leaderboard'], description="Retrieve College Monthly Leaderboard.",
-        responses={200: inline_serializer(
-            name='LeaderboardCollegeMonthlyItem',
-            fields={
-                'id': s.CharField(),
-                'code': s.CharField(),
-                'title': s.CharField(),
-                'total_karma': s.IntegerField(),
-                'students': s.IntegerField(),
-            },
-            many=True,
-        )},
-    )
+    @leaderboard_schema(("id", "code", "title", "total_karma", "students"))
     def get(self, request):
-        from mu_celery.leaderboard_cron import _build_college_monthly_leaderboard
-        import datetime
+        if page_requested(request):
+            return CustomResponse(response=paginated_board(monthly_college_board(), request)).get_success_response()
 
-        month_label = datetime.datetime.utcnow().strftime("%Y-%m")
+        from mu_celery.leaderboard_cron import _build_college_monthly_leaderboard
+
+        month_label = datetime.utcnow().strftime("%Y-%m")
         college_monthly_key = f"leaderboard:college:month:{month_label}"
 
         data = get_or_rebuild_leaderboard(college_monthly_key, _build_college_monthly_leaderboard)
