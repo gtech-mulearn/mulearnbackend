@@ -204,6 +204,36 @@ def _build_college_monthly_leaderboard():
         .order_by("-total_karma")[:20]
     )
 
-    return list(colleges)
+    # Colleges whose only karma this month is intern karma have no
+    # karma_activity_log row, so the query above can't list them.
+    from db.intern import InternKarmaActivityLog
+    from db.task import KarmaActivityLog
+
+    org_path = "user__user_organization_link_user__org"
+    month = {"created_at__gte": start, "created_at__lt": next_month}
+    intern_rows = InternKarmaActivityLog.objects.filter(**{org_path: OuterRef("pk")}, **month)
+    approved_rows = KarmaActivityLog.objects.filter(
+        **{org_path: OuterRef("pk")}, appraiser_approved=True, **month
+    )
+    intern_only = (
+        Organization.objects.filter(org_type=OrganizationType.COLLEGE.value)
+        .filter(Exists(intern_rows))
+        .exclude(Exists(approved_rows))
+        .annotate(
+            total_karma=_intern_karma_this_month(org_path, start, next_month),
+            students=Subquery(
+                intern_rows.order_by()
+                .values(org_path)
+                .annotate(n=Count("user", distinct=True))
+                .values("n")[:1]
+            ),
+        )
+        .values("id", "code", "title", "total_karma", "students")
+        .order_by("-total_karma")[:20]
+    )
+
+    merged = list(colleges) + list(intern_only)
+    merged.sort(key=lambda row: row["total_karma"], reverse=True)
+    return merged[:20]
 
 
