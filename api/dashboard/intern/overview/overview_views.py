@@ -8,11 +8,8 @@ from utils.response import CustomResponse
 from utils.types import InternKarmaSource, RoleType
 from utils.utils import CommonUtils
 from db.intern import InternKarmaActivityLog, InternTask, UserInternTeamLink
-from db.achievement import UserStreak
 
-from api.dashboard.intern.leaderboard.scoring import (
-    COMPLEXITY_WEIGHT, WEEKLY_STREAK_TYPE, ranked_members, scores_for,
-)
+from api.dashboard.intern.leaderboard.scoring import ranked_members
 
 # Title shown in the activity feed for rows that have no task.
 ACTIVITY_TITLES = {
@@ -30,8 +27,8 @@ class InternOverviewStatusAPI(APIView):
         tags=['Dashboard - Intern'],
         description=(
             "The intern's overview: current team (`guild` is deprecated: the team name), status, "
-            "first join date, intern karma, weekly streak, completed tasks and the leaderboard score (timesheets x 25 + verified task "
-            "karma x complexity weight). total_interns counts current team members."
+            "first join date, intern karma (sum of intern_karma_activity_log) and completed tasks. "
+            "total_interns counts current team members."
         ),
         responses={200: OpenApiResponse(description="Intern status overview data.")},
     )
@@ -41,15 +38,11 @@ class InternOverviewStatusAPI(APIView):
         if not link:
             return CustomResponse(general_message="Not an intern.").get_failure_response()
 
-        # The daily streak isn't shown here; it is only on the leaderboard.
-        weekly_streak = UserStreak.objects.filter(user_id=user_id, streak_type=WEEKLY_STREAK_TYPE).first()
         total_intern_karma = (
             InternKarmaActivityLog.objects.filter(user_id=user_id)
             .aggregate(Sum('karma'))['karma__sum'] or 0
         )
-        completed = list(
-            InternTask.objects.filter(assigned_to_id=user_id, status='COMPLETED').values_list('complexity', flat=True)
-        )
+        completed_tasks = InternTask.objects.filter(assigned_to_id=user_id, status='COMPLETED').count()
         first_joined = UserInternTeamLink.objects.filter(user_id=user_id).aggregate(first=Min('created_at'))['first']
 
         data = {
@@ -59,11 +52,7 @@ class InternOverviewStatusAPI(APIView):
             "status": link.intern_status,
             "join_date": first_joined.date().isoformat() if first_joined else None,
             "total_intern_karma": total_intern_karma,
-            "weekly_streak": weekly_streak.current_streak if weekly_streak else 0,
-            "longest_weekly_streak": weekly_streak.longest_streak if weekly_streak else 0,
-            "completed_tasks": len(completed),
-            "complexity_score": sum(COMPLEXITY_WEIGHT.get(c, 1) for c in completed),
-            "score": scores_for([user_id])[user_id],
+            "completed_tasks": completed_tasks,
             "total_interns": members_only(UserInternTeamLink.objects.all()).count(),
         }
         return CustomResponse(response=data).get_success_response()
