@@ -1,5 +1,4 @@
 from rest_framework import serializers
-from django.db import transaction
 from django.utils.timezone import now
 from db.intern import InternTask
 from db.user import User
@@ -150,37 +149,19 @@ class ManageInternTaskSerializer(serializers.ModelSerializer):
         new_is_verified = validated_data.get('is_verified')
         new_status = validated_data.get('status')
 
-        with transaction.atomic():
-            # Lock the task and load it again, then apply this PATCH to the fresh
-            # row: a verify that finished after `instance` was read keeps its
-            # karma_awarded / verified_by, and can't slip past the revoke.
-            locked = InternTask.objects.select_for_update().get(id=instance.id)
-            for field in InternTask._meta.concrete_fields:
-                setattr(instance, field.attname, getattr(locked, field.attname))
-
-            # validate() checked this on the row it read; check it again on the
-            # locked row in case the task was verified in between.
-            if (
-                locked.is_verified and 'hashtag' in validated_data
-                and validated_data['hashtag'] != locked.hashtag
-            ):
-                raise serializers.ValidationError(
-                    {"hashtag": "A verified task's hashtag can't be changed. Revoke verification first."}
-                )
-
-            should_revert = (
-                locked.is_verified and (
-                    new_is_verified is False or
-                    (new_status is not None and new_status != locked.status)
-                )
+        should_revert = (
+            instance.is_verified and (
+                new_is_verified is False or
+                (new_status is not None and new_status != instance.status)
             )
-            if should_revert:
-                # Takes the karma back from the people it was given to (the user
-                # on each intern karma log row), or removes the old
-                # karma_activity_log row for tasks verified before that table.
-                revoke_intern_task_karma(instance, user_id)
-                validated_data['is_verified'] = False
-                validated_data['verified_by_id'] = None
-                validated_data['karma_awarded'] = 0
+        )
+        if should_revert:
+            # Takes the karma back from the people it was given to (the user
+            # on each intern karma log row), or removes the old
+            # karma_activity_log row for tasks verified before that table.
+            revoke_intern_task_karma(instance, user_id)
+            validated_data['is_verified'] = False
+            validated_data['verified_by_id'] = None
+            validated_data['karma_awarded'] = 0
 
-            return super().update(instance, validated_data)
+        return super().update(instance, validated_data)
