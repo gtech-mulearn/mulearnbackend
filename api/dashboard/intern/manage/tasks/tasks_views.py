@@ -154,14 +154,15 @@ class ManageInternTaskAPI(APIView):
         responses={200: OpenApiResponse(description="Task deleted successfully.")},
     )
     def delete(self, request, task_id):
-        task = scoped_tasks(request).filter(id=task_id).first()
-        if not task:
-            return CustomResponse(general_message="Task not found.").get_failure_response()
+        with transaction.atomic():
+            task = scoped_tasks(request).select_for_update(of=('self',)).filter(id=task_id).first()
+            if not task:
+                return CustomResponse(general_message="Task not found.").get_failure_response()
 
-        if task.is_verified:
-            return CustomResponse(general_message="Cannot delete a verified task. Revoke verification first.").get_failure_response()
+            if task.is_verified:
+                return CustomResponse(general_message="Cannot delete a verified task. Revoke verification first.").get_failure_response()
 
-        task.delete()
+            task.delete()
         return CustomResponse(general_message="Task deleted successfully.").get_success_response()
 
 class ManageInternTasksByInternAPI(APIView):
