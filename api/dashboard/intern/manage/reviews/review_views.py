@@ -35,8 +35,8 @@ class InternTimesheetReviewAPI(APIView):
 
     # Read-only: daily timesheets are no longer approved or rejected by admins —
     # they count as soon as the intern submits them. The former PATCH
-    # (approve/reject) has been removed; its streak/karma logic now runs on
-    # submit (api/dashboard/intern/timesheet/streak.py).
+    # (approve/reject) has been removed; the Quest Log entry is written on
+    # submit (api/dashboard/intern/timesheet/activity.py).
     # Plain interns are excluded: this returns any intern's timesheet by id.
     # Interns read their own through intern/timesheets/.
     @role_required([RoleType.ADMIN.value, RoleType.INTERN_LEAD.value])

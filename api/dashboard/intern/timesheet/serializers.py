@@ -8,7 +8,6 @@ from utils.types import InternTaskStatus
 from utils.utils import DateTimeUtils
 
 from .activity import log_daily_timesheet_activity
-from .streak import sync_timesheet_streak
 
 # Error code attached to the duplicate-date validation error so the view can
 # answer 409 instead of a generic 400.
@@ -164,18 +163,14 @@ class InternTimesheetSerializer(serializers.ModelSerializer):
 
             timesheet = InternDailyTimesheet.objects.create(**validated_data)
 
-            # Quest Log entry, then the streak the leaderboard shows (no
-            # milestone karma). Status (AT_RISK → ACTIVE) is left to
+            # Quest Log entry. Status (AT_RISK → ACTIVE) is left to
             # intern_daily_status_cron.
             log_daily_timesheet_activity(user_id, validated_data['team_id'])
-            sync_timesheet_streak(user_id)
 
             return timesheet
 
 
 class InternTimesheetHistorySerializer(serializers.ModelSerializer):
-    # Points this entry adds to the leaderboard score: every timesheet counts.
-    score = serializers.SerializerMethodField()
     # The team the timesheet was submitted in (null on timesheets from before teams).
     team = serializers.SerializerMethodField()
     # Who wrote review_note: {id, full_name, muid}, or null.
@@ -188,11 +183,8 @@ class InternTimesheetHistorySerializer(serializers.ModelSerializer):
         fields = [
             'id', 'entry_date', 'task', 'description',
             'hours', 'blockers', 'end_of_day_note', 'edit_reason',
-            'review_note', 'reviewed_by', 'reviewed_at', 'team', 'is_current_team', 'created_at', 'score'
+            'review_note', 'reviewed_by', 'reviewed_at', 'team', 'is_current_team', 'created_at'
         ]
-
-    def get_score(self, obj):
-        return 25
 
     def get_team(self, obj):
         return team_ref(obj.team)
@@ -218,8 +210,8 @@ class InternTimesheetEditSerializer(serializers.ModelSerializer):
     end_of_day_note = serializers.CharField(max_length=1000, required=False, allow_blank=True, allow_null=True)
     edit_reason = serializers.CharField(max_length=300, required=True, allow_blank=False, allow_null=False)
     hours = serializers.DecimalField(max_digits=4, decimal_places=2, required=False)
-    # entry_date is not editable: moving a timesheet to another date would
-    # rewrite the streak. It is still accepted so clients that resend the
+    # entry_date is not editable: a timesheet stays on the day it was written
+    # for. It is still accepted so clients that resend the
     # whole form keep working, but it must equal the current date.
     entry_date = serializers.DateField(required=False)
 

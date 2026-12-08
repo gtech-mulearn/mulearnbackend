@@ -358,15 +358,7 @@ class InternActorRole(Enum):
     SYSTEM = "SYSTEM"   # cron jobs; action_by is null
 
 
-# Old name, still used by the guild-based modules (weekly review, leaderboard,
-# minutes) and the code not yet moved to teams. Remove once nothing imports it.
+# Old name, still used by the guild-based modules (leaderboard, minutes) and
+# the code not yet moved to teams. Remove once nothing imports it.
 InternGuildStatus = InternStatus
 
-class InternLeaderboardWeights:
-    """Point-value multipliers for leaderboard scoring.
-    Tunable without code changes - only this class needs updating."""
-    KARMA_MULTIPLIER = 1           # karma value used directly
-    DAILY_STREAK_MULTIPLIER = 50   # each streak day = 50 points
-    WEEKLY_STREAK_MULTIPLIER = 200 # each streak week = 200 points
-    COMPLETED_TASKS_MULTIPLIER = 30  # each completed task = 30 points
-    COMPLEXITY_SCORE_MULTIPLIER = 20 # each complexity point = 20 points
