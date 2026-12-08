@@ -150,17 +150,22 @@ class ManageInternTaskSerializer(serializers.ModelSerializer):
         new_is_verified = validated_data.get('is_verified')
         new_status = validated_data.get('status')
 
-        should_revert = (
-            instance.is_verified and (
-                new_is_verified is False or
-                (new_status is not None and new_status != instance.status)
-            )
-        ) 
-
         with transaction.atomic():
+            # Lock the task and read its verification again, so a verify running
+            # at the same time can't slip past the revoke.
+            locked = InternTask.objects.select_for_update().only(
+                'id', 'is_verified', 'status'
+            ).get(id=instance.id)
+            instance.is_verified = locked.is_verified
+            should_revert = (
+                locked.is_verified and (
+                    new_is_verified is False or
+                    (new_status is not None and new_status != locked.status)
+                )
+            )
             if should_revert:
-                # Takes the karma back from the person it was given to (the assignee
-                # before this update): deletes the intern karma log row, or the old
+                # Takes the karma back from the people it was given to (the user
+                # on each intern karma log row), or removes the old
                 # karma_activity_log row for tasks verified before that table.
                 revoke_intern_task_karma(instance, user_id)
                 validated_data['is_verified'] = False
