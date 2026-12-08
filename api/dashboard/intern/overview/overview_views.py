@@ -5,15 +5,21 @@ from drf_spectacular.utils import extend_schema, OpenApiResponse
 from utils.intern_permissions import current_membership, members_only
 from utils.permission import CustomizePermission, JWTUtils, role_required
 from utils.response import CustomResponse
-from utils.types import RoleType
+from utils.types import InternKarmaSource, RoleType
 from utils.utils import CommonUtils
-from db.intern import InternTask, UserInternTeamLink
-from db.task import KarmaActivityLog
+from db.intern import InternKarmaActivityLog, InternTask, UserInternTeamLink
 from db.achievement import UserStreak
 
 from api.dashboard.intern.leaderboard.scoring import (
     COMPLEXITY_WEIGHT, WEEKLY_STREAK_TYPE, ranked_members, scores_for,
 )
+
+# Title shown in the activity feed for rows that have no task.
+ACTIVITY_TITLES = {
+    InternKarmaSource.DAILY_LOG.value: "Daily timesheet submitted",
+    InternKarmaSource.MONTHLY_REVIEW.value: "Monthly review approved",
+    InternKarmaSource.TASK_VERIFIED.value: "Task verified",  # the task was deleted
+}
 
 
 class InternOverviewStatusAPI(APIView):
@@ -38,7 +44,7 @@ class InternOverviewStatusAPI(APIView):
         # The daily streak isn't shown here; it is only on the leaderboard.
         weekly_streak = UserStreak.objects.filter(user_id=user_id, streak_type=WEEKLY_STREAK_TYPE).first()
         total_intern_karma = (
-            KarmaActivityLog.objects.filter(user_id=user_id, task__hashtag__startswith='#intern-')
+            InternKarmaActivityLog.objects.filter(user_id=user_id)
             .aggregate(Sum('karma'))['karma__sum'] or 0
         )
         completed = list(
@@ -69,25 +75,28 @@ class InternOverviewActivityAPI(APIView):
     @role_required([RoleType.INTERN.value])
     @extend_schema(
         tags=['Dashboard - Intern'],
-        description="Retrieve paginated intern karma activity log.",
+        description=(
+            "The intern's karma activity (Quest Log) from intern_karma_activity_log, newest first: "
+            "verified tasks (the task's title and hashtag), daily timesheets and approved monthly "
+            "reviews. Search matches the hashtag or the task title."
+        ),
         responses={200: OpenApiResponse(description="List of intern karma activity entries.")},
     )
     def get(self, request):
         user_id = JWTUtils.fetch_user_id(request)
-        logs = KarmaActivityLog.objects.filter(
-            user_id=user_id, 
-            task__hashtag__startswith='#intern-'
-        ).select_related('task').order_by('-created_at')
-        
+        logs = InternKarmaActivityLog.objects.filter(user_id=user_id).select_related('task').order_by('-created_at')
+
         paginated_queryset = CommonUtils.get_paginated_queryset(
             logs, request,
-            ['task__title'],
+            ['hashtag', 'task__title'],
             {'created_at': 'created_at'}
         )
-        
+
         data = [{
             "id": log.id,
-            "task_title": log.task.title,
+            "task_title": log.task.title if log.task else ACTIVITY_TITLES.get(log.source, log.hashtag),
+            "hashtag": log.hashtag,
+            "source": log.source,
             "karma": log.karma,
             "created_at": log.created_at
         } for log in paginated_queryset.get("queryset")]

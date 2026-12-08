@@ -18,6 +18,7 @@ from db.task import (
     UserLvlLink,
     UserIgLvlLink,
 )
+from db.intern import InternKarmaActivityLog
 from db.user import User, UserSettings, Socials, UserRoleLink
 from utils.exception import CustomException
 from utils.ig_limits import get_max_interest_groups, max_interest_groups_for_level
@@ -117,10 +118,16 @@ def get_karma_breakdown(user_id):
     def in_bucket(name):
         return [row for row in rows if row["bucket"] == name]
 
+    # Intern karma is logged in its own table (intern_karma_activity_log); the
+    # intern bucket above only holds rows written before that table existed.
+    intern_log_karma = (
+        InternKarmaActivityLog.objects.filter(user_id=user_id).aggregate(total=Sum("karma"))["total"] or 0
+    )
+
     return {
         "events": _rollup(in_bucket("event"), ("event_id", "event_title", "event_type")),
         "ig": _rollup(in_bucket("ig"), ("ig_id", "ig_name", "ig_code")),
-        "intern": {"karma": sum(row["karma"] or 0 for row in in_bucket("intern"))},
+        "intern": {"karma": sum(row["karma"] or 0 for row in in_bucket("intern")) + intern_log_karma},
         "general": _rollup(in_bucket("general"), ("category",)),
         # Level breakdown cross-cuts all the buckets above — it sums karma by the
         # difficulty level tagged on the task itself, independent of whether the
