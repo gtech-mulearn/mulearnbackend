@@ -1,4 +1,3 @@
-from rest_framework import serializers
 from rest_framework.views import APIView
 from django.db import transaction
 from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiResponse
@@ -105,50 +104,48 @@ class ManageInternTaskAPI(APIView):
     def patch(self, request, task_id):
         user_id = JWTUtils.fetch_user_id(request)
 
-        task = scoped_tasks(request).filter(id=task_id).first()
-        if not task:
-            return CustomResponse(general_message="Task not found.").get_failure_response()
-            
-        request_data = request.data
-            
-        old_data = {
-            "title": task.title,
-            "description": task.description,
-            "category": task.category,
-            "hashtag": task.hashtag,
-            "complexity": task.complexity,
-            "assigned_to_id": task.assigned_to_id,
-            "status": task.status
-        }
-            
-        serializer = ManageInternTaskSerializer(
-            task, data=request_data, partial=True, context={'user_id': user_id, 'request': request}
-        )
-        
-        if serializer.is_valid():
-            try:
-                serializer.save()
-            except serializers.ValidationError as e:
-                # Re-checked on the locked task row (see the serializer's update()).
-                return CustomResponse(response=e.detail).get_failure_response()
+        # Scope and validate the same locked task that the serializer will save.
+        with transaction.atomic():
+            task = scoped_tasks(request).select_for_update(of=('self',)).filter(id=task_id).first()
+            if not task:
+                return CustomResponse(general_message="Task not found.").get_failure_response()
 
-            from db.mentor import SystemActionLog
-            new_data ={k: v for k, v in request_data.items() if k in old_data}
-            
-            if new_data:
-                SystemActionLog.objects.create(
-                    action_type=SystemActionLog.ActionType.INTERN_TASK_UPDATE.value,
-                    actor_user_id=user_id,
-                    subject_user_id=task.assigned_to_id,
-                    entity_name='intern_task',
-                    entity_id=task.id,
-                    old_data=old_data,
-                    new_data=new_data
-                )
-            
-            return CustomResponse(general_message="Task updated successfully.").get_success_response()
-            
-        return CustomResponse(response=serializer.errors).get_failure_response()
+            request_data = request.data
+
+            old_data = {
+                "title": task.title,
+                "description": task.description,
+                "category": task.category,
+                "hashtag": task.hashtag,
+                "complexity": task.complexity,
+                "assigned_to_id": task.assigned_to_id,
+                "status": task.status
+            }
+
+            serializer = ManageInternTaskSerializer(
+                task, data=request_data, partial=True, context={'user_id': user_id, 'request': request}
+            )
+
+            if serializer.is_valid():
+                serializer.save()
+
+                from db.mentor import SystemActionLog
+                new_data ={k: v for k, v in request_data.items() if k in old_data}
+
+                if new_data:
+                    SystemActionLog.objects.create(
+                        action_type=SystemActionLog.ActionType.INTERN_TASK_UPDATE.value,
+                        actor_user_id=user_id,
+                        subject_user_id=task.assigned_to_id,
+                        entity_name='intern_task',
+                        entity_id=task.id,
+                        old_data=old_data,
+                        new_data=new_data
+                    )
+
+                return CustomResponse(general_message="Task updated successfully.").get_success_response()
+
+            return CustomResponse(response=serializer.errors).get_failure_response()
 
     @role_required(TASK_MANAGE_ROLES)
     @extend_schema(
