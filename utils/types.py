@@ -266,6 +266,12 @@ class InternHashtag(Enum):
     MONTHLY_REVIEW_HASHTAG = "#intern-monthly-review"
     TASK_VERIFIED_HASHTAG = "#intern-task-verified"
 
+class InternKarmaSource(Enum):
+    """source in intern_karma_activity_log: what the karma was given for."""
+    TASK_VERIFIED = "TASK_VERIFIED"
+    DAILY_LOG = "DAILY_LOG"
+    MONTHLY_REVIEW = "MONTHLY_REVIEW"
+
 class InternGuild(Enum):
     FRONTEND = "Frontend Guild"
     BACKEND = "Backend Guild"
