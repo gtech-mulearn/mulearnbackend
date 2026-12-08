@@ -11,7 +11,8 @@ from utils.intern_permissions import (
 )
 from utils.permission import CustomizePermission, JWTUtils, role_required
 from utils.response import CustomResponse
-from utils.types import RoleType, InternSubmissionStatus, InternHashtag
+from utils.intern_karma import award_intern_karma
+from utils.types import RoleType, InternSubmissionStatus, InternHashtag, InternKarmaSource
 from db.intern import InternDailyTimesheet, InternWeeklyReview, InternMonthlyReview, UserInternTeamLink
 from db.task import KarmaActivityLog, TaskList, Wallet
 from db.achievement import UserStreak
@@ -389,39 +390,22 @@ class InternTimesheetListAPI(APIView):
 # Monthly reviews
 # ============================================================================
 
-def log_monthly_review_activity(user_id: str, actor_id: str):
+def log_monthly_review_activity(review, actor_id: str):
     """
-    Writes the #intern-monthly-review activity row so an approved review shows
-    in the intern's Quest Log. Skipped when the task_list row is missing.
-    Karma is InternHashtag.MONTHLY_REVIEW_KARMA (currently 0); the wallet and
-    a karma notification are only touched when it is > 0. No streak.
+    Writes the #intern-monthly-review row in intern_karma_activity_log so an
+    approved review shows in the intern's Quest Log. Karma is
+    InternHashtag.MONTHLY_REVIEW_KARMA (currently 0); the wallet and a karma
+    notification are only touched when it is > 0.
     """
-    task_list = TaskList.objects.filter(hashtag=InternHashtag.MONTHLY_REVIEW_HASHTAG.value).first()
-    if not task_list:
-        return
-
-    karma = InternHashtag.MONTHLY_REVIEW_KARMA.value
-    kal = KarmaActivityLog.objects.create(
-        id=str(uuid.uuid4()),
-        user_id=user_id,
-        task=task_list,
-        karma=karma,
-        appraiser_approved=True,
-        updated_by_id=actor_id,
-        updated_at=now(),
-        created_by_id=actor_id,
-        created_at=now(),
+    award_intern_karma(
+        user_id=review.user_id,
+        karma=InternHashtag.MONTHLY_REVIEW_KARMA.value,
+        source=InternKarmaSource.MONTHLY_REVIEW.value,
+        hashtag=InternHashtag.MONTHLY_REVIEW_HASHTAG.value,
+        actor_id=actor_id,
+        reason="Monthly review approved",
+        team_id=review.team_id,
     )
-
-    if karma > 0:
-        from django.db.models import F
-        wallet, _ = Wallet.objects.get_or_create(
-            user_id=user_id, defaults={'created_by_id': actor_id, 'updated_by_id': actor_id}
-        )
-        Wallet.objects.filter(id=wallet.id).update(karma=F('karma') + karma)
-        notify_karma_change(
-            NotificationType.KARMA_AWARDED, user_id, actor_id, task_list.title, karma, kal.id
-        )
 
 
 class InternMonthlyReviewListAPI(APIView):
@@ -577,7 +561,7 @@ class InternMonthlyReviewReviewAPI(APIView):
             review.save(update_fields=['status', 'reviewed_by', 'reviewed_at', 'review_note', 'updated_by', 'updated_at'])
 
             if action == "approve":
-                log_monthly_review_activity(review.user_id, admin_id)
+                log_monthly_review_activity(review, admin_id)
 
         return CustomResponse(
             general_message=f"Monthly review {action}d successfully.",
