@@ -109,7 +109,7 @@ class InternOverviewLeaderboardTopAPI(APIView):
     )
     def get(self, request):
         top_three = [
-            {key: row[key] for key in ("user_id", "full_name", "team", "guild", "score", "rank")}
+            {key: row[key] for key in ("user_id", "full_name", "team", "guild", "karma", "rank")}
             for row in ranked_members()[:3]
         ]
         return CustomResponse(response=top_three).get_success_response()
