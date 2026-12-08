@@ -7,7 +7,8 @@ from utils.intern_permissions import team_ref, user_ref
 from utils.types import InternTaskStatus
 from utils.utils import DateTimeUtils
 
-from .streak import log_daily_timesheet_activity, sync_timesheet_streak
+from .activity import log_daily_timesheet_activity
+from .streak import sync_timesheet_streak
 
 # Error code attached to the duplicate-date validation error so the view can
 # answer 409 instead of a generic 400.
@@ -166,7 +167,7 @@ class InternTimesheetSerializer(serializers.ModelSerializer):
             # Quest Log entry, then the streak the leaderboard shows (no
             # milestone karma). Status (AT_RISK → ACTIVE) is left to
             # intern_daily_status_cron.
-            log_daily_timesheet_activity(user_id)
+            log_daily_timesheet_activity(user_id, validated_data['team_id'])
             sync_timesheet_streak(user_id)
 
             return timesheet
