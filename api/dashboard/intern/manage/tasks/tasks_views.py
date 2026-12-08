@@ -230,27 +230,33 @@ class ManageInternTaskVerifyAPI(APIView):
         if karma_awarded < 0:
             return CustomResponse(general_message="karma_awarded cannot be negative.").get_failure_response()
 
-        intern_user_id = task.assigned_to_id
-
         with transaction.atomic():
+            # Lock the task and check again, so two verify requests at the same
+            # time can't both award karma.
+            task = InternTask.objects.select_for_update().get(id=task.id)
+            if task.is_verified:
+                return CustomResponse(general_message="Task is already verified.").get_failure_response()
+            intern_user_id = task.assigned_to_id
+
             task.is_verified = True
             task.verified_by_id = admin_id
             task.karma_awarded = karma_awarded
             task.save()
 
             # Log the karma under the task's own hashtag and add it to the wallet.
+            # A 0-karma verify is logged too, so it shows in the activity feed
+            # (the wallet and notification are skipped for 0).
             # Tasks from before hashtags log the old shared hashtag as text.
-            if karma_awarded > 0:
-                award_intern_karma(
-                    user_id=intern_user_id,
-                    karma=karma_awarded,
-                    source=InternKarmaSource.TASK_VERIFIED.value,
-                    hashtag=task.hashtag or InternHashtag.TASK_VERIFIED_HASHTAG.value,
-                    actor_id=admin_id,
-                    reason=task.title,
-                    task=task,
-                    team_id=task.team_id,
-                )
+            award_intern_karma(
+                user_id=intern_user_id,
+                karma=karma_awarded,
+                source=InternKarmaSource.TASK_VERIFIED.value,
+                hashtag=task.hashtag or InternHashtag.TASK_VERIFIED_HASHTAG.value,
+                actor_id=admin_id,
+                reason=task.title,
+                task=task,
+                team_id=task.team_id,
+            )
 
             from db.mentor import SystemActionLog
             SystemActionLog.objects.create(

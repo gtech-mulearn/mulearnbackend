@@ -42,6 +42,23 @@ def notify_karma_change(notif_type, recipient_id, actor_id, task_title, karma, k
     )
 
 
+def change_wallet_karma(user_id, karma, actor_id):
+    """
+    Add karma (negative to take it off) to one user's wallet, creating the
+    wallet if it is missing. Uses F() so concurrent changes don't overwrite
+    each other; .update() skips auto_now, so the timestamps are set here.
+    """
+    wallet, _ = Wallet.objects.get_or_create(
+        user_id=user_id, defaults={"created_by_id": actor_id, "updated_by_id": actor_id}
+    )
+    current_time = DateTimeUtils.get_current_utc_time()
+    Wallet.objects.filter(id=wallet.id).update(
+        karma=F("karma") + karma,
+        karma_last_updated_at=current_time,
+        updated_at=current_time,
+    )
+
+
 def add_karma(
     user_id: str | list[str], hashtag: str, approved_by: str, karma: int | None = None
 ):

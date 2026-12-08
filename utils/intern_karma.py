@@ -9,12 +9,9 @@ intern task, a daily timesheet and an approved monthly review
 import re
 import uuid
 
-from django.db.models import F, Sum
-from django.utils.timezone import now
-
 from db.intern import InternKarmaActivityLog
-from db.task import KarmaActivityLog, TaskList, Wallet
-from utils.karma import notify_karma_change
+from db.task import KarmaActivityLog, TaskList
+from utils.karma import change_wallet_karma, notify_karma_change
 from utils.types import InternHashtag, InternKarmaSource
 
 INTERN_KARMA_ENTITY = 'intern_karma_activity_log'
@@ -41,16 +38,6 @@ def intern_hashtag_error(hashtag, team):
     return None
 
 
-def _change_wallet(user_id, karma, actor_id):
-    wallet, _ = Wallet.objects.get_or_create(
-        user_id=user_id, defaults={'created_by_id': actor_id, 'updated_by_id': actor_id}
-    )
-    # .update() skips auto_now, so karma_last_updated_at is set here.
-    Wallet.objects.filter(id=wallet.id).update(
-        karma=F('karma') + karma, karma_last_updated_at=now(), updated_at=now()
-    )
-
-
 def award_intern_karma(user_id, karma, source, hashtag, actor_id, reason, task=None, team_id=None):
     """
     Log intern karma and add it to the wallet. A row is written even for 0
@@ -70,7 +57,7 @@ def award_intern_karma(user_id, karma, source, hashtag, actor_id, reason, task=N
         updated_by_id=actor_id,
     )
     if karma > 0:
-        _change_wallet(user_id, karma, actor_id)
+        change_wallet_karma(user_id, karma, actor_id)
         notify_karma_change(
             _notification_types().KARMA_AWARDED, user_id, actor_id, reason, karma, log.id,
             entity_type=INTERN_KARMA_ENTITY,
@@ -81,29 +68,40 @@ def award_intern_karma(user_id, karma, source, hashtag, actor_id, reason, task=N
 def revoke_intern_task_karma(task, actor_id):
     """
     Take back the karma given when task was verified: delete its log row(s),
-    subtract from the wallet and notify. Tasks verified before the intern log
-    table existed have their row in karma_activity_log instead; that row is
+    subtract from the wallet and notify. The karma comes off the wallet of the
+    user on each log row, who may not be the task's current assignee if the
+    task was reassigned after it was verified. Tasks verified before the intern
+    log table existed have their row in karma_activity_log instead; that row is
     found the old way and removed. Returns the karma taken back.
     """
-    logs = InternKarmaActivityLog.objects.filter(
-        task_id=task.id, source=InternKarmaSource.TASK_VERIFIED.value
+    # Read the rows once and delete exactly those, so the karma taken off the
+    # wallet always matches the rows removed.
+    rows = list(
+        InternKarmaActivityLog.objects.filter(
+            task_id=task.id, source=InternKarmaSource.TASK_VERIFIED.value
+        ).values_list('id', 'user_id', 'karma')
     )
-    log_id = logs.values_list('id', flat=True).first()
-    if log_id is not None:
-        karma = logs.aggregate(total=Sum('karma'))['total'] or 0
-        logs.delete()
-        entity_type = INTERN_KARMA_ENTITY
-    else:
+    if not rows:
         karma, log_id = _revoke_legacy_log(task)
-        entity_type = None  # the row was in karma_activity_log
+        if karma > 0:
+            change_wallet_karma(task.assigned_to_id, -karma, actor_id)
+            notify_karma_change(
+                _notification_types().KARMA_REMOVED, task.assigned_to_id, actor_id, task.title,
+                karma, log_id or task.id,  # the row was in karma_activity_log
+            )
+        return karma
 
-    if karma > 0:
-        _change_wallet(task.assigned_to_id, -karma, actor_id)
-        notify_karma_change(
-            _notification_types().KARMA_REMOVED, task.assigned_to_id, actor_id, task.title, karma,
-            log_id or task.id, entity_type=entity_type,
-        )
-    return karma
+    InternKarmaActivityLog.objects.filter(id__in=[row_id for row_id, _, _ in rows]).delete()
+    total = 0
+    for row_id, user_id, karma in rows:
+        if karma > 0:
+            change_wallet_karma(user_id, -karma, actor_id)
+            notify_karma_change(
+                _notification_types().KARMA_REMOVED, user_id, actor_id, task.title, karma,
+                row_id, entity_type=INTERN_KARMA_ENTITY,
+            )
+            total += karma
+    return total
 
 
 def _revoke_legacy_log(task):
