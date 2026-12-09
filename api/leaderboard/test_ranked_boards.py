@@ -1,4 +1,5 @@
 """End-to-end leaderboard reads on an isolated database with more than two pages."""
+import json
 from datetime import datetime, timezone
 from unittest.mock import patch
 
@@ -24,7 +25,7 @@ def board_db(monkeypatch, django_db_blocker):
     try:
         with django_db_blocker.unblock(), patch.object(router, "db_for_read", return_value=alias), \
                 patch.object(DateTimeUtils, "get_current_month_range", return_value=month), \
-                patch.object(views, "get_or_rebuild_leaderboard", side_effect=lambda key, build: build()):
+                patch.object(views, "get_or_rebuild_leaderboard", side_effect=lambda key, build, **kw: build()):
             with db.cursor() as c:
                 c.executescript("""
                     CREATE TABLE user (id TEXT PRIMARY KEY, muid TEXT, full_name TEXT, exist_in_guild INT,
@@ -87,6 +88,45 @@ def test_ranked_endpoints(board_db, view, identity, prefix, partial):
         assert result["pagination"]["count"] == 1
     assert get(search="no such member")["data"] == []
     assert get(perPage=20)["data"][-1]["rank"] == 20
+
+
+@pytest.mark.parametrize("view", [views.StudentsMonthlyLeaderboard, views.CollegeMonthlyLeaderboard])
+def test_monthly_pages_reuse_one_snapshot(board_db, view):
+    cached = {}
+
+    def fake_cache(key, build, **kw):
+        if key not in cached:
+            cached[key] = json.loads(json.dumps(build()))
+        return json.loads(json.dumps(cached[key]))
+
+    def get(**params):
+        return view.as_view()(APIRequestFactory().get("/", params)).data["response"]
+
+    with patch.object(views, "get_or_rebuild_leaderboard", side_effect=fake_cache):
+        first = get(pageIndex=1, perPage=20)
+        with CaptureQueriesContext(board_db) as queries:
+            later = get(pageIndex=3, perPage=20)
+            found = get(search="37")
+    assert len(cached) == 1 and next(iter(cached)).endswith(":ranked")
+    # Reading the snapshot runs no board query; only the page's display lookup may run.
+    assert len(queries) <= (2 if view is views.StudentsMonthlyLeaderboard else 0)
+    assert [r["rank"] for r in first["data"]] == list(range(1, 21))
+    assert [r["rank"] for r in later["data"]] == list(range(41, 46))
+    assert [r["rank"] for r in found["data"]] == [37]
+
+
+def test_monthly_students_without_karma_are_left_off(board_db):
+    with board_db.cursor() as c:
+        c.execute("INSERT INTO user VALUES ('idle','mu-idle','Idle learner',1,NULL,NULL)")
+        c.execute("INSERT INTO user_role_link VALUES ('idle','s',1)")
+        c.execute("INSERT INTO user_organization_link (user_id,org_id) VALUES ('idle','01')")
+
+    def get(view, **params):
+        return view.as_view()(APIRequestFactory().get("/", params)).data["response"]
+
+    assert get(views.StudentsMonthlyLeaderboard, perPage=50)["pagination"]["count"] == 45
+    assert get(views.StudentsMonthlyLeaderboard, search="idle")["data"] == []
+    assert get(views.StudentsLeaderboard, search="idle")["data"][0]["rank"] == 46
 
 
 def test_profile_and_student_board_agree(board_db):

@@ -39,9 +39,17 @@ def monthly_student_board():
         )
         return Coalesce(Subquery(awards), Value(0))
 
+    # Only students who earned karma this month are on the board, as the monthly
+    # college board lists only colleges with activity this month. The pk__in
+    # check limits the per-student sums to students with an award this month.
+    earned = (
+        Q(pk__in=KarmaActivityLog.objects.filter(**month).values("user_id"))
+        | Q(pk__in=InternKarmaActivityLog.objects.filter(**month).values("user_id"))
+    )
     return (
-        eligible_students().values("id", "muid", "full_name")
+        eligible_students().filter(earned).values("id", "muid", "full_name")
         .annotate(total_karma=total_for_user(KarmaActivityLog) + total_for_user(InternKarmaActivityLog))
+        .filter(total_karma__gt=0)
         .order_by("-total_karma", "id")
     )
 
@@ -86,9 +94,9 @@ def monthly_college_board():
     return colleges
 
 
-def display_rows(board, rows):
+def display_rows(rows, students):
     rows = list(rows)
-    if board.model is User and rows:
+    if students and rows:
         institutions = {}
         links = (
             UserOrganizationLink.objects.filter(
@@ -116,7 +124,19 @@ def paginated_board(board, request):
             matches_search=Window(Max(Case(When(matches, then=1), default=0)), partition_by=F("id"))
         ).filter(matches_search=1)
     page = CommonUtils.get_paginated_queryset(ranked, request, search_fields=[])
-    return {"data": display_rows(board, page["queryset"]), "pagination": page["pagination"]}
+    return {"data": display_rows(page["queryset"], board.model is User), "pagination": page["pagination"]}
+
+
+def ranked_rows(board):
+    """The whole board as plain rows with a 1-based rank, ready to cache."""
+    return [{**row, "rank": position} for position, row in enumerate(board, start=1)]
+
+
+def paginated_rows(rows, request, students):
+    """Search and page a cached ranked_rows() list; ranks stay full-board ranks."""
+    fields = ["full_name", "muid"] if students else ["title", "code"]
+    page = CommonUtils.get_paginated_queryset(rows, request, search_fields=fields)
+    return {"data": display_rows(page["queryset"], students), "pagination": page["pagination"]}
 
 
 def student_profile_rank(user):
