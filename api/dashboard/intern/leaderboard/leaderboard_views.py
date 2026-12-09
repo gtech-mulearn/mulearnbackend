@@ -5,7 +5,7 @@ from utils.permission import CustomizePermission, JWTUtils, role_required
 from utils.response import CustomResponse
 from utils.types import RoleType
 
-from .scoring import ranked_members
+from .scoring import ranked_members, with_profile_pics
 
 
 class InternLeaderboardAPI(APIView):
@@ -37,7 +37,7 @@ class InternLeaderboardAPI(APIView):
 
         return CustomResponse(
             response={
-                "data": rows[start:end],
+                "data": with_profile_pics(rows[start:end]),
                 "pagination": {
                     "count": len(rows),
                     "totalPages": (len(rows) + page_size - 1) // page_size,
