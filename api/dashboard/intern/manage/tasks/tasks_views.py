@@ -1,22 +1,16 @@
-import json
-import uuid
 from rest_framework.views import APIView
-from django.utils.timezone import now
 from django.db import transaction
-from django.db.models import F
 from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiResponse
 
+from utils.intern_karma import award_intern_karma
 from utils.intern_permissions import (
     by_current_members, include_former, is_admin, scope_records, self_review_error,
 )
 from utils.permission import CustomizePermission, JWTUtils, role_required
 from utils.response import CustomResponse
-from utils.types import RoleType, InternHashtag
+from utils.types import RoleType, InternHashtag, InternKarmaSource
 from utils.utils import CommonUtils
 from db.intern import InternTask
-from db.task import KarmaActivityLog, TaskList, Wallet
-from utils.karma import notify_karma_change
-from api.notification.types import NotificationType
 from .serializers import ManageInternTaskSerializer
 
 # Plain interns use intern/tasks/ for their own tasks.
@@ -110,45 +104,48 @@ class ManageInternTaskAPI(APIView):
     def patch(self, request, task_id):
         user_id = JWTUtils.fetch_user_id(request)
 
-        task = scoped_tasks(request).filter(id=task_id).first()
-        if not task:
-            return CustomResponse(general_message="Task not found.").get_failure_response()
-            
-        request_data = request.data
-            
-        old_data = {
-            "title": task.title,
-            "description": task.description,
-            "category": task.category,
-            "complexity": task.complexity,
-            "assigned_to_id": task.assigned_to_id,
-            "status": task.status
-        }
-            
-        serializer = ManageInternTaskSerializer(
-            task, data=request_data, partial=True, context={'user_id': user_id, 'request': request}
-        )
-        
-        if serializer.is_valid():
-            serializer.save()
-            
-            from db.mentor import SystemActionLog
-            new_data = {k: v for k, v in request_data.items() if k in old_data}
-            
-            if new_data:
-                SystemActionLog.objects.create(
-                    action_type=SystemActionLog.ActionType.INTERN_TASK_UPDATE.value,
-                    actor_user_id=user_id,
-                    subject_user_id=task.assigned_to_id,
-                    entity_name='intern_task',
-                    entity_id=task.id,
-                    old_data=old_data,
-                    new_data=new_data
-                )
-            
-            return CustomResponse(general_message="Task updated successfully.").get_success_response()
-            
-        return CustomResponse(response=serializer.errors).get_failure_response()
+        # Scope and validate the same locked task that the serializer will save.
+        with transaction.atomic():
+            task = scoped_tasks(request).select_for_update(of=('self',)).filter(id=task_id).first()
+            if not task:
+                return CustomResponse(general_message="Task not found.").get_failure_response()
+
+            request_data = request.data
+
+            old_data = {
+                "title": task.title,
+                "description": task.description,
+                "category": task.category,
+                "hashtag": task.hashtag,
+                "complexity": task.complexity,
+                "assigned_to_id": task.assigned_to_id,
+                "status": task.status
+            }
+
+            serializer = ManageInternTaskSerializer(
+                task, data=request_data, partial=True, context={'user_id': user_id, 'request': request}
+            )
+
+            if serializer.is_valid():
+                serializer.save()
+
+                from db.mentor import SystemActionLog
+                new_data ={k: v for k, v in request_data.items() if k in old_data}
+
+                if new_data:
+                    SystemActionLog.objects.create(
+                        action_type=SystemActionLog.ActionType.INTERN_TASK_UPDATE.value,
+                        actor_user_id=user_id,
+                        subject_user_id=task.assigned_to_id,
+                        entity_name='intern_task',
+                        entity_id=task.id,
+                        old_data=old_data,
+                        new_data=new_data
+                    )
+
+                return CustomResponse(general_message="Task updated successfully.").get_success_response()
+
+            return CustomResponse(response=serializer.errors).get_failure_response()
 
     @role_required(TASK_MANAGE_ROLES)
     @extend_schema(
@@ -157,14 +154,15 @@ class ManageInternTaskAPI(APIView):
         responses={200: OpenApiResponse(description="Task deleted successfully.")},
     )
     def delete(self, request, task_id):
-        task = scoped_tasks(request).filter(id=task_id).first()
-        if not task:
-            return CustomResponse(general_message="Task not found.").get_failure_response()
+        with transaction.atomic():
+            task = scoped_tasks(request).select_for_update(of=('self',)).filter(id=task_id).first()
+            if not task:
+                return CustomResponse(general_message="Task not found.").get_failure_response()
 
-        if task.is_verified:
-            return CustomResponse(general_message="Cannot delete a verified task. Revoke verification first.").get_failure_response()
+            if task.is_verified:
+                return CustomResponse(general_message="Cannot delete a verified task. Revoke verification first.").get_failure_response()
 
-        task.delete()
+            task.delete()
         return CustomResponse(general_message="Task deleted successfully.").get_success_response()
 
 class ManageInternTasksByInternAPI(APIView):
@@ -216,16 +214,6 @@ class ManageInternTaskVerifyAPI(APIView):
     def post(self, request, task_id):
         admin_id = JWTUtils.fetch_user_id(request)
 
-        task = scoped_tasks(request).filter(id=task_id).first()
-        if not task:
-            return CustomResponse(general_message="Task not found.").get_failure_response()
-        own = self_review_error(request, task.assigned_to_id, "task")
-        if own:
-            return CustomResponse(general_message=own).get_failure_response()
-
-        if task.is_verified:
-            return CustomResponse(general_message="Task is already verified.").get_failure_response()
-
         karma_awarded = request.data.get('karma_awarded', 0)
         try:
             karma_awarded = int(karma_awarded)
@@ -235,40 +223,39 @@ class ManageInternTaskVerifyAPI(APIView):
         if karma_awarded < 0:
             return CustomResponse(general_message="karma_awarded cannot be negative.").get_failure_response()
 
-        intern_user_id = task.assigned_to_id
-
         with transaction.atomic():
+            # Load and lock the task once, and run every check on that locked
+            # row: two verify requests at the same time can't both award karma,
+            # and a reassignment can't slip in between the checks and the award.
+            task = scoped_tasks(request).select_for_update(of=('self',)).filter(id=task_id).first()
+            if not task:
+                return CustomResponse(general_message="Task not found.").get_failure_response()
+            own = self_review_error(request, task.assigned_to_id, "task")
+            if own:
+                return CustomResponse(general_message=own).get_failure_response()
+            if task.is_verified:
+                return CustomResponse(general_message="Task is already verified.").get_failure_response()
+            intern_user_id = task.assigned_to_id
+
             task.is_verified = True
             task.verified_by_id = admin_id
             task.karma_awarded = karma_awarded
             task.save()
 
-            # Award karma to intern's wallet and log it.
-            if karma_awarded > 0:
-                task_list = TaskList.objects.filter(
-                    hashtag=InternHashtag.TASK_VERIFIED_HASHTAG.value
-                ).first()
-                if task_list:
-                    kal = KarmaActivityLog.objects.create(
-                        id=str(uuid.uuid4()),
-                        user_id=intern_user_id,
-                        task=task_list,
-                        karma=karma_awarded,
-                        appraiser_approved=True,
-                        task_message_id=task.id,  # Store intern task ID for karma revert tracking
-                        updated_by_id=admin_id,
-                        updated_at=now(),
-                        created_by_id=admin_id,
-                        created_at=now()
-                    )
-                    wallet, _ = Wallet.objects.get_or_create(
-                        user_id=intern_user_id,
-                        defaults={'created_by_id': admin_id, 'updated_by_id': admin_id}
-                    )
-                    Wallet.objects.filter(id=wallet.id).update(karma=F('karma') + karma_awarded)
-                    notify_karma_change(
-                        NotificationType.KARMA_AWARDED, intern_user_id, admin_id, task_list.title, karma_awarded, kal.id
-                    )
+            # Log the karma under the task's own hashtag and add it to the wallet.
+            # A 0-karma verify is logged too, so it shows in the activity feed
+            # (the wallet and notification are skipped for 0).
+            # Tasks from before hashtags log the old shared hashtag as text.
+            award_intern_karma(
+                user_id=intern_user_id,
+                karma=karma_awarded,
+                source=InternKarmaSource.TASK_VERIFIED.value,
+                hashtag=task.hashtag or InternHashtag.TASK_VERIFIED_HASHTAG.value,
+                actor_id=admin_id,
+                reason=task.title,
+                task=task,
+                team_id=task.team_id,
+            )
 
             from db.mentor import SystemActionLog
             SystemActionLog.objects.create(

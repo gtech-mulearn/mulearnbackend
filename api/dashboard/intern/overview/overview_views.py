@@ -5,15 +5,29 @@ from drf_spectacular.utils import extend_schema, OpenApiResponse
 from utils.intern_permissions import current_membership, members_only
 from utils.permission import CustomizePermission, JWTUtils, role_required
 from utils.response import CustomResponse
-from utils.types import RoleType
+from utils.types import InternKarmaSource, RoleType
 from utils.utils import CommonUtils
-from db.intern import InternTask, UserInternTeamLink
-from db.task import KarmaActivityLog
-from db.achievement import UserStreak
+from db.intern import InternKarmaActivityLog, InternTask, UserInternTeamLink
 
-from api.dashboard.intern.leaderboard.scoring import (
-    COMPLEXITY_WEIGHT, WEEKLY_STREAK_TYPE, ranked_members, scores_for,
-)
+from api.dashboard.intern.leaderboard.scoring import ranked_members
+
+# Title shown in the activity feed for rows that have no task.
+ACTIVITY_TITLES = {
+    InternKarmaSource.DAILY_LOG.value: "Daily timesheet submitted",
+    InternKarmaSource.MONTHLY_REVIEW.value: "Monthly review approved",
+    InternKarmaSource.TASK_VERIFIED.value: "Task verified",  # the task was deleted or reassigned
+}
+
+
+def _activity_title(log, user_id):
+    """
+    The task's title while the task is still assigned to this intern. If the
+    task was deleted or moved to someone else, a fixed label, so the intern
+    doesn't keep seeing a task that is no longer theirs.
+    """
+    if log.task and str(log.task.assigned_to_id) == str(user_id):
+        return log.task.title
+    return ACTIVITY_TITLES.get(log.source, log.hashtag)
 
 
 class InternOverviewStatusAPI(APIView):
@@ -24,8 +38,8 @@ class InternOverviewStatusAPI(APIView):
         tags=['Dashboard - Intern'],
         description=(
             "The intern's overview: current team (`guild` is deprecated: the team name), status, "
-            "first join date, intern karma, weekly streak, completed tasks and the leaderboard score (timesheets x 25 + verified task "
-            "karma x complexity weight). total_interns counts current team members."
+            "first join date, intern karma (sum of intern_karma_activity_log) and completed tasks. "
+            "total_interns counts current team members."
         ),
         responses={200: OpenApiResponse(description="Intern status overview data.")},
     )
@@ -35,15 +49,11 @@ class InternOverviewStatusAPI(APIView):
         if not link:
             return CustomResponse(general_message="Not an intern.").get_failure_response()
 
-        # The daily streak isn't shown here; it is only on the leaderboard.
-        weekly_streak = UserStreak.objects.filter(user_id=user_id, streak_type=WEEKLY_STREAK_TYPE).first()
         total_intern_karma = (
-            KarmaActivityLog.objects.filter(user_id=user_id, task__hashtag__startswith='#intern-')
+            InternKarmaActivityLog.objects.filter(user_id=user_id)
             .aggregate(Sum('karma'))['karma__sum'] or 0
         )
-        completed = list(
-            InternTask.objects.filter(assigned_to_id=user_id, status='COMPLETED').values_list('complexity', flat=True)
-        )
+        completed_tasks = InternTask.objects.filter(assigned_to_id=user_id, status='COMPLETED').count()
         first_joined = UserInternTeamLink.objects.filter(user_id=user_id).aggregate(first=Min('created_at'))['first']
 
         data = {
@@ -53,11 +63,7 @@ class InternOverviewStatusAPI(APIView):
             "status": link.intern_status,
             "join_date": first_joined.date().isoformat() if first_joined else None,
             "total_intern_karma": total_intern_karma,
-            "weekly_streak": weekly_streak.current_streak if weekly_streak else 0,
-            "longest_weekly_streak": weekly_streak.longest_streak if weekly_streak else 0,
-            "completed_tasks": len(completed),
-            "complexity_score": sum(COMPLEXITY_WEIGHT.get(c, 1) for c in completed),
-            "score": scores_for([user_id])[user_id],
+            "completed_tasks": completed_tasks,
             "total_interns": members_only(UserInternTeamLink.objects.all()).count(),
         }
         return CustomResponse(response=data).get_success_response()
@@ -69,25 +75,28 @@ class InternOverviewActivityAPI(APIView):
     @role_required([RoleType.INTERN.value])
     @extend_schema(
         tags=['Dashboard - Intern'],
-        description="Retrieve paginated intern karma activity log.",
+        description=(
+            "The intern's karma activity (Quest Log) from intern_karma_activity_log, newest first: "
+            "verified tasks (the task's title and hashtag), daily timesheets and approved monthly "
+            "reviews. Search matches the hashtag or the task title."
+        ),
         responses={200: OpenApiResponse(description="List of intern karma activity entries.")},
     )
     def get(self, request):
         user_id = JWTUtils.fetch_user_id(request)
-        logs = KarmaActivityLog.objects.filter(
-            user_id=user_id, 
-            task__hashtag__startswith='#intern-'
-        ).select_related('task').order_by('-created_at')
-        
+        logs = InternKarmaActivityLog.objects.filter(user_id=user_id).select_related('task').order_by('-created_at')
+
         paginated_queryset = CommonUtils.get_paginated_queryset(
             logs, request,
-            ['task__title'],
+            ['hashtag', 'task__title'],
             {'created_at': 'created_at'}
         )
-        
+
         data = [{
             "id": log.id,
-            "task_title": log.task.title,
+            "task_title": _activity_title(log, user_id),
+            "hashtag": log.hashtag,
+            "source": log.source,
             "karma": log.karma,
             "created_at": log.created_at
         } for log in paginated_queryset.get("queryset")]
@@ -111,7 +120,7 @@ class InternOverviewLeaderboardTopAPI(APIView):
     )
     def get(self, request):
         top_three = [
-            {key: row[key] for key in ("user_id", "full_name", "team", "guild", "score", "rank")}
+            {key: row[key] for key in ("user_id", "full_name", "team", "guild", "karma", "rank")}
             for row in ranked_members()[:3]
         ]
         return CustomResponse(response=top_three).get_success_response()
