@@ -6,7 +6,8 @@ from django.db import connections, router
 from django.db.utils import ConnectionHandler
 from django.test.utils import CaptureQueriesContext
 
-from mu_celery.leaderboard_cron import DateTimeUtils, _build_college_monthly_leaderboard
+from utils.utils import DateTimeUtils
+from mu_celery.leaderboard_cron import _build_college_monthly_leaderboard
 
 
 def test_monthly_colleges_rank_and_count_contributors_across_both_logs(monkeypatch, django_db_blocker):
