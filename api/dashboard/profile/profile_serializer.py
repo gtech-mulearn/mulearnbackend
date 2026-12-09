@@ -6,6 +6,7 @@ from django.db import transaction
 from django.db.models import F, Sum, Q, Case, When, Value, CharField, Exists, OuterRef
 from rest_framework import serializers
 from rest_framework.serializers import ModelSerializer
+from api.leaderboard.boards import student_profile_rank
 from db.task import UserIgLvlLink
 from db.organization import UserOrganizationLink, District
 from db.task import (
@@ -162,16 +163,12 @@ def get_active_user_count():
 
 
 def get_karma_rank(user, roles):
-    """
-    Rank of `user` by karma within their peer group (mentors, enablers, or
-    everyone else), or None when the user is not in that group.
+    """Use the student board position for eligible students and the existing peer rank otherwise."""
+    if user.exist_in_guild:
+        rank = student_profile_rank(user)
+        if rank is not None:
+            return rank
 
-    Ordering is karma desc, then wallet.updated_at desc, then created_at asc.
-    This used to load the user_id of every wallet at or above the user's karma
-    into Python and call list.index(); for a low-karma user that is most of the
-    wallet table. The same position is now computed by counting the wallets
-    that sort strictly ahead.
-    """
     wallet = user.wallet_user
     ahead = (
         Q(karma__gt=wallet.karma)
