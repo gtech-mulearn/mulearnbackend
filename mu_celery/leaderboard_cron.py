@@ -12,12 +12,12 @@ TTL = 60 * 60 * 13  # 13 hours
 
 def _build_students_leaderboard():
     board = student_board()
-    return display_rows(board, board[:20])
+    return display_rows(board[:20], students=True)
 
 
 def _build_students_monthly_leaderboard():
     board = monthly_student_board()
-    return display_rows(board, board[:20])
+    return display_rows(board[:20], students=True)
 
 
 def _build_college_monthly_leaderboard():

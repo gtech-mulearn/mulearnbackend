@@ -9,7 +9,10 @@ from db.user import User, UserRoleLink, UserMentor, MentorScopeGrant, MentorAppl
 from db.mentor import MentorshipSession, MentorshipSessionUserLink
 from utils.response import CustomResponse
 from utils.types import OrganizationType, RoleType
-from .boards import college_board, monthly_college_board, monthly_student_board, paginated_board, student_board
+from .boards import (
+    college_board, monthly_college_board, monthly_student_board, paginated_board, paginated_rows, ranked_rows,
+    student_board,
+)
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 import json
 import logging
@@ -23,6 +26,10 @@ logger = logging.getLogger(__name__)
 WADHWANI_COLLEGE_KEY = "leaderboard:wadhwani:college"
 WADHWANI_ZONAL_KEY = "leaderboard:wadhwani:zonal"
 WADHWANI_TTL = 60 * 15
+
+# Searched and paged monthly requests read a ranked snapshot of the whole
+# monthly board, so the monthly sums run at most once per TTL per board.
+RANKED_TTL = 60 * 15
 
 
 def safe_cache_get(key):
@@ -147,13 +154,15 @@ class StudentsLeaderboard(APIView):
 class StudentsMonthlyLeaderboard(APIView):
     @leaderboard_schema(STUDENT_FIELDS)
     def get(self, request):
-        if page_requested(request):
-            return CustomResponse(response=paginated_board(monthly_student_board(), request)).get_success_response()
-
-        from mu_celery.leaderboard_cron import _build_students_monthly_leaderboard
-
         month_label = datetime.utcnow().strftime("%Y-%m")
         monthly_key = f"leaderboard:students:month:{month_label}"
+        if page_requested(request):
+            rows = get_or_rebuild_leaderboard(
+                f"{monthly_key}:ranked", lambda: ranked_rows(monthly_student_board()), timeout=RANKED_TTL,
+            )
+            return CustomResponse(response=paginated_rows(rows, request, students=True)).get_success_response()
+
+        from mu_celery.leaderboard_cron import _build_students_monthly_leaderboard
 
         data = get_or_rebuild_leaderboard(monthly_key, _build_students_monthly_leaderboard)
         return CustomResponse(response=data).get_success_response()
@@ -171,13 +180,15 @@ class CollegeLeaderboard(APIView):
 class CollegeMonthlyLeaderboard(APIView):
     @leaderboard_schema(("id", "code", "title", "total_karma", "students"))
     def get(self, request):
-        if page_requested(request):
-            return CustomResponse(response=paginated_board(monthly_college_board(), request)).get_success_response()
-
-        from mu_celery.leaderboard_cron import _build_college_monthly_leaderboard
-
         month_label = datetime.utcnow().strftime("%Y-%m")
         college_monthly_key = f"leaderboard:college:month:{month_label}"
+        if page_requested(request):
+            rows = get_or_rebuild_leaderboard(
+                f"{college_monthly_key}:ranked", lambda: ranked_rows(monthly_college_board()), timeout=RANKED_TTL,
+            )
+            return CustomResponse(response=paginated_rows(rows, request, students=False)).get_success_response()
+
+        from mu_celery.leaderboard_cron import _build_college_monthly_leaderboard
 
         data = get_or_rebuild_leaderboard(college_monthly_key, _build_college_monthly_leaderboard)
         return CustomResponse(response=data).get_success_response()
