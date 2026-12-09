@@ -16,8 +16,8 @@ from utils.intern_permissions import working_members
 def ranked_members():
     """
     Every ranked member, most karma first: a list of dicts with user_id,
-    full_name, team ({id, name, code}), guild (deprecated: the team name),
-    karma and rank. Ties keep a stable order by name.
+    full_name, muid, profile_pic, status (intern_status), team ({id, name,
+    code}), guild (deprecated: the team name), karma and rank. Ties keep a stable order by name.
     """
     links = list(
         working_members(UserInternTeamLink.objects.select_related('user', 'team'))
@@ -31,6 +31,10 @@ def ranked_members():
         {
             "user_id": link.user_id,
             "full_name": link.user.full_name,
+            "muid": link.user.muid,
+            "profile_pic": link.user.profile_pic,
+            # ACTIVE or ON_LEAVE (INACTIVE members are not ranked).
+            "status": link.intern_status,
             "team": {"id": link.team.id, "name": link.team.name, "code": link.team.code},
             # Deprecated: the old guild field, now the team name. Kept for existing clients.
             "guild": link.team.name,
