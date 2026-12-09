@@ -13,7 +13,7 @@ class InternTaskSerializer(serializers.ModelSerializer):
         model = InternTask
         fields = [
             'id', 'title', 'description', 'category', 'hashtag', 'complexity',
-            'assigned_to', 'assigned_to_name', 'status',
+            'assigned_to', 'assigned_to_name', 'status', 'deadline',
             'remark', 'team', 'karma_awarded', 'output_link', 'is_verified', 'verified_by',
             'created_by', 'created_by_name', 'created_at', 'updated_at'
         ]
