@@ -139,6 +139,59 @@ def test_dynamic_access_is_cached_and_invalidated():
 
 
 @override_settings(CACHES=LOCMEM)
+def test_revoke_during_cache_fill_is_not_restored():
+    """A reader that read the grants before a revoke must not put them back in the cache."""
+    granted, revoked = ["u-9"], []
+    state = {"users": granted, "revoke_mid_read": True}
+
+    def users_filter(**kwargs):
+        users_qs = mock.MagicMock()
+        users_qs.values_list.return_value = list(state["users"])
+        if state["revoke_mid_read"]:
+            # The admin revokes after this reader queried, before it calls cache.set().
+            state["revoke_mid_read"] = False
+            state["users"] = revoked
+            permission.invalidate_dynamic_access("Campus")
+        return users_qs
+
+    roles_qs = mock.MagicMock()
+    roles_qs.values_list.return_value = []
+    with mock.patch.object(permission.DynamicRole.objects, "filter", return_value=roles_qs), \
+         mock.patch.object(permission.DynamicUser.objects, "filter", side_effect=users_filter):
+        assert permission.get_dynamic_access("Campus")["users"] == ["u-9"]  # the in-flight read
+        assert permission.get_dynamic_access("Campus")["users"] == []       # not the stale copy
+
+
+@override_settings(CACHES=LOCMEM)
+def test_invalidate_also_clears_all_types_entry():
+    roles = mock.MagicMock()
+    roles.values_list.return_value = [("Campus", "Admins")]
+    users = mock.MagicMock()
+    users.values_list.return_value = []
+    with mock.patch.object(permission.DynamicRole, "objects", roles), \
+         mock.patch.object(permission.DynamicUser, "objects", users):
+        assert permission.get_all_dynamic_access() == {"Campus": {"roles": ["Admins"], "users": []}}
+        roles.values_list.return_value = []
+        assert permission.get_all_dynamic_access() == {"Campus": {"roles": ["Admins"], "users": []}}  # cached
+        permission.invalidate_dynamic_access()
+        assert permission.get_all_dynamic_access() == {}
+
+
+@override_settings(CACHES=LOCMEM)
+def test_dynamic_access_works_without_cache():
+    roles_qs = mock.MagicMock()
+    roles_qs.values_list.return_value = ["Admins"]
+    users_qs = mock.MagicMock()
+    users_qs.values_list.return_value = []
+    with mock.patch.object(permission.DynamicRole.objects, "filter", return_value=roles_qs) as roles, \
+         mock.patch.object(permission.DynamicUser.objects, "filter", return_value=users_qs), \
+         mock.patch.object(permission.cache, "get", side_effect=ConnectionError("redis down")):
+        assert permission.get_dynamic_access("Campus") == {"roles": ["Admins"], "users": []}
+        assert permission.get_dynamic_access("Campus") == {"roles": ["Admins"], "users": []}
+        assert roles.call_count == 2  # read from the database each time
+
+
+@override_settings(CACHES=LOCMEM)
 def test_dynamic_role_required_allows_listed_role_and_user():
     with mock.patch.object(permission, "get_dynamic_access",
                            return_value={"roles": ["Admins"], "users": ["u-1"]}):
