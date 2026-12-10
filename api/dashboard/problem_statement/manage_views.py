@@ -77,10 +77,15 @@ class ManageBase(APIView):
         ).data
 
     def find(self, request, statement_id):
-        """(statement, error): the statement inside the caller's scope, or a 403/404 response."""
-        qs, _, error = self.scope(request)
+        """
+        (statement, error): the statement inside the caller's scope, or a 403/404 response.
+        Also sets ``self.owner_company_id``: the caller's company (None for admins), which
+        writers pass on so ownership is checked again on the locked row.
+        """
+        qs, company, error = self.scope(request)
         if error:
             return None, error
+        self.owner_company_id = company.id if company else None
         statement = qs.filter(id=statement_id).first()
         if not statement:
             return None, ps_utils.not_found()
@@ -196,9 +201,9 @@ class DetailBase(ManageBase):
         statement, error = self.find(request, statement_id)
         if error:
             return error
-        _, company, _ = self.scope(request)
+        is_company = self.owner_company_id is not None
         serializer_class = (
-            serializers.ProblemStatementWriteSerializer if company
+            serializers.ProblemStatementWriteSerializer if is_company
             else serializers.AdminProblemStatementWriteSerializer
         )
         serializer = serializer_class(data=request.data, partial=True)
@@ -218,13 +223,15 @@ class DetailBase(ManageBase):
             if data.get(key, "") != "" or (key in data and data[key] is None):
                 kwargs[key] = data[key]
         outcome = {}
-        error = ps_utils.apply_changes(statement.id, data, user_id, result=outcome, **kwargs)
+        error = ps_utils.apply_changes(
+            statement.id, data, user_id, result=outcome, owner_company_id=self.owner_company_id, **kwargs
+        )
         if error:
             return error
         # Compare with the value read under the row lock, not the one read before it.
         if mentioned and mentioned.id != outcome.get("previous_on_behalf_of_id"):
             ps_utils.notify_on_behalf_of(mentioned, statement, user_id, created=False)
-        if company is None:  # admin caller: tell the company side
+        if not is_company:  # admin caller: tell the company side
             ps_utils.notify_company_after_edit(statement, data, outcome, user_id, "company_id" in kwargs or "community_id" in kwargs)
         return CustomResponse(
             general_message="Problem statement updated.", response=self.render(self.fresh(statement.id))
@@ -237,9 +244,10 @@ class DetailBase(ManageBase):
         with transaction.atomic():
             # Lock the statement before the cascade touches interaction rows: learner
             # writes lock statement -> interaction, so the same order here avoids deadlocks.
-            statement = ps_utils.lock_statement(statement.id)
-            if statement:
-                statement.delete()  # interactions go with it via the FK cascade
+            statement = ps_utils.lock_statement(statement.id, self.owner_company_id)
+            if not statement:  # deleted meanwhile, or moved out of this company
+                return ps_utils.not_found()
+            statement.delete()  # interactions go with it via the FK cascade
         return CustomResponse(general_message="Problem statement deleted.").get_success_response()
 
 
@@ -251,7 +259,9 @@ class StatusActionBase(ManageBase):
         statement, error = self.find(request, statement_id)
         if error:
             return error
-        error = type(self).mutation(statement.id, JWTUtils.fetch_user_id(request))
+        error = type(self).mutation(
+            statement.id, JWTUtils.fetch_user_id(request), owner_company_id=self.owner_company_id
+        )
         if error:
             return error
         return CustomResponse(
