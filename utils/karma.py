@@ -5,7 +5,7 @@ from utils.utils import DateTimeUtils
 from django.db.models import F
 
 
-def notify_karma_change(notif_type, recipient_id, actor_id, task_title, karma, kal_id):
+def notify_karma_change(notif_type, recipient_id, actor_id, task_title, karma, kal_id, entity_type=None):
     """
     Fire an individual KARMA_AWARDED/KARMA_REMOVED notification for one
     KarmaActivityLog row. Shared by every karma-writing call site in the
@@ -19,6 +19,9 @@ def notify_karma_change(notif_type, recipient_id, actor_id, task_title, karma, k
     audience IS the actor, so passing actor_id in that case would silently
     drop the only recipient. Only pass it through when someone else is
     actually the one who triggered it.
+
+    entity_type: the table kal_id belongs to. None means karma_activity_log
+    (derived from notif_type); intern karma passes intern_karma_activity_log.
     """
     from api.notification.service import NotificationService
     from api.notification.audience import Audience
@@ -33,8 +36,26 @@ def notify_karma_change(notif_type, recipient_id, actor_id, task_title, karma, k
         audience   = Audience.user(str(recipient_id)),
         context    = {"karma": karma, "reason": task_title},
         entity_id  = str(kal_id),
+        entity_type = entity_type,
         occurrence = "1",
         actor_id   = effective_actor,
+    )
+
+
+def change_wallet_karma(user_id, karma, actor_id):
+    """
+    Add karma (negative to take it off) to one user's wallet, creating the
+    wallet if it is missing. Uses F() so concurrent changes don't overwrite
+    each other; .update() skips auto_now, so the timestamps are set here.
+    """
+    wallet, _ = Wallet.objects.get_or_create(
+        user_id=user_id, defaults={"created_by_id": actor_id, "updated_by_id": actor_id}
+    )
+    current_time = DateTimeUtils.get_current_utc_time()
+    Wallet.objects.filter(id=wallet.id).update(
+        karma=F("karma") + karma,
+        karma_last_updated_at=current_time,
+        updated_at=current_time,
     )
 
 
