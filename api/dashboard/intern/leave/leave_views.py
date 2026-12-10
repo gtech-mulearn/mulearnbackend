@@ -24,13 +24,16 @@ class InternLeaveRequestAPI(APIView):
     def get(self, request, leave_id=None):
         user_id = JWTUtils.fetch_user_id(request)
         if leave_id:
-            leave = InternLeaveRequest.objects.filter(id=leave_id, user_id=user_id).first()
+            leave = InternLeaveRequest.objects.select_related('team', 'reviewed_by').filter(id=leave_id, user_id=user_id).first()
             if not leave:
                 return CustomResponse(general_message="Leave request not found.").get_failure_response()
             serializer = InternLeaveHistorySerializer(leave)
             return CustomResponse(response=serializer.data).get_success_response()
             
-        leaves = InternLeaveRequest.objects.filter(user_id=user_id).order_by('-created_at')
+        leaves = (
+            InternLeaveRequest.objects.select_related('team', 'reviewed_by')
+            .filter(user_id=user_id).order_by('-created_at')
+        )
         
         paginated_queryset = CommonUtils.get_paginated_queryset(
             leaves, request,
@@ -49,7 +52,11 @@ class InternLeaveRequestAPI(APIView):
     @role_required([RoleType.INTERN.value])
     @extend_schema(
         tags=['Dashboard - Intern'],
-        description="Submit a new intern leave request.",
+        description=(
+            "Submit a new intern leave request. Needs a current team membership that isn't "
+            "INACTIVE; the request belongs to that team. If the intern is reassigned while it is "
+            "pending, it moves to the new team."
+        ),
         request=InternLeaveRequestSerializer,
         responses={200: OpenApiResponse(description="Leave request submitted successfully.")},
     )
@@ -105,7 +112,10 @@ class InternLeaveHistoryAPI(APIView):
     )
     def get(self, request):
         user_id = JWTUtils.fetch_user_id(request)
-        leaves = InternLeaveRequest.objects.filter(user_id=user_id).order_by('-created_at')
+        leaves = (
+            InternLeaveRequest.objects.select_related('team', 'reviewed_by')
+            .filter(user_id=user_id).order_by('-created_at')
+        )
         
         paginated_queryset = CommonUtils.get_paginated_queryset(
             leaves, request,
@@ -132,18 +142,18 @@ class InternLeaveBalanceAPI(APIView):
     )
     def get(self, request):
         user_id = JWTUtils.fetch_user_id(request)
-        from django.db.models import Sum
+        from django.db.models import Q, Sum
 
-        approved = InternLeaveRequest.objects.filter(
+        leave_types = ['SICK', 'CASUAL', 'WFH', 'EMERGENCY']
+        # One conditional aggregate instead of one SUM per leave type.
+        totals = InternLeaveRequest.objects.filter(
             user_id=user_id,
             status=InternLeaveStatus.APPROVED.value,
-        )
+        ).aggregate(**{
+            leave_type: Sum('duration_days', filter=Q(leave_type=leave_type))
+            for leave_type in leave_types
+        })
 
-        data = {}
-        for leave_type in ['SICK', 'CASUAL', 'WFH', 'EMERGENCY']:
-            used = approved.filter(leave_type=leave_type).aggregate(
-                Sum('duration_days')
-            )['duration_days__sum'] or 0
-            data[leave_type] = {'used': used}
+        data = {leave_type: {'used': totals[leave_type] or 0} for leave_type in leave_types}
 
         return CustomResponse(response=data).get_success_response()
