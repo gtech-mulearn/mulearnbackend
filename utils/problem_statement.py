@@ -43,7 +43,7 @@ def deadline_passed(statement):
     return statement.deadline is not None and statement.deadline <= timezone.now()
 
 
-def lock_statement(statement_id):
+def lock_statement(statement_id, owner_company_id=None):
     """
     Lock and re-read the statement row; must run inside ``transaction.atomic``.
 
@@ -52,8 +52,16 @@ def lock_statement(statement_id):
     publish/unpublish and delete take the same lock, so the deadline or status
     can't change between the check and the write, and every writer locks the
     statement before any interaction row (one lock order, no deadlocks).
+
+    ``owner_company_id`` (a company caller's own company) re-checks ownership on the
+    locked row: the view's scope check runs before the lock, so an admin could move
+    the statement to another company in between. Then the row is not returned
+    (None, which callers treat as not found). None means no ownership check (admins).
     """
-    return ProblemStatement.objects.select_for_update().filter(id=statement_id).first()
+    qs = ProblemStatement.objects.select_for_update().filter(id=statement_id)
+    if owner_company_id is not None:
+        qs = qs.filter(company_id=owner_company_id)
+    return qs.first()
 
 
 def interaction_counts(statement_ids):
@@ -212,7 +220,7 @@ def notify_company_after_edit(statement, data, outcome, actor_id, relink_request
 
 
 def apply_changes(statement_id, data, user_id, on_behalf_of_id=_UNSET, company_id=_UNSET,
-                  community_id=_UNSET, result=None):
+                  community_id=_UNSET, result=None, owner_company_id=None):
     """
     Returns an error response, or None on success. ``on_behalf_of_id`` None clears the mention.
     ``company_id`` / ``community_id`` re-link the statement; None unlinks it. A statement has a
@@ -222,10 +230,10 @@ def apply_changes(statement_id, data, user_id, on_behalf_of_id=_UNSET, company_i
     un-verified or deleted between the check and the write. Linking what it already has is a
     no-op. If a ``result`` dict is passed it receives ``previous_on_behalf_of_id``,
     ``previous_company_id`` (read under the row lock) and, when the company link changed,
-    ``company`` (the new Company or None).
+    ``company`` (the new Company or None). ``owner_company_id``: see ``lock_statement``.
     """
     with transaction.atomic():
-        statement = ProblemStatement.objects.select_for_update().filter(id=statement_id).first()
+        statement = lock_statement(statement_id, owner_company_id)
         if not statement:
             return not_found()
         if result is not None:
@@ -283,9 +291,9 @@ def apply_changes(statement_id, data, user_id, on_behalf_of_id=_UNSET, company_i
     return None
 
 
-def publish(statement_id, user_id):
+def publish(statement_id, user_id, owner_company_id=None):
     with transaction.atomic():
-        statement = ProblemStatement.objects.select_for_update().filter(id=statement_id).first()
+        statement = lock_statement(statement_id, owner_company_id)
         if not statement:
             return not_found()
         if statement.status == ProblemStatement.Status.PUBLISHED:
@@ -302,9 +310,9 @@ def publish(statement_id, user_id):
     return None
 
 
-def unpublish(statement_id, user_id):
+def unpublish(statement_id, user_id, owner_company_id=None):
     with transaction.atomic():
-        statement = ProblemStatement.objects.select_for_update().filter(id=statement_id).first()
+        statement = lock_statement(statement_id, owner_company_id)
         if not statement:
             return not_found()
         if statement.status != ProblemStatement.Status.PUBLISHED:

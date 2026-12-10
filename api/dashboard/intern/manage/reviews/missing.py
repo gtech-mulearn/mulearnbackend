@@ -57,6 +57,11 @@ def _row_for(rows, day_start, day_end):
     return best
 
 
+def _intern_on(rows, day):
+    """True when one of the person's membership rows covers `day`."""
+    return any(row.join_date <= day <= row.end_date for row in rows)
+
+
 def _approved_leave(user_ids, start, end):
     leave = defaultdict(list)
     for user_id, s, e, kind in InternLeaveRequest.objects.filter(
@@ -100,15 +105,25 @@ def daily_missing(request, start, end):
 def monthly_missing(request, months):
     """
     [(window, row, leave_days)] for every person with no PENDING or APPROVED review
-    for a month in `months` (a list of MonthlyReviewWindow). Someone whose tenure
+    for a month in `months` (a list of MonthlyReviewWindow). Someone whose internship
     ends before that month's window closes is left out: they leave during (or
     before) the window, and can't submit once their tenure has ended.
+
+    "Internship ends" looks at all of the person's rows, not only the row the entry
+    is filed under: an intern moved to another team on the 1st has an old-team row
+    ending then, but the new row keeps them an intern through the window, so the
+    month is still owed (and filed under the team they were in for that month).
     """
     if not months:
         return []
     start, end = months[0].period_start, months[-1].period_end
-    rows, team_id = scoped_rows(request, start, end)
-    user_ids = {row.user_id for row in rows}
+    # Rows are read up to the last window's close, past the month itself, so a row
+    # that starts after month end but inside the window (a team move) is seen.
+    rows, team_id = scoped_rows(request, start, max(window.closes_on for window in months))
+    rows_by_user = defaultdict(list)
+    for row in rows:
+        rows_by_user[row.user_id].append(row)
+    user_ids = set(rows_by_user)
     submitted = set(
         InternMonthlyReview.objects.filter(
             user_id__in=user_ids, status__in=SUBMITTED_REVIEW,
@@ -119,7 +134,9 @@ def monthly_missing(request, months):
     out = []
     for window in months:
         for user_id, row in _row_for(rows, window.period_start, window.period_end).items():
-            if (user_id, window.year, window.month) in submitted or row.end_date < window.closes_on:
+            if (user_id, window.year, window.month) in submitted:
+                continue
+            if not _intern_on(rows_by_user[user_id], window.closes_on):
                 continue
             if team_id and row.team_id != team_id:
                 continue
