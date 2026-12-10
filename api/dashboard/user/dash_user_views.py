@@ -4,18 +4,19 @@ from datetime import timedelta
 from decouple import config as decouple_config
 from django.contrib.auth.hashers import make_password
 from django.core.files.storage import FileSystemStorage
+from django.db import transaction
 from django.db.models import Prefetch, Q
 from rest_framework.views import APIView
 
 from db.organization import UserOrganizationLink
 from db.task import UserIgLink
 from db.user import ForgotPassword, User, UserRoleLink
+from utils.intern_permissions import deactivate_members, record_lead_removed
 from utils.permission import CustomizePermission, JWTUtils, role_required
 from utils.response import CustomResponse
-from utils.types import OrganizationType, RoleType, WebHookActions, WebHookCategory
+from utils.types import InternActorRole, OrganizationType, RoleType, WebHookActions, WebHookCategory
 from utils.utils import CommonUtils, DateTimeUtils, DiscordWebhooks, send_template_mail
 from . import dash_user_serializer
-from django.core.cache import cache
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiResponse
 from rest_framework import serializers as s
 
@@ -32,7 +33,6 @@ class UserInfoAPI(APIView):
     )
     def get(self, request):
         user_muid = JWTUtils.fetch_muid(request)
-        user_id = JWTUtils.fetch_user_id(request)
         user = (
             User.objects.prefetch_related(
                 "user_domains", "user_endgoals", "user_role_link_user__role"
@@ -40,18 +40,10 @@ class UserInfoAPI(APIView):
             .filter(muid=user_muid)
             .first()
         )
-        if user is not None:
-            cache.set(f"db_user_{user_id}", user, timeout=60)
         if user is None:
             return CustomResponse(
                 general_message="No user data available"
             ).get_failure_response()
-
-        try:
-            cache.set(f"db_user_{user_muid}", user, timeout=60)
-        except Exception:
-            # Cache is an optimization; user info should still return when Redis is unavailable.
-            pass
 
         response = dash_user_serializer.UserSerializer(user, many=False).data
 
@@ -117,9 +109,6 @@ class UserGetPatchDeleteAPI(APIView):
         )
         if serializer.is_valid():
             serializer.save()
-            cache.delete(f"db_user_{user_id}")
-
-            cache.delete(f"db_user_{user.muid}")
 
             DiscordWebhooks.general_updates(
                 WebHookCategory.USER.value, WebHookActions.UPDATE.value, user_id
@@ -358,8 +347,19 @@ class UserVerificationAPI(APIView):
         responses={200: dash_user_serializer.UserVerificationSerializer},
     )
     def delete(self, request, link_id):
-        link = UserRoleLink.objects.get(id=link_id)
-        link.delete()
+        link = UserRoleLink.objects.select_related("role").get(id=link_id)
+        title = link.role.title
+        with transaction.atomic():
+            link.delete()
+            # An intern role taken away here must move the team membership too.
+            if title == RoleType.INTERN.value:
+                deactivate_members(
+                    [link.user_id], JWTUtils.fetch_user_id(request), role=InternActorRole.ADMIN.value
+                )
+            elif title == RoleType.INTERN_LEAD.value:
+                record_lead_removed(
+                    [link.user_id], JWTUtils.fetch_user_id(request), role=InternActorRole.ADMIN.value
+                )
 
         return CustomResponse(
             general_message="Link deleted successfully"
@@ -592,12 +592,6 @@ class UserAddOrgAPI(APIView):
                 return CustomResponse(
                     general_message="organisation linked successfully"
                 ).get_success_response()
-
-            try:
-                cache.delete(f"db_user_{user_id}")
-                cache.delete(f"db_user_{user.muid}")
-            except Exception:
-                pass
 
             return CustomResponse(
                 general_message="organisation linked successfully",
