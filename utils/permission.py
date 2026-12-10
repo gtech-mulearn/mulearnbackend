@@ -3,11 +3,13 @@ from db.user import UserMentor
 from utils.response import CustomResponse
 import datetime
 from datetime import datetime
+import time
 
 # pyrefly: ignore [missing-import]
 import jwt
 from django.conf import settings
 from django.core.cache import cache
+from django.db import transaction
 from django.http import HttpRequest
 from rest_framework import authentication
 from rest_framework.authentication import get_authorization_header
@@ -334,32 +336,55 @@ def verified_role_required(roles):
 
 
 # Who may use a dynamic management type changes only when an admin edits it, but
-# it was read from the database (two queries) on every guarded request. The key
-# space is the set of management types passed to the decorator in code, so it is
-# small and fixed. Writes in api/dashboard/dynamic_management call
-# invalidate_dynamic_access(); the TTL only bounds staleness if one is missed.
+# it was read from the database (two queries) on every guarded request, so it is
+# cached for DYNAMIC_ACCESS_CACHE_TTL.
+#
+# The cache keys carry a version number, and every change bumps the version
+# instead of deleting keys. A reader notes the version BEFORE it queries the
+# database and stores what it read under that version. If a grant is revoked
+# while a reader is between its query and its cache.set(), the reader's stale
+# copy lands under the old version, which nobody reads any more, so a revoked
+# grant can't be put back into the cache. (Deleting the key, as before, lost
+# that race: the late cache.set() restored the old grants for a whole TTL.)
+#
+# One version covers every type: changes are rare admin actions, and a single
+# counter is also what the all-types entry needs. Changes made through the
+# dynamic management API call invalidate_dynamic_access(); grants removed or
+# renamed some other way (a user or role deleted, a role renamed) bump it via
+# the signals in utils.apps.
 DYNAMIC_ACCESS_CACHE_TTL = 60 * 5
+_DYNAMIC_ACCESS_VERSION_KEY = "dynamic_access:version"
 
 
-def _dynamic_access_cache_key(type):
-    return f"dynamic_access:{type}"
+def _dynamic_access_version():
+    """The current version, or None when the cache can't be used (then nothing is cached)."""
+    try:
+        version = cache.get(_DYNAMIC_ACCESS_VERSION_KEY)
+        if version is None:
+            # Start from the clock rather than 0, so a version key that was evicted
+            # and re-created can't come back to a number older entries still use.
+            cache.add(_DYNAMIC_ACCESS_VERSION_KEY, time.time_ns(), None)
+            version = cache.get(_DYNAMIC_ACCESS_VERSION_KEY)
+        return version
+    except Exception:
+        return None
 
 
-def get_dynamic_access(type):
-    key = _dynamic_access_cache_key(type)
+def _dynamic_access_cache_key(version, type):
+    return f"dynamic_access:v{version}:{type}"
+
+
+def _cached(key_suffix, load):
+    version = _dynamic_access_version()
+    if version is None:
+        return load()
+    key = _dynamic_access_cache_key(version, key_suffix)
     try:
         access = cache.get(key)
     except Exception:
         access = None
     if access is None:
-        access = {
-            "roles": list(
-                DynamicRole.objects.filter(type=type).values_list('role__title', flat=True)
-            ),
-            "users": list(
-                DynamicUser.objects.filter(type=type).values_list('user__id', flat=True)
-            ),
-        }
+        access = load()
         try:
             cache.set(key, access, DYNAMIC_ACCESS_CACHE_TTL)
         except Exception:
@@ -368,35 +393,59 @@ def get_dynamic_access(type):
     return access
 
 
-_ALL_DYNAMIC_ACCESS_CACHE_KEY = "dynamic_access:__all__"
+def get_dynamic_access(type):
+    return _cached(type, lambda: {
+        "roles": list(
+            DynamicRole.objects.filter(type=type).values_list('role__title', flat=True)
+        ),
+        "users": list(
+            DynamicUser.objects.filter(type=type).values_list('user__id', flat=True)
+        ),
+    })
+
+
+def _load_all_dynamic_access():
+    access = {}
+    for type, title in DynamicRole.objects.values_list("type", "role__title"):
+        access.setdefault(type, {"roles": [], "users": []})["roles"].append(title)
+    for type, user_id in DynamicUser.objects.values_list("type", "user_id"):
+        access.setdefault(type, {"roles": [], "users": []})["users"].append(user_id)
+    return access
 
 
 def get_all_dynamic_access():
     """
     {type: {"roles": [...], "users": [...]}} for every type present in
-    dynamic_role / dynamic_user. One fixed key; used where all types are needed
-    at once (the user's dynamic_type list on /dashboard/user/info/).
+    dynamic_role / dynamic_user. Used where all types are needed at once (the
+    user's dynamic_type list on /dashboard/user/info/).
     """
+    return _cached("__all__", _load_all_dynamic_access)
+
+
+def invalidate_dynamic_access(type=None):
+    """
+    Make every cached access list stale (all types: one version covers them).
+    ``type`` is kept for existing callers.
+
+    Bumps now and, inside a transaction, again once it commits: until then other
+    connections still read the old rows, and a reader that fills the cache in
+    between would otherwise store them under the new version.
+    """
+    _bump_dynamic_access_version()
+    if transaction.get_connection().in_atomic_block:
+        transaction.on_commit(_bump_dynamic_access_version)
+
+
+def _bump_dynamic_access_version():
     try:
-        access = cache.get(_ALL_DYNAMIC_ACCESS_CACHE_KEY)
-    except Exception:
-        access = None
-    if access is None:
-        access = {}
-        for type, title in DynamicRole.objects.values_list("type", "role__title"):
-            access.setdefault(type, {"roles": [], "users": []})["roles"].append(title)
-        for type, user_id in DynamicUser.objects.values_list("type", "user_id"):
-            access.setdefault(type, {"roles": [], "users": []})["users"].append(user_id)
+        cache.incr(_DYNAMIC_ACCESS_VERSION_KEY)
+    except ValueError:
+        # No version yet (never read, or evicted): any fresh value differs from
+        # the one a reader may still hold.
         try:
-            cache.set(_ALL_DYNAMIC_ACCESS_CACHE_KEY, access, DYNAMIC_ACCESS_CACHE_TTL)
+            cache.add(_DYNAMIC_ACCESS_VERSION_KEY, time.time_ns(), None)
         except Exception:
             pass
-    return access
-
-
-def invalidate_dynamic_access(type):
-    try:
-        cache.delete_many([_dynamic_access_cache_key(type), _ALL_DYNAMIC_ACCESS_CACHE_KEY])
     except Exception:
         pass
 
