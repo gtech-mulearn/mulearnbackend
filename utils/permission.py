@@ -366,12 +366,42 @@ def verified_role_required(roles):
 
 
 
+def _same_user_id(a, b) -> bool:
+    """Ids compared the way the database and serializers treat them: spaces,
+    case and UUID hyphens don't make two ids different."""
+    def norm(x):
+        return str(x).strip().lower().replace("-", "")
+    return a is not None and b is not None and norm(a) == norm(b)
+
+
 def includes_caller(request, user_ids) -> bool:
-    """True when the calling user is one of `user_ids` (a list, or one id)."""
-    if not isinstance(user_ids, (list, tuple)):
+    """True when the calling user is one of `user_ids` (a list, or one id).
+
+    Pass ids that were resolved the way they will be saved (from the database
+    or the validated serializer data), not raw request values.
+    """
+    if not isinstance(user_ids, (list, tuple, set)):
         user_ids = [user_ids]
-    caller = str(JWTUtils.fetch_user_id(request))
-    return any(str(u) == caller for u in user_ids if u is not None)
+    caller = JWTUtils.fetch_user_id(request)
+    return any(_same_user_id(u, caller) for u in user_ids)
+
+
+def request_list(request, key):
+    """Every value of a list field: all repeated form fields, or the JSON list.
+
+    QueryDict.get() returns only the last repeated value, while serializers
+    read all of them, so checks must use this.
+    """
+    data = request.data
+    if hasattr(data, "getlist"):
+        values = data.getlist(key)
+        if len(values) == 1 and isinstance(values[0], (list, tuple)):
+            return list(values[0])
+        return values
+    value = data.get(key)
+    if value is None:
+        return []
+    return list(value) if isinstance(value, (list, tuple)) else [value]
 
 
 def refuse_own_role_change():
