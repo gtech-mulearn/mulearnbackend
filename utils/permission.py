@@ -313,8 +313,9 @@ def role_required(roles):
 # Endpoints that act on every user (announcements, pushes) require, besides the
 # token's roles, a VERIFIED, active role link in the database. Answers are cached briefly.
 # invalidate_verified_roles() should be called when a link's `verified` or
-# `is_active` changes or a link is deleted, but no caller does so yet: the 60 s TTL
-# is the bound on how long a stale answer lasts.
+# `is_active` changes or a link is deleted. The role-management and verification
+# endpoints do; other paths that change role links don't yet, and for those the
+# 60 s TTL is the bound on how long a stale answer lasts.
 VERIFIED_ROLES_CACHE_TTL = 60
 
 
@@ -363,6 +364,23 @@ def verified_role_required(roles):
 
     return decorator
 
+
+
+def includes_caller(request, user_ids) -> bool:
+    """True when the calling user is one of `user_ids` (a list, or one id)."""
+    if not isinstance(user_ids, (list, tuple)):
+        user_ids = [user_ids]
+    caller = str(JWTUtils.fetch_user_id(request))
+    return any(str(u) == caller for u in user_ids if u is not None)
+
+
+def refuse_own_role_change():
+    """Security audit C1 (P0.4): nobody grants, verifies or removes their own
+    role links. It always needs a different admin, so one account can't make
+    its own access permanent."""
+    return CustomResponse(
+        general_message="You can't change your own roles. Ask another admin."
+    ).get_unauthorized_response()
 
 # Who may use a dynamic management type changes only when an admin edits it, but
 # it was read from the database (two queries) on every guarded request, so it is

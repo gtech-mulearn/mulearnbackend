@@ -13,7 +13,14 @@ from db.organization import UserOrganizationLink
 from db.task import UserIgLink
 from db.user import ForgotPassword, User, UserRoleLink
 from utils.intern_permissions import deactivate_members, record_lead_removed
-from utils.permission import CustomizePermission, JWTUtils, role_required
+from utils.permission import (
+    CustomizePermission,
+    JWTUtils,
+    invalidate_verified_roles,
+    refuse_own_role_change,
+    role_required,
+    verified_role_required,
+)
 from utils.response import CustomResponse
 from utils.types import InternActorRole, OrganizationType, RoleType, WebHookActions, WebHookCategory
 from utils.utils import CommonUtils, DateTimeUtils, DiscordWebhooks, send_template_mail
@@ -244,7 +251,7 @@ class UserManagementCSV(APIView):
 class UserVerificationAPI(APIView):
     authentication_classes = [CustomizePermission]
 
-    @role_required([RoleType.ADMIN.value])
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(
         tags=['Dashboard - User'],
         description="Retrieve User Verification.",
@@ -306,7 +313,7 @@ class UserVerificationAPI(APIView):
             data=serializer.data, pagination=queryset.get("pagination")
         )
 
-    @role_required([RoleType.ADMIN.value])
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(
         tags=['Dashboard - User'],
         description="Partially update User Verification.",
@@ -314,6 +321,8 @@ class UserVerificationAPI(APIView):
     )
     def patch(self, request, link_id):
         user = UserRoleLink.objects.get(id=link_id)
+        if str(user.user_id) == str(JWTUtils.fetch_user_id(request)):
+            return refuse_own_role_change()
 
         user_serializer = dash_user_serializer.UserVerificationSerializer(
             user, data=request.data, partial=True
@@ -325,6 +334,7 @@ class UserVerificationAPI(APIView):
             ).get_failure_response()
 
         user_serializer.save()
+        invalidate_verified_roles(user.user_id)
         user_data = user_serializer.data
 
         DiscordWebhooks.general_updates(
@@ -343,12 +353,14 @@ class UserVerificationAPI(APIView):
             response={"user_role_link": user_data}
         ).get_success_response()
 
-    @role_required([RoleType.ADMIN.value])
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(tags=['Dashboard - User'], description="Delete User Verification.",
         responses={200: dash_user_serializer.UserVerificationSerializer},
     )
     def delete(self, request, link_id):
         link = UserRoleLink.objects.select_related("role").get(id=link_id)
+        if str(link.user_id) == str(JWTUtils.fetch_user_id(request)):
+            return refuse_own_role_change()
         title = link.role.title
         with transaction.atomic():
             link.delete()
@@ -362,6 +374,7 @@ class UserVerificationAPI(APIView):
                     [link.user_id], JWTUtils.fetch_user_id(request), role=InternActorRole.ADMIN.value
                 )
 
+        invalidate_verified_roles(link.user_id)
         return CustomResponse(
             general_message="Link deleted successfully"
         ).get_success_response()
@@ -370,7 +383,7 @@ class UserVerificationAPI(APIView):
 class UserVerificationCSV(APIView):
     authentication_classes = [CustomizePermission]
 
-    @role_required([RoleType.ADMIN.value])
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(
         tags=['Dashboard - User'],
         description="Retrieve User Verification C S V.",
