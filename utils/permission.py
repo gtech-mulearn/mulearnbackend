@@ -1,3 +1,4 @@
+import logging
 from functools import wraps
 from db.user import UserMentor
 from utils.response import CustomResponse
@@ -23,6 +24,31 @@ from .response import CustomResponse
 
 from db.user import DynamicRole, DynamicUser, UserRoleLink
 from utils.types import RoleType
+
+security_log = logging.getLogger("security")
+
+
+def check_token_family(payload, family):
+    """Security audit C2/H13: refuse a token from the wrong family.
+
+    All token families are signed with the same key, so the signature alone
+    does not say what a token is for. Main-app routes accept only main access
+    tokens (no `user_type`); Launchpad routes accept only Launchpad access
+    tokens (`user_type` is company or recruiter). Refresh tokens are accepted
+    only by the refresh endpoints, which decode them themselves.
+    """
+    token_type = payload.get("tokenType")
+    user_type = payload.get("user_type")
+    if family == "main":
+        ok = token_type == "access" and user_type is None
+    else:
+        ok = token_type == "access" and user_type in ("company", "recruiter")
+    if not ok:
+        security_log.warning(
+            "token_family_rejected family=%s tokenType=%s user_type=%s user_id=%s",
+            family, token_type, user_type, payload.get("id"),
+        )
+        raise UnauthorizedAccessException("Token Expired or Invalid")
 
 
 def mentor_active_required(func):
@@ -110,8 +136,9 @@ class OptionalAuthentication(authentication.BaseAuthentication):
     secret_key = SECRET_KEY
 
     def authenticate(self, request):
-        auth_header = get_authorization_header(request).decode("utf-8")
-        if not auth_header:
+        # Only the presence of a header is checked here; is_jwt_authenticated
+        # decodes and validates it (unreadable bytes -> 403, not a 500).
+        if not get_authorization_header(request):
             return None
         return JWTUtils.is_jwt_authenticated(request)
 
@@ -226,6 +253,8 @@ class JWTUtils:
 
             if not user_id or expiry < DateTimeUtils.get_current_utc_time():
                 raise UnauthorizedAccessException("Token Expired or Invalid")
+
+            check_token_family(payload, "main")
 
             return None, payload
         except jwt.exceptions.InvalidSignatureError as e:
