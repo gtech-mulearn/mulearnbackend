@@ -298,9 +298,24 @@ class UnverifiedOrganizationCreateSerializer(serializers.ModelSerializer):
         fields = ["title", "org_type", "graduation_year", "department"]
 
 
+# Roles a user may pick for themselves at signup (security audit C1). Any other
+# role id (Admin, Fellow, Campus Lead, IG Lead...) is rejected with a 400, so
+# privileged roles can only be granted by an admin. Student and Mulearner are
+# auto-verified below; the others stay unverified until approved.
+SIGNUP_ROLE_TITLES = (
+    RoleType.STUDENT.value,
+    RoleType.MULEARNER.value,
+    RoleType.MENTOR.value,
+    RoleType.ENABLER.value,
+    RoleType.COMPANY.value,
+)
+
+
 class UserSerializer(serializers.ModelSerializer):
     role = serializers.PrimaryKeyRelatedField(
-        queryset=Role.objects.all(), required=False, write_only=True
+        queryset=Role.objects.filter(title__in=SIGNUP_ROLE_TITLES),
+        required=False,
+        write_only=True,
     )
     area_of_interest = serializers.PrimaryKeyRelatedField(
         queryset=InterestGroup.objects.all(), many=True, required=False
