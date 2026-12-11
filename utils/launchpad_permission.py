@@ -15,7 +15,12 @@ from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.permissions import BasePermission
 
 from mulearnbackend.settings import SECRET_KEY
-from utils.permission import _decoded_payload, _payload_cache_get, _payload_cache_set
+from utils.permission import (
+    _decoded_payload,
+    _payload_cache_get,
+    _payload_cache_set,
+    check_token_family,
+)
 from utils.utils import DateTimeUtils
 
 class LaunchpadJWTPermission(BasePermission):
@@ -106,6 +111,8 @@ class LaunchpadJWTUtils:
             if not user_id or expiry < DateTimeUtils.get_current_utc_time():
                 raise UnauthorizedAccessException("Token Expired or Invalid")
 
+            check_token_family(payload, "launchpad")
+
             return None, payload
         except jwt.exceptions.InvalidSignatureError as e:
             raise UnauthorizedAccessException(
@@ -141,3 +148,30 @@ class LaunchpadJWTUtils:
             return True
         except UnauthorizedAccessException:
             return False
+
+
+class MainOrLaunchpadJWTAuthentication(authentication.BaseAuthentication):
+    """For views that serve both main-app users and Launchpad companies or
+    recruiters. A token carrying `user_type` is checked as a Launchpad token,
+    any other token as a main-app token; each check enforces its own token
+    family (security audit C2/H13). The claim is only read here to choose the
+    check: the chosen check verifies the signature.
+    """
+
+    token_prefix = "Bearer"
+
+    def authenticate(self, request):
+        from utils.permission import JWTUtils
+
+        auth_header = get_authorization_header(request).decode("utf-8")
+        token = auth_header[len(self.token_prefix):].strip() if auth_header.startswith(self.token_prefix) else ""
+        try:
+            claims = jwt.decode(token, options={"verify_signature": False}) if token else {}
+        except jwt.exceptions.DecodeError:
+            claims = {}
+        if "user_type" in claims:
+            return LaunchpadJWTUtils.is_jwt_authenticated(request)
+        return JWTUtils.is_jwt_authenticated(request)
+
+    def authenticate_header(self, request):
+        return f'{self.token_prefix} realm="api"'
