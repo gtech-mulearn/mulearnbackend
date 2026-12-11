@@ -69,7 +69,8 @@ class BaseDynamicManagementTestCase(TransactionTestCase):
             "id": self.admin_user.id,
             "expiry": (timezone.now() + timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S%z"),
             "roles": [RoleType.ADMIN.value],
-            "muid": self.admin_user.muid
+            "muid": self.admin_user.muid,
+            "tokenType": "access",
         }
         token = jwt.encode(payload, settings.SECRET_KEY, algorithm="HS256")
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
