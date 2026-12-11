@@ -16,9 +16,20 @@ from db.organization import (
 )
 from db.user import User
 
-from utils.permission import CustomizePermission, JWTUtils, role_required
+from utils.permission import (
+    CustomizePermission,
+    JWTUtils,
+    capability_required,
+    role_required,
+)
 from utils.response import CustomResponse
-from utils.types import OrganizationType, RoleType, WebHookActions, WebHookCategory
+from utils.types import (
+    ManagementType,
+    OrganizationType,
+    RoleType,
+    WebHookActions,
+    WebHookCategory,
+)
 from utils.utils import CommonUtils, DiscordWebhooks, ImportCSV
 from .serializers import (
     AffiliationCreateUpdateSerializer,
@@ -601,12 +612,16 @@ class OrganizationMergerView(APIView):
 
 
 class OrganizationKarmaTypeGetPostPatchDeleteAPI(APIView):
+    permission_classes = [CustomizePermission]
+
+    # Security audit (H11): verified Admins or the Manage Organization capability.
     @extend_schema(
         tags=['Dashboard - Organisation'],
         description="Create Organization Karma Type Get Post Patch Delete.",
         request=OrganizationKarmaTypeGetPostPatchDeleteSerializer,
         responses={200: OrganizationKarmaTypeGetPostPatchDeleteSerializer},
     )
+    @capability_required(ManagementType.MANAGE_ORGANIZATION.value)
     def post(self, request):
         user_id = JWTUtils.fetch_user_id(request)
 
@@ -624,12 +639,16 @@ class OrganizationKarmaTypeGetPostPatchDeleteAPI(APIView):
 
 
 class OrganizationKarmaLogGetPostPatchDeleteAPI(APIView):
+    permission_classes = [CustomizePermission]
+
+    # Security audit (H11): verified Admins or the Manage Organization capability.
     @extend_schema(
         tags=['Dashboard - Organisation'],
         description="Create Organization Karma Log Get Post Patch Delete.",
         request=OrganizationKarmaLogGetPostPatchDeleteSerializer,
         responses={200: OrganizationKarmaLogGetPostPatchDeleteSerializer},
     )
+    @capability_required(ManagementType.MANAGE_ORGANIZATION.value)
     def post(self, request):
         user_id = JWTUtils.fetch_user_id(request)
 
@@ -841,9 +860,15 @@ class OrganisationImportAPI(APIView):
 
 
 class TransferAPI(APIView):
+    permission_classes = [CustomizePermission]
+
+    # Security audit (C3): this moves every member of one org into another and
+    # deletes the first org, so only verified Admins or users with the Manage
+    # Organization capability may call it. It had no authentication before.
     @extend_schema(tags=['Dashboard - Organisation'], description="Create Transfer.",
         responses={200: OpenApiResponse(description="Organisation transfer success message")},
     )
+    @capability_required(ManagementType.MANAGE_ORGANIZATION.value)
     def post(self, request):
         from_code = request.data.get("from_id")
         to_code = request.data.get("to_id")
