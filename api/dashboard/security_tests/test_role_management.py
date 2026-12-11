@@ -18,15 +18,15 @@ from mulearnbackend.settings import SECRET_KEY
 
 factory = APIRequestFactory()
 
-ADMIN_ID = "admin-1"
-OTHER_ID = "user-2"
+ADMIN_ID = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
+OTHER_ID = "f0e1d2c3-b4a5-4968-8776-655443322110"
 ADMIN_TITLE = "Admins"
 
 
 def token(user_id=ADMIN_ID, roles_=(ADMIN_TITLE,)):
     expiry = (datetime.now(timezone.utc) + timedelta(minutes=15)).strftime("%Y-%m-%d %H:%M:%S%z")
     return jwt.encode(
-        {"id": user_id, "muid": f"{user_id}@mulearn", "roles": list(roles_),
+        {"id": user_id, "muid": "caller@mulearn", "roles": list(roles_),
          "expiry": expiry, "tokenType": "access"},
         SECRET_KEY, algorithm="HS256",
     )
@@ -120,26 +120,139 @@ def test_C1_can_delete_another_users_link(verified_admin):
     invalidate.assert_called_once_with(OTHER_ID)
 
 
-def test_C1_cannot_grant_self_a_role(verified_admin):
-    response = call(roles.UserRole, "post", {"user_id": ADMIN_ID, "role_id": "r1"})
+# Spellings of the caller's own id that a raw string compare would miss, but
+# that the serializers / database resolve to the caller.
+CALLER_SPELLINGS = [
+    ADMIN_ID,
+    f"  {ADMIN_ID}  ",            # padded: the serializer trims it
+    ADMIN_ID.upper(),              # case: the DB compares ids without case
+    ADMIN_ID.replace("-", ""),     # no hyphens: UUIDField normalises it
+]
+
+
+def _user_role_serializer(target_id):
+    ser = mock.Mock()
+    ser.is_valid.return_value = True
+    ser.validated_data = {"user": {"id": target_id.strip()}}
+    return ser
+
+
+@pytest.mark.parametrize("target", CALLER_SPELLINGS, ids=["plain", "padded", "upper", "no_hyphens"])
+def test_C1_cannot_grant_self_a_role_in_any_spelling(verified_admin, target):
+    ser = _user_role_serializer(target)
+    with mock.patch.object(roles.dash_roles_serializer, "UserRoleCreateSerializer", return_value=ser), \
+            mock.patch.object(roles, "User") as User:
+        # the database resolves the id to the caller's canonical id
+        User.objects.filter.return_value.values_list.return_value.first.return_value = ADMIN_ID
+        response = call(roles.UserRole, "post", {"user_id": target, "role_id": "r1"})
     assert response.status_code == 403
+    ser.save.assert_not_called()
 
 
-def test_C1_cannot_remove_own_role(verified_admin):
-    response = call(roles.UserRole, "delete", {"user_id": ADMIN_ID, "role_id": "r1"})
+def test_C1_grant_to_other_user_clears_the_saved_users_cache(verified_admin):
+    """Review fix: the cache key is the resolved id, not the padded request value."""
+    ser = _user_role_serializer(f"  {OTHER_ID}  ")
+    with mock.patch.object(roles.dash_roles_serializer, "UserRoleCreateSerializer", return_value=ser), \
+            mock.patch.object(roles, "User") as User, \
+            mock.patch.object(roles, "DiscordWebhooks"), \
+            mock.patch.object(roles, "invalidate_verified_roles") as invalidate:
+        User.objects.filter.return_value.values_list.return_value.first.return_value = OTHER_ID
+        response = call(roles.UserRole, "post", {"user_id": f"  {OTHER_ID}  ", "role_id": "r1"})
+    assert response.status_code == 200
+    ser.save.assert_called_once()
+    invalidate.assert_called_once_with(OTHER_ID)
+
+
+@pytest.mark.parametrize("target", CALLER_SPELLINGS, ids=["plain", "padded", "upper", "no_hyphens"])
+def test_C1_cannot_remove_own_role_in_any_spelling(verified_admin, target):
+    link = mock.Mock()
+    link.user.id = ADMIN_ID  # owner as loaded from the database
+    with mock.patch.object(roles, "UserRoleLink") as Link:
+        Link.objects.select_related.return_value.get.return_value = link
+        response = call(roles.UserRole, "delete", {"user_id": target, "role_id": "r1"})
     assert response.status_code == 403
+    link.delete.assert_not_called()
 
 
-@pytest.mark.parametrize("method", ["post", "patch"])
-def test_C1_bulk_assign_refuses_list_with_caller(verified_admin, method):
-    response = call(roles.UserRoleLinkManagement, method, {"users": [OTHER_ID, ADMIN_ID]}, role_id="r1")
+def _bulk_assign(data, fmt, caller_resolved):
+    ser = mock.Mock()
+    ser.is_valid.return_value = True
+    resolved_users = mock.Mock()
+    resolved_users.filter.return_value.exists.return_value = caller_resolved
+    ser.validated_data = {"users": resolved_users}
+    ser.save.return_value = ([], mock.Mock(title=ADMIN_TITLE))
+    with mock.patch.object(roles.dash_roles_serializer, "RoleAssignmentSerializer", return_value=ser) as Ser, \
+            mock.patch.object(roles, "Role") as Role, \
+            mock.patch.object(roles, "invalidate_verified_roles"):
+        Role.objects.filter.return_value.first.return_value = mock.Mock(title=ADMIN_TITLE)
+        response = call(roles.UserRoleLinkManagement, "post", data, fmt=fmt, role_id="r1")
+    return response, ser, Ser
+
+
+@pytest.mark.parametrize("users", [
+    [OTHER_ID, ADMIN_ID],
+    [OTHER_ID, ADMIN_ID.replace("-", "")],
+    [OTHER_ID, ADMIN_ID.upper()],
+], ids=["plain", "no_hyphens", "upper"])
+def test_C1_bulk_assign_refuses_when_caller_is_among_resolved_users(verified_admin, users):
+    response, ser, _ = _bulk_assign({"users": users}, "json", caller_resolved=True)
     assert response.status_code == 403
+    ser.save.assert_not_called()
+    # the check runs on the users the serializer resolved, against the caller
+    ser.validated_data["users"].filter.assert_called_once_with(pk=ADMIN_ID)
+
+
+@pytest.mark.parametrize("order", [[ADMIN_ID, OTHER_ID], [OTHER_ID, ADMIN_ID]], ids=["caller_first", "caller_last"])
+def test_C1_bulk_assign_multipart_passes_every_users_value_to_the_check(verified_admin, order):
+    response, ser, Ser = _bulk_assign({"users": order}, "multipart", caller_resolved=True)
+    assert response.status_code == 403
+    ser.save.assert_not_called()
+    sent = Ser.call_args.kwargs["data"]
+    assert sent.getlist("users") == order
+
+
+def test_C1_bulk_assign_to_others_still_works(verified_admin):
+    response, ser, _ = _bulk_assign({"users": [OTHER_ID]}, "json", caller_resolved=False)
+    assert response.status_code == 200
+    ser.save.assert_called_once()
+
+
+@pytest.mark.parametrize("fmt", ["json", "multipart"])
+@pytest.mark.parametrize("order", [[ADMIN_ID, OTHER_ID], [OTHER_ID, ADMIN_ID]], ids=["caller_first", "caller_last"])
+def test_C1_bulk_remove_refuses_when_caller_is_among_db_users(verified_admin, fmt, order):
+    with mock.patch.object(roles, "Role"), mock.patch.object(roles, "UserRoleLink") as Link:
+        links = Link.objects.filter.return_value
+        links.values_list.return_value = [OTHER_ID, ADMIN_ID]  # owners loaded from the DB
+        response = call(roles.UserRoleLinkManagement, "patch", {"users": order}, fmt=fmt, role_id="r1")
+    assert response.status_code == 403
+    links.delete.assert_not_called()
+    # every value reaches the lookup, not only the last repeated one
+    assert Link.objects.filter.call_args.kwargs["user__pk__in"] == order
+
+
+def test_C1_intern_bulk_assign_refuses_when_caller_is_found(verified_admin):
+    team = mock.Mock(is_active=True)
+    with mock.patch.object(roles, "Role") as Role, \
+            mock.patch.object(roles, "InternTeam") as Team, \
+            mock.patch.object(roles, "User") as User, \
+            mock.patch.object(roles, "import_intern") as import_intern:
+        Role.objects.filter.return_value.first.return_value = mock.Mock(title="Intern")
+        Team.objects.filter.return_value.first.return_value = team
+        User.objects.filter.return_value.only.return_value = [
+            mock.Mock(id=OTHER_ID), mock.Mock(id=ADMIN_ID),
+        ]
+        response = call(
+            roles.UserRoleLinkManagement, "post",
+            {"users": [OTHER_ID, ADMIN_ID.upper()], "team_id": "t1"}, role_id="r1",
+        )
+    assert response.status_code == 403
+    import_intern.assert_not_called()
 
 
 def test_C1_excel_bulk_assign_skips_callers_own_row(verified_admin):
     rows = [
         {"muid": "muid", "role": "role"},  # header row, skipped by the view
-        {"muid": "admin-1@mulearn", "role": ADMIN_TITLE},
+        {"muid": "caller@mulearn", "role": ADMIN_TITLE},
         {"muid": "user-2@mulearn", "role": ADMIN_TITLE},
     ]
     with mock.patch.object(roles, "ImportCSV") as CSV, \
@@ -152,7 +265,7 @@ def test_C1_excel_bulk_assign_skips_callers_own_row(verified_admin):
             mock.patch.object(roles, "invalidate_verified_roles"):
         CSV.return_value.read_excel_file.return_value = rows
         User.objects.filter.return_value.values.return_value = [
-            {"id": ADMIN_ID, "muid": "admin-1@mulearn"},
+            {"id": ADMIN_ID, "muid": "caller@mulearn"},
             {"id": OTHER_ID, "muid": "user-2@mulearn"},
         ]
         Role.objects.filter.return_value.values.return_value = [{"id": "r-admin", "title": ADMIN_TITLE}]

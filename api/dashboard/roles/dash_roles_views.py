@@ -13,6 +13,7 @@ from utils.permission import (
     includes_caller,
     invalidate_verified_roles,
     refuse_own_role_change,
+    request_list,
     verified_role_required,
 )
 from utils.response import CustomResponse
@@ -293,8 +294,6 @@ class UserRoleLinkManagement(APIView):
         provisioning — use POST /dashboard/roles/user-role/ instead.
         Intern / Intern Lead are handled per user with a team (see _assign_members).
         """
-        if includes_caller(request, request.data.get("users")):
-            return refuse_own_role_change()
         # Guard: block bulk-assign for roles that require individual provisioning
         _SPECIAL_ROLES = [
             RoleType.MENTOR.value,
@@ -318,6 +317,12 @@ class UserRoleLinkManagement(APIView):
             data=request_data
         )
         if serialized_users.is_valid():
+            # Self-check on the users the serializer resolved and will save:
+            # every repeated value, in any UUID spelling.
+            if serialized_users.validated_data["users"].filter(
+                pk=JWTUtils.fetch_user_id(request)
+            ).exists():
+                return refuse_own_role_change()
             users, role = serialized_users.save()
             for link in users:
                 invalidate_verified_roles(link.user_id)
@@ -334,15 +339,15 @@ class UserRoleLinkManagement(APIView):
         """
         Removes a role from a large bunch of users
         """
-        if includes_caller(request, request.data.get("users")):
-            return refuse_own_role_change()
         try:
             role = Role.objects.get(pk=role_id)
             user_role_links = UserRoleLink.objects.filter(
-                user__pk__in=request.data.get("users"),
+                user__pk__in=request_list(request, "users"),
                 role=role,
             )
             user_ids = list(user_role_links.values_list("user_id", flat=True))
+            if includes_caller(request, user_ids):
+                return refuse_own_role_change()
             number = len(user_ids)
 
             with transaction.atomic():
@@ -376,7 +381,7 @@ class UserRoleLinkManagement(APIView):
 
     def _assign_members(self, request, role):
         """Intern / Intern Lead for many users: one transaction per user, failures reported."""
-        users = request.data.get("users")
+        users = request_list(request, "users")
         team_id = request.data.get("team_id")
         # One tenure for everyone in the list; required for people who are added, not promoted.
         join_date = parse_date(request.data.get("join_date"))
@@ -402,6 +407,8 @@ class UserRoleLinkManagement(APIView):
 
         actor_id = JWTUtils.fetch_user_id(request)
         users_by_id = {u.id: u for u in User.objects.filter(id__in=user_ids).only("id", "muid")}
+        if includes_caller(request, list(users_by_id)):
+            return refuse_own_role_change()
         succeeded, promoted, failed = [], 0, []
         for user_id in user_ids:
             user = users_by_id.get(user_id)
@@ -444,8 +451,6 @@ class UserRole(APIView):
         responses={200: dash_roles_serializer.UserRoleCreateSerializer},
     )
     def post(self, request):
-        if includes_caller(request, [request.data.get("user_id")]):
-            return refuse_own_role_change()
         serializer = dash_roles_serializer.UserRoleCreateSerializer(
             data=request.data, context={"request": request}
         )
@@ -455,11 +460,19 @@ class UserRole(APIView):
                 general_message=serializer.errors
             ).get_failure_response()
 
+        # Self-check on the validated target, resolved through the database the
+        # way the save will use it (the serializer trims the id, and the DB
+        # compares ids without regard to case).
+        target_id = serializer.validated_data["user"]["id"]
+        resolved_id = User.objects.filter(pk=target_id).values_list("id", flat=True).first()
+        if includes_caller(request, [target_id, resolved_id]):
+            return refuse_own_role_change()
+
         try:
             role_link = serializer.save()
         except OnboardError as e:
             return CustomResponse(general_message=str(e)).get_failure_response()
-        invalidate_verified_roles(request.data.get("user_id"))
+        invalidate_verified_roles(resolved_id or target_id)
 
         DiscordWebhooks.general_updates(
             WebHookCategory.USER_ROLE.value,
@@ -495,8 +508,6 @@ class UserRole(APIView):
     def delete(self, request):
         user_id_str = request.data.get("user_id")
         role_id     = request.data.get("role_id")
-        if includes_caller(request, [user_id_str]):
-            return refuse_own_role_change()
 
         try:
             user_role_link = UserRoleLink.objects.select_related("role", "user").get(
@@ -509,6 +520,8 @@ class UserRole(APIView):
 
         role_title = user_role_link.role.title
         user       = user_role_link.user
+        if includes_caller(request, [user.id]):
+            return refuse_own_role_change()
         admin_id   = JWTUtils.fetch_user_id(request)
         now        = DateTimeUtils.get_current_utc_time()
 
