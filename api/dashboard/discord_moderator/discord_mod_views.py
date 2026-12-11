@@ -3,11 +3,16 @@ from rest_framework.views import APIView
 
 from db.task import KarmaActivityLog
 from utils.utils import CommonUtils
-from utils.permission import CustomizePermission
+from utils.permission import CustomizePermission, capability_required
 from utils.response import CustomResponse
+from utils.types import ManagementType
 from .serializer import KarmaActivityLogSerializer,LeaderboardSerializer
 from drf_spectacular.utils import extend_schema, inline_serializer
 from rest_framework import serializers as s
+
+
+# Security audit (M11): every view here needs a verified Admin or the Discord
+# Moderation capability. TaskList exposes the whole karma activity log.
 
 
 class TaskList(APIView):
@@ -18,6 +23,7 @@ class TaskList(APIView):
         description="Retrieve Task List.",
         responses={200: KarmaActivityLogSerializer},
     )
+    @capability_required(ManagementType.DISCORD_MODERATION.value)
     def get(self, request):
         # The serializer reads user.full_name and task.title / discord_link.
         tasks = KarmaActivityLog.objects.select_related("user", "task")
@@ -55,6 +61,7 @@ class PendingTasks(APIView):
             },
         )},
     )
+    @capability_required(ManagementType.DISCORD_MODERATION.value)
     def get(self, request):
         date = request.query_params.get("date")
         tasks = KarmaActivityLog.objects.all()
@@ -78,6 +85,7 @@ class LeaderBoard(APIView):
         description="Retrieve Leader Board.",
         responses={200: LeaderboardSerializer},
     )
+    @capability_required(ManagementType.DISCORD_MODERATION.value)
     def get(self, request):
         choice = request.query_params.get("option", "peer")
         # The option is interpolated into a field name, so only the two real
