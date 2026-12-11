@@ -155,3 +155,17 @@ def test_forged_token_is_rejected_even_when_routed_by_claim():
         "wrong-key", algorithm="HS256",
     )
     assert get(EitherView, forged).status_code in (401, 403)
+
+
+@pytest.mark.parametrize(
+    "view", [EitherView, OptionalView, MainAuthView, MainPermView, LaunchpadView],
+    ids=lambda v: v.__name__,
+)
+@pytest.mark.parametrize(
+    "header", ["Bearer \xff\xfe", "\xff\xfe", "Bearer", "Basic abc"],
+    ids=["non_utf8_token", "non_utf8_header", "empty_bearer", "wrong_scheme"],
+)
+def test_unreadable_auth_header_is_refused_not_500(view, header):
+    """A header we can't read is a normal auth refusal, never a server error."""
+    response = view.as_view()(factory.get("/x/", HTTP_AUTHORIZATION=header))
+    assert response.status_code in (401, 403)

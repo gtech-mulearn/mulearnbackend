@@ -163,13 +163,15 @@ class MainOrLaunchpadJWTAuthentication(authentication.BaseAuthentication):
     def authenticate(self, request):
         from utils.permission import JWTUtils
 
-        auth_header = get_authorization_header(request).decode("utf-8")
-        token = auth_header[len(self.token_prefix):].strip() if auth_header.startswith(self.token_prefix) else ""
+        # Any header we can't read (non-UTF-8 bytes, not a JWT) goes to the main
+        # check, which refuses it with the normal 403 instead of a 500.
         try:
+            auth_header = get_authorization_header(request).decode("utf-8")
+            token = auth_header[len(self.token_prefix):].strip() if auth_header.startswith(self.token_prefix) else ""
             claims = jwt.decode(token, options={"verify_signature": False}) if token else {}
-        except jwt.exceptions.DecodeError:
+        except (UnicodeDecodeError, jwt.exceptions.DecodeError):
             claims = {}
-        if "user_type" in claims:
+        if isinstance(claims, dict) and "user_type" in claims:
             return LaunchpadJWTUtils.is_jwt_authenticated(request)
         return JWTUtils.is_jwt_authenticated(request)
 

@@ -321,6 +321,13 @@ class UserSerializer(serializers.ModelSerializer):
         queryset=InterestGroup.objects.all(), many=True, required=False
     )
 
+    def validate_role(self, role):
+        # Second layer behind the filtered queryset: decide on the role's title,
+        # so a privileged role is refused however it was looked up.
+        if role is not None and role.title not in SIGNUP_ROLE_TITLES:
+            raise serializers.ValidationError("This role can't be chosen at signup.")
+        return role
+
     def create(self, validated_data):
         role = validated_data.pop("role", None)
         area_of_interest = validated_data.pop("area_of_interest", None)
