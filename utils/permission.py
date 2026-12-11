@@ -136,8 +136,9 @@ class OptionalAuthentication(authentication.BaseAuthentication):
     secret_key = SECRET_KEY
 
     def authenticate(self, request):
-        auth_header = get_authorization_header(request).decode("utf-8")
-        if not auth_header:
+        # Only the presence of a header is checked here; is_jwt_authenticated
+        # decodes and validates it (unreadable bytes -> 403, not a 500).
+        if not get_authorization_header(request):
             return None
         return JWTUtils.is_jwt_authenticated(request)
 
