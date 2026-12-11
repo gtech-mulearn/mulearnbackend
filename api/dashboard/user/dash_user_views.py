@@ -16,6 +16,7 @@ from utils.intern_permissions import deactivate_members, record_lead_removed
 from utils.permission import (
     CustomizePermission,
     JWTUtils,
+    includes_caller,
     invalidate_verified_roles,
     refuse_own_role_change,
     role_required,
@@ -321,7 +322,7 @@ class UserVerificationAPI(APIView):
     )
     def patch(self, request, link_id):
         user = UserRoleLink.objects.get(id=link_id)
-        if str(user.user_id) == str(JWTUtils.fetch_user_id(request)):
+        if includes_caller(request, [user.user_id]):
             return refuse_own_role_change()
 
         user_serializer = dash_user_serializer.UserVerificationSerializer(
@@ -359,7 +360,7 @@ class UserVerificationAPI(APIView):
     )
     def delete(self, request, link_id):
         link = UserRoleLink.objects.select_related("role").get(id=link_id)
-        if str(link.user_id) == str(JWTUtils.fetch_user_id(request)):
+        if includes_caller(request, [link.user_id]):
             return refuse_own_role_change()
         title = link.role.title
         with transaction.atomic():
