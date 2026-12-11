@@ -18,6 +18,7 @@ class ManagementType(Enum):
     URL_SHORTENER = "Url Shortener"
     DISCORD_MODERATION = "Discord Moderation"
     PUSH_NOTIFICATIONS = "Push Notifications"
+    ACHIEVEMENT_MANAGEMENT = "Achievement Management"
 
     @classmethod
     def get_all_values(cls):
