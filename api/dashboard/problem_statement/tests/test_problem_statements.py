@@ -30,7 +30,7 @@ def client_for(user, roles=()):
     """Client with a real signed JWT, so role_required / fetch_user_id run for real."""
     expiry = (timezone.now() + timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S%z")
     token = jwt.encode(
-        {"id": user.id, "expiry": expiry, "roles": list(roles)}, settings.SECRET_KEY, algorithm="HS256"
+        {"id": user.id, "expiry": expiry, "roles": list(roles), "tokenType": "access"}, settings.SECRET_KEY, algorithm="HS256"
     )
     client = APIClient()
     client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")

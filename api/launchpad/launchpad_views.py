@@ -35,7 +35,7 @@ from django.contrib.auth.hashers import make_password, check_password
 from django.db import IntegrityError
 from utils.permission import CustomizePermission
 from utils.response import CustomResponse
-from utils.launchpad_permission import LaunchpadJWTPermission
+from utils.launchpad_permission import LaunchpadJWTPermission, MainOrLaunchpadJWTAuthentication
 from typing import List
 from django.core.mail import send_mail, EmailMessage
 from django.template.loader import render_to_string
@@ -628,7 +628,9 @@ class JobAPI(APIView):
             ).get_failure_response()
         
 class ListJobsAPI(APIView):
-    authentication_classes = [CustomizePermission, LaunchpadJWTPermission]
+    # Serves main-app users and Launchpad companies/recruiters; each token is
+    # checked against its own family (security audit C2/H13).
+    authentication_classes = [MainOrLaunchpadJWTAuthentication]
     
     @extend_schema(tags=['Launchpad'], description="Retrieve List Jobs.",
         responses={200: inline_serializer("LaunchpadListJobsResponse", fields={

@@ -727,12 +727,27 @@ class BadgesAPI(APIView):
 
 
 class UsertermAPI(APIView):
+    # Security audit (M13): login required, and a user may only read or approve
+    # their own terms. The muid stays in the URL for compatibility but must
+    # match the token's muid.
+    permission_classes = [CustomizePermission]
+
+    @staticmethod
+    def _not_self(request, muid):
+        if muid != JWTUtils.fetch_muid(request):
+            return CustomResponse(
+                general_message="You can only manage your own user terms."
+            ).get_unauthorized_response()
+        return None
+
     @extend_schema(
         tags=['Dashboard - Profile'],
         description="Create Userterm.",
         responses={200: UserTermSerializer},
     )
     def post(self, request, muid):
+        if denied := self._not_self(request, muid):
+            return denied
         try:
             user = User.objects.get(muid=muid)
         except User.DoesNotExist:
@@ -768,6 +783,8 @@ class UsertermAPI(APIView):
         responses={200: UserTermSerializer},
     )
     def get(self, request, muid):
+        if denied := self._not_self(request, muid):
+            return denied
         try:
             user = User.objects.get(muid=muid)
         except User.DoesNotExist:
