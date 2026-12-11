@@ -313,8 +313,9 @@ def role_required(roles):
 # Endpoints that act on every user (announcements, pushes) require, besides the
 # token's roles, a VERIFIED, active role link in the database. Answers are cached briefly.
 # invalidate_verified_roles() should be called when a link's `verified` or
-# `is_active` changes or a link is deleted, but no caller does so yet: the 60 s TTL
-# is the bound on how long a stale answer lasts.
+# `is_active` changes or a link is deleted. The role-management and verification
+# endpoints do; other paths that change role links don't yet, and for those the
+# 60 s TTL is the bound on how long a stale answer lasts.
 VERIFIED_ROLES_CACHE_TTL = 60
 
 
@@ -363,6 +364,53 @@ def verified_role_required(roles):
 
     return decorator
 
+
+
+def _same_user_id(a, b) -> bool:
+    """Ids compared the way the database and serializers treat them: spaces,
+    case and UUID hyphens don't make two ids different."""
+    def norm(x):
+        return str(x).strip().lower().replace("-", "")
+    return a is not None and b is not None and norm(a) == norm(b)
+
+
+def includes_caller(request, user_ids) -> bool:
+    """True when the calling user is one of `user_ids` (a list, or one id).
+
+    Pass ids that were resolved the way they will be saved (from the database
+    or the validated serializer data), not raw request values.
+    """
+    if not isinstance(user_ids, (list, tuple, set)):
+        user_ids = [user_ids]
+    caller = JWTUtils.fetch_user_id(request)
+    return any(_same_user_id(u, caller) for u in user_ids)
+
+
+def request_list(request, key):
+    """Every value of a list field: all repeated form fields, or the JSON list.
+
+    QueryDict.get() returns only the last repeated value, while serializers
+    read all of them, so checks must use this.
+    """
+    data = request.data
+    if hasattr(data, "getlist"):
+        values = data.getlist(key)
+        if len(values) == 1 and isinstance(values[0], (list, tuple)):
+            return list(values[0])
+        return values
+    value = data.get(key)
+    if value is None:
+        return []
+    return list(value) if isinstance(value, (list, tuple)) else [value]
+
+
+def refuse_own_role_change():
+    """Security audit C1 (P0.4): nobody grants, verifies or removes their own
+    role links. It always needs a different admin, so one account can't make
+    its own access permanent."""
+    return CustomResponse(
+        general_message="You can't change your own roles. Ask another admin."
+    ).get_unauthorized_response()
 
 # Who may use a dynamic management type changes only when an admin edits it, but
 # it was read from the database (two queries) on every guarded request, so it is
