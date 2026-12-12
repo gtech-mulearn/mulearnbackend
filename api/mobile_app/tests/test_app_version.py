@@ -20,8 +20,8 @@ from api.dashboard.feature.feature_views import AppVersionSettingsAPI
 from api.mobile_app import versions
 from api.mobile_app.views import AppVersionAPI
 from db.settings import SystemSetting
-from db.user import User
-from utils.tests.unmanaged_db import UnmanagedDbTestCase, bearer
+from db.user import Role, User, UserRoleLink
+from utils.tests.unmanaged_db import UnmanagedDbTestCase, bearer, make_user
 
 PUBLIC_URL = "/api/v1/app/version/"
 ADMIN_URL = "/api/v1/dashboard/feature/app-version/"
@@ -133,12 +133,15 @@ STUDENT = bearer("user-2", ["Student"])
 
 
 class AppVersionEndpointTests(UnmanagedDbTestCase):
-    # SystemSetting needs no other table. User is created only so the test
-    # flush can clear integration_authorization (managed, references user).
-    MODELS = [User, SystemSetting]
+    # SystemSetting needs no other table. User is created so the test flush
+    # can clear integration_authorization (managed, references user); roles are
+    # read from verified role links, so those tables are needed too.
+    MODELS = [User, Role, UserRoleLink, SystemSetting]
 
     def setUp(self):
         super().setUp()  # empties the tables and the (locmem) cache
+        make_user("user-1", {"Admins": True})
+        make_user("user-2", {"Student": True})
         self.api = APIClient()
 
     def put_row(self, key, value):

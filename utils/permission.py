@@ -201,13 +201,13 @@ def _decoded_payload(request):
 class JWTUtils:
     @staticmethod
     def fetch_role(request):
-        payload = _decoded_payload(request)
-        roles = payload.get("roles")
-        if roles is None:
-            raise Exception(
-                "The corresponding JWT token does not contain the 'roles' key"
-            )
-        return _with_renamed_role_titles(roles)
+        """The caller's roles, read from the database (see current_roles).
+
+        Not the token's "roles" claim: that lists every role link, verified or
+        not, and goes stale until the token expires. Raises
+        UnauthorizedAccessException when the request has no valid access token.
+        """
+        return sorted(current_roles(request))
 
     @staticmethod
     def fetch_user_id(request):
@@ -293,29 +293,132 @@ class JWTUtils:
             return False
 
 
-def role_required(roles):
-    def decorator(view_func):
+# ---------------------------------------------------------------- role checks
+#
+# Security audit C1/H3 (P0.3). Every role check in the project goes through
+# current_roles(): the caller's VERIFIED, ACTIVE role links in the database.
+# The token's "roles" claim is never trusted: the authserver writes every link
+# into it (unverified and inactive ones too), and it keeps a revoked role until
+# the token expires.
+#
+#   current_roles(request)       -> frozenset of role titles
+#   has_role(request, roles)     -> bool, never raises
+#   require_roles(roles)         -> decorator for a view method or a view class
+#   HasRole.of(roles)            -> DRF permission class, for permission_classes
+#
+# role_required, verified_role_required, RoleRequired, dynamic_role_required,
+# capability_required and JWTUtils.fetch_role are all built on current_roles.
+
+ROLE_REQUIRED_MESSAGE = "You do not have the required role to access this page."
+_HTTP_HANDLERS = ("get", "post", "put", "patch", "delete")
+
+
+def role_titles(roles) -> frozenset[str]:
+    """A role spec as a set of titles: one title, a RoleType, or any iterable
+    of them. A single string is one title, never a set of characters (a bare
+    string with `in` would match substrings)."""
+    if roles is None:
+        return frozenset()
+    if isinstance(roles, (str, RoleType)):
+        roles = [roles]
+    return frozenset(
+        role.value if isinstance(role, RoleType) else str(role) for role in roles
+    )
+
+
+def _authenticated_payload(request):
+    """The payload of a valid, unexpired main access token, or raises
+    UnauthorizedAccessException (refresh, Launchpad and signup tokens included)."""
+    _, payload = JWTUtils.is_jwt_authenticated(request)
+    return payload
+
+
+def current_roles(request) -> frozenset[str]:
+    """The caller's verified, active role titles from the database.
+
+    Kept on the request after the first call, so a view that checks roles
+    several times reads them once. Raises UnauthorizedAccessException when the
+    request has no valid access token.
+    """
+    base = getattr(request, "_request", request)
+    header = get_authorization_header(request)
+    memo = getattr(base, "_mu_current_roles", None)
+    if memo is not None and memo[0] == header:
+        return memo[1]
+    user_id = _authenticated_payload(request)["id"]
+    titles = frozenset(_with_renamed_role_titles(list(verified_role_titles(user_id))))
+    base._mu_current_roles = (header, titles)
+    return titles
+
+
+def has_role(request, roles) -> bool:
+    """True when the caller holds one of `roles` (verified, in the database).
+    False, not an error, when the request has no valid access token."""
+    wanted = role_titles(roles)
+    if not wanted:
+        return False
+    try:
+        return bool(current_roles(request) & wanted)
+    except UnauthorizedAccessException:
+        return False
+
+
+def _role_denied():
+    return CustomResponse(general_message=ROLE_REQUIRED_MESSAGE).get_failure_response()
+
+
+def require_roles(roles, denied=_role_denied):
+    """Allow a view only to callers holding one of `roles` (verified in the
+    database). Decorates a view method, or a view class (every HTTP handler it
+    defines). `denied()` builds the refusal response."""
+    wanted = role_titles(roles)
+
+    def guard(view_func):
+        @wraps(view_func)
         def wrapped_view_func(obj, request, *args, **kwargs):
-            for role in JWTUtils.fetch_role(request):
-                if role in roles:
-                    response = view_func(obj, request, *args, **kwargs)
-                    return response
-            res = CustomResponse(
-                general_message="You do not have the required role to access this page."
-            ).get_failure_response()
-            return res
+            if has_role(request, wanted):
+                return view_func(obj, request, *args, **kwargs)
+            return denied()
 
         return wrapped_view_func
+
+    def decorator(target):
+        if isinstance(target, type):
+            for method in _HTTP_HANDLERS:
+                handler = getattr(target, method, None)
+                if handler is not None:
+                    setattr(target, method, guard(handler))
+            return target
+        return guard(target)
 
     return decorator
 
 
-# Endpoints that act on every user (announcements, pushes) require, besides the
-# token's roles, a VERIFIED, active role link in the database. Answers are cached briefly.
-# invalidate_verified_roles() should be called when a link's `verified` or
-# `is_active` changes or a link is deleted. The role-management and verification
-# endpoints do; other paths that change role links don't yet, and for those the
-# 60 s TTL is the bound on how long a stale answer lasts.
+class HasRole(BasePermission):
+    """DRF permission: `permission_classes = [HasRole.of(RoleType.ADMIN)]`."""
+
+    roles: frozenset = frozenset()
+    message = ROLE_REQUIRED_MESSAGE
+
+    @classmethod
+    def of(cls, *roles):
+        titles = frozenset().union(*(role_titles(r) for r in roles))
+        return type("HasRole", (cls,), {"roles": titles})
+
+    def has_permission(self, request, view):
+        return has_role(request, self.roles)
+
+
+def role_required(roles):
+    """Kept for existing views: same as require_roles."""
+    return require_roles(roles)
+
+
+# A user's verified, active role titles, cached briefly per user. Saving or
+# deleting a role link clears that user's entry (signals in utils.apps), and so
+# does renaming a role for everyone holding it. Writes that skip signals
+# (bulk_create, QuerySet.update) call invalidate_verified_roles() themselves;
+# the 60 s TTL bounds anything missed.
 VERIFIED_ROLES_CACHE_TTL = 60
 
 
@@ -342,27 +445,34 @@ def verified_role_titles(user_id: str) -> frozenset[str]:
     return titles
 
 
-def invalidate_verified_roles(user_id: str) -> None:
+def _delete_verified_roles(user_ids) -> None:
     try:
-        cache.delete(_verified_roles_cache_key(user_id))
+        cache.delete_many([_verified_roles_cache_key(u) for u in user_ids])
+    except Exception:
+        pass
+
+
+def invalidate_verified_roles(*user_ids) -> None:
+    """Forget the cached roles of these users.
+
+    Clears now and, inside a transaction, again once it commits: until then
+    other connections still read the old rows, and one that refills the cache
+    in between would otherwise keep the old roles for a whole TTL.
+    """
+    ids = [u for u in user_ids if u is not None]
+    if not ids:
+        return
+    _delete_verified_roles(ids)
+    try:
+        if transaction.get_connection().in_atomic_block:
+            transaction.on_commit(lambda: _delete_verified_roles(ids))
     except Exception:
         pass
 
 
 def verified_role_required(roles):
-    def decorator(view_func):
-        def wrapped_view_func(obj, request, *args, **kwargs):
-            if any(role in roles for role in JWTUtils.fetch_role(request)):
-                verified = verified_role_titles(JWTUtils.fetch_user_id(request))
-                if any(role in roles for role in verified):
-                    return view_func(obj, request, *args, **kwargs)
-            return CustomResponse(
-                general_message="You do not have the required role to access this page."
-            ).get_failure_response()
-
-        return wrapped_view_func
-
-    return decorator
+    """Kept for existing views: every role check is verified now."""
+    return require_roles(roles)
 
 
 
@@ -528,31 +638,35 @@ def _bump_dynamic_access_version():
 
 
 def dynamic_role_required(type):
+    """Allow users and verified roles granted the dynamic management `type`."""
     def decorator(view_func):
+        @wraps(view_func)
         def wrapped_view_func(obj, request, *args, **kwargs):
+            try:
+                user_id = _authenticated_payload(request)["id"]
+            except UnauthorizedAccessException:
+                return CustomResponse().get_unauthorized_response()
             access = get_dynamic_access(type)
-            roles = set(access["roles"])
-            for role in JWTUtils.fetch_role(request):
-                if role in roles:
-                    response = view_func(obj, request, *args, **kwargs)
-                    return response
-            dynamic_users = access["users"]
-            user = JWTUtils.fetch_user_id(request)
-            if user in dynamic_users:
-                response = view_func(obj, request, *args, **kwargs)
-                return response
-            res = CustomResponse().get_unauthorized_response()
-            return res
+            if has_role(request, access["roles"]) or _id_in(user_id, access["users"]):
+                return view_func(obj, request, *args, **kwargs)
+            return CustomResponse().get_unauthorized_response()
 
         return wrapped_view_func
 
     return decorator
 
 
-def has_capability(user_id, jwt_roles, management_type, allow_admin=True) -> bool:
+def _id_in(user_id, user_ids) -> bool:
+    return any(_same_user_id(user_id, u) for u in user_ids)
+
+
+def has_capability(user_id, roles, management_type, allow_admin=True) -> bool:
     """True when the caller is a verified Admin (if allow_admin) or holds the
-    given dynamic management capability via DynamicUser or a verified DynamicRole."""
-    jwt_role_set = set(jwt_roles or [])
+    given dynamic management capability via DynamicUser or a verified DynamicRole.
+
+    `roles` should be the caller's current_roles(); each is checked against the
+    database again anyway, so a token's claim passed here grants nothing."""
+    jwt_role_set = set(roles or [])
     verified = None
 
     def get_verified():
@@ -566,7 +680,7 @@ def has_capability(user_id, jwt_roles, management_type, allow_admin=True) -> boo
             return True
 
     access = get_dynamic_access(management_type)
-    if user_id in access["users"]:
+    if _id_in(user_id, access["users"]):
         return True
 
     dynamic_roles = set(access["roles"])
@@ -583,9 +697,12 @@ def capability_required(management_type: str, allow_admin: bool = True):
     def decorator(view_func):
         @wraps(view_func)
         def wrapped_view_func(obj, request, *args, **kwargs):
-            user_id = JWTUtils.fetch_user_id(request)
-            jwt_roles = JWTUtils.fetch_role(request)
-            if has_capability(user_id, jwt_roles, management_type, allow_admin=allow_admin):
+            try:
+                user_id = _authenticated_payload(request)["id"]
+                roles = current_roles(request)
+            except UnauthorizedAccessException:
+                user_id, roles = None, frozenset()
+            if user_id and has_capability(user_id, roles, management_type, allow_admin=allow_admin):
                 return view_func(obj, request, *args, **kwargs)
             return CustomResponse(
                 general_message="You do not have permission to access this resource."
@@ -606,26 +723,11 @@ class RoleRequired:
     """
 
     def __init__(self, roles: list):
-        # If a RoleType enum is provided, use its value instead. Done once here
-        # rather than rewriting the list on every request.
-        self.roles = [
-            role.value if isinstance(role, RoleType) else role for role in roles
-        ]
+        self.roles = role_titles(roles)
 
     def __call__(self, view_func):
-        def wrapped_view_func(obj, request: HttpRequest, *args, **kwargs):
-            # Check if the user has one of the allowed roles
-            for jwt_role in JWTUtils.fetch_role(request):
-                if jwt_role in self.roles:
-                    response = view_func(obj, request, *args, **kwargs)
-                    return response
-
-            # If the user does not have the required role, return a failure response
-            return CustomResponse(
-                general_message="You do not have the required role to access this page."
-            ).get_failure_response()
-
-        return wrapped_view_func
+        # Kept for existing views: same as require_roles.
+        return require_roles(self.roles)(view_func)
 
 
 class BackendApiKeyPermission(BasePermission):
