@@ -36,6 +36,11 @@ def meeting_link_context(request, sessions):
     Returns ``{CONTEXT_KEY: None}`` for a verified Admin (every link shown),
     otherwise ``{CONTEXT_KEY: frozenset(session ids)}``, empty for anonymous
     callers. One query for the whole page of sessions.
+
+    Ids are stored normalised (``_norm``): MySQL compares these keys without
+    regard to case, so a participant row can hold ``ABC...`` for session
+    ``abc...`` (a join through an upper-case URL). Comparing raw strings would
+    hide the link from someone who did join.
     """
     if has_role(request, [RoleType.ADMIN.value]):
         return {CONTEXT_KEY: None}
@@ -47,11 +52,12 @@ def meeting_link_context(request, sessions):
 
     me = _norm(viewer)
     visible = {
-        s.id for s in sessions
+        _norm(s.id) for s in sessions
         if me in (_norm(getattr(s, "created_by_id", None)), _norm(getattr(s, "requested_by_id", None)))
     }
     visible.update(
-        MentorshipSessionUserLink.objects.filter(
+        _norm(session_id)
+        for session_id in MentorshipSessionUserLink.objects.filter(
             user_id=viewer, session_id__in=[s.id for s in sessions]
         ).values_list("session_id", flat=True)
     )
@@ -67,6 +73,6 @@ class MeetingLinkPrivacyMixin:
         if CONTEXT_KEY not in self.context or "meeting_link" not in data:
             return data
         visible = self.context[CONTEXT_KEY]
-        if visible is not None and instance.id not in visible:
+        if visible is not None and _norm(instance.id) not in visible:
             data["meeting_link"] = None
         return data
