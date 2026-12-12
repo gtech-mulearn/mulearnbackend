@@ -136,14 +136,51 @@ class RoleCoreTests(UnmanagedDbTestCase):
         assert has_role(r, ["New Title"]) and not has_role(r, ["Old Title"])
 
     def test_invalidation_repeats_after_commit(self):
-        with mock.patch.object(permission, "_delete_verified_roles") as delete, \
+        with mock.patch.object(permission, "_bump_verified_roles") as bump, \
                 mock.patch.object(permission.transaction, "get_connection") as conn, \
                 mock.patch.object(permission.transaction, "on_commit") as on_commit:
             conn.return_value.in_atomic_block = True
             invalidate_verified_roles("u1", None, "u2")
-            delete.assert_called_once_with(["u1", "u2"])
+            bump.assert_called_once_with(["u1", "u2"])
             on_commit.call_args.args[0]()
-            assert delete.call_count == 2
+            assert bump.call_count == 2
+
+    def test_late_reader_cannot_restore_a_removed_role(self):
+        """A reader that read the role before it was removed, and stores it
+        after both invalidations ran, must not bring it back."""
+        make_user("u1", {ADMIN: True})
+        real_filter = UserRoleLink.objects.filter
+        state = {"removed": False}
+
+        def filter_then_remove(*args, **kwargs):
+            rows = list(real_filter(*args, **kwargs).values_list("role__title", flat=True))
+            if not state["removed"]:
+                # The admin removes the role after this reader queried, before
+                # it calls cache.set(): the immediate and the on-commit bump.
+                state["removed"] = True
+                real_filter(user_id="u1").delete()
+                invalidate_verified_roles("u1")
+            qs = mock.MagicMock()
+            qs.values_list.return_value = rows
+            return qs
+
+        with mock.patch.object(UserRoleLink.objects, "filter", side_effect=filter_then_remove):
+            assert permission.verified_role_titles("u1") == {ADMIN}  # the in-flight read
+        assert permission.verified_role_titles("u1") == frozenset()  # not the stale copy
+        assert not has_role(request("u1"), [ADMIN])
+
+    def test_id_spellings_share_one_cache_entry(self):
+        make_user("ab-cd", {ADMIN: True})
+        assert permission.verified_role_titles("ab-cd") == {ADMIN}  # cached
+        UserRoleLink.objects.filter(user_id="ab-cd").update(verified=False)  # no signal
+        invalidate_verified_roles(" AB-CD ")
+        assert permission.verified_role_titles("ab-cd") == frozenset()
+
+    def test_roles_are_read_without_a_cache(self):
+        make_user("u1", {ADMIN: True})
+        with mock.patch.object(permission.cache, "get", side_effect=ConnectionError("down")):
+            assert has_role(request("u1"), [ADMIN])
+            invalidate_verified_roles("u1")  # must not raise either
 
     # ── what counts as a logged-in caller ──────────────────────────────────
 
