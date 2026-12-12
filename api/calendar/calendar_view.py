@@ -10,6 +10,7 @@ from db.events import Event
 from db.task import InterestGroup
 from db.organization import Organization
 from utils.response import CustomResponse
+from utils.meeting_links import meeting_link_context
 from utils.types import OrganizationType
 from . import serializers
 from api.dashboard.events.serializers import EventCalendarItemSerializer
@@ -110,9 +111,13 @@ class IGMentorSessionCalendar(APIView):
             qs = qs.filter(status=status_filter.upper())
 
         upcoming, ongoing, completed = _group_sessions(qs)
+        # Meeting links only for the session's own participants (H18).
+        link_ctx = meeting_link_context(request, [*upcoming, *ongoing, *completed])
 
         def serialize(sessions):
-            return serializers.MentorshipSessionCalendarSerializer(sessions, many=True).data
+            return serializers.MentorshipSessionCalendarSerializer(
+                sessions, many=True, context=link_ctx,
+            ).data
 
         return CustomResponse(response={
             'upcoming': serialize(upcoming),
@@ -158,9 +163,13 @@ class CampusMentorSessionCalendar(APIView):
             qs = qs.filter(status=status_filter.upper())
 
         upcoming, ongoing, completed = _group_sessions(qs)
+        # Meeting links only for the session's own participants (H18).
+        link_ctx = meeting_link_context(request, [*upcoming, *ongoing, *completed])
 
         def serialize(sessions):
-            return serializers.MentorshipSessionCalendarSerializer(sessions, many=True).data
+            return serializers.MentorshipSessionCalendarSerializer(
+                sessions, many=True, context=link_ctx,
+            ).data
 
         return CustomResponse(response={
             'upcoming': serialize(upcoming),
@@ -329,9 +338,13 @@ class CompanySessionCalendar(APIView):
             qs = qs.filter(status=status_filter.upper())
 
         upcoming, ongoing, completed = _group_sessions(qs)
+        # Meeting links only for the session's own participants (H18).
+        link_ctx = meeting_link_context(request, [*upcoming, *ongoing, *completed])
 
         def serialize(sessions):
-            return serializers.MentorshipSessionCalendarSerializer(sessions, many=True).data
+            return serializers.MentorshipSessionCalendarSerializer(
+                sessions, many=True, context=link_ctx,
+            ).data
 
         return CustomResponse(response={
             'upcoming': serialize(upcoming),
