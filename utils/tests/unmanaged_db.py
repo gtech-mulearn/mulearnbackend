@@ -40,7 +40,8 @@ def with_dependencies(models: list) -> list:
 )
 class UnmanagedDbTestCase(TransactionTestCase):
     MODELS: list = []
-    _tables: list = []
+    _tables: list = []      # tables this class created (and drops again)
+    _all_tables: list = []  # every table its models use, managed ones too
 
     @classmethod
     def setUpClass(cls):
@@ -48,13 +49,33 @@ class UnmanagedDbTestCase(TransactionTestCase):
             "run with the in-memory SQLite env"
         )
         super().setUpClass()
-        cls._tables = with_dependencies(cls.MODELS)
+        # Managed models already have tables from the test database's
+        # migrations; only create (and later drop) the ones that are missing.
+        existing = set(connection.introspection.table_names())
+        cls._all_tables = with_dependencies(cls.MODELS)
+        cls._tables = [m for m in cls._all_tables if m._meta.db_table not in existing]
         with connection.schema_editor() as editor:
             for model in cls._tables:
                 editor.create_model(model)
 
     @classmethod
+    def _clear_rows(cls):
+        """Empty every table the models use. TransactionTestCase's flush skips
+        managed=False tables, and can't empty a managed table (district) while
+        an unmanaged one (organization) still points at it, so clear them all
+        here with foreign-key checks off. Plain SQL: an ORM delete() would
+        follow cascades into tables not created here."""
+        with connection.cursor() as cursor:
+            cursor.execute("PRAGMA foreign_keys = OFF")
+            try:
+                for model in reversed(cls._all_tables):
+                    cursor.execute(f'DELETE FROM "{model._meta.db_table}"')
+            finally:
+                cursor.execute("PRAGMA foreign_keys = ON")
+
+    @classmethod
     def tearDownClass(cls):
+        cls._clear_rows()
         with connection.schema_editor() as editor:
             for model in reversed(cls._tables):
                 editor.delete_model(model)
@@ -62,11 +83,7 @@ class UnmanagedDbTestCase(TransactionTestCase):
 
     def setUp(self):
         super().setUp()
-        # TransactionTestCase's flush skips managed=False tables. Plain SQL: an
-        # ORM delete() would follow cascades into tables not created here.
-        with connection.cursor() as cursor:
-            for model in reversed(self._tables):
-                cursor.execute(f'DELETE FROM "{model._meta.db_table}"')
+        self._clear_rows()
         cache.clear()
 
 

@@ -19,6 +19,7 @@ class ManagementType(Enum):
     DISCORD_MODERATION = "Discord Moderation"
     PUSH_NOTIFICATIONS = "Push Notifications"
     ACHIEVEMENT_MANAGEMENT = "Achievement Management"
+    LC_REPORTS = "LC Reports"
 
     @classmethod
     def get_all_values(cls):

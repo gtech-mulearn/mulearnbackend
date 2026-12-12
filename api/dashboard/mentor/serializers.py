@@ -1,3 +1,4 @@
+from utils.meeting_links import MeetingLinkPrivacyMixin
 import uuid
 from datetime import timedelta
 from rest_framework import serializers
@@ -1313,7 +1314,7 @@ class SessionUpdateSerializer(serializers.ModelSerializer):
         instance.save()
         return instance
 
-class SessionListSerializer(serializers.ModelSerializer):
+class SessionListSerializer(MeetingLinkPrivacyMixin, serializers.ModelSerializer):
     created_by_name = serializers.CharField(source='created_by.full_name', read_only=True)
     entity_name = serializers.SerializerMethodField()
     parent_session_id = serializers.CharField(read_only=True, allow_null=True)

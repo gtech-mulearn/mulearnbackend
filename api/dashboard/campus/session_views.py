@@ -7,6 +7,7 @@ from db.mentor import MentorshipSession
 from api.dashboard.mentor import serializers as mentor_serializers
 from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiTypes
 from .dash_campus_helper import get_user_college_link, is_approved_campus_mentor
+from utils.meeting_links import meeting_link_context
 
 # sessions are Interest-Group-scoped
 # only, and campus mentors do not create sessions. (The list endpoint remains for
@@ -67,9 +68,12 @@ class CampusSessionListAPI(APIView):
         
         page = list(paginated_queryset.get("queryset"))
         ig_map, org_map = mentor_serializers.SessionListSerializer.build_entity_maps(page)
-        serializer = mentor_serializers.SessionListSerializer(
-            page, many=True, context={"ig_map": ig_map, "org_map": org_map}
-        )
+        context = {"ig_map": ig_map, "org_map": org_map}
+        if not is_elevated:
+            # Students see every scheduled campus session, but the meeting
+            # link only for the ones they have joined.
+            context.update(meeting_link_context(request, page))
+        serializer = mentor_serializers.SessionListSerializer(page, many=True, context=context)
         return CustomResponse(
             response={
                 "data": serializer.data,

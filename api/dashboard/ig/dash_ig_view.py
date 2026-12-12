@@ -1335,12 +1335,17 @@ class InterestGroupListApi(APIView):
         responses={200: InterestGroupSerializer},
     )
     def get(self, request):
-        return CustomResponse(
-            response={"interestGroup": _cached_ig_list("ig:list:dashboard", self._build)}
-        ).get_success_response()
+        # Lead/mentor/thinktank emails are for logged-in users only. The two
+        # audiences are cached under separate keys, so an anonymous request
+        # can never be served a cached copy that still has emails in it.
+        if JWTUtils.is_logged_in(request):
+            data = _cached_ig_list("ig:list:dashboard:members", lambda: self._build(strip_emails=False))
+        else:
+            data = _cached_ig_list("ig:list:dashboard:anon", lambda: self._build(strip_emails=True))
+        return CustomResponse(response={"interestGroup": data}).get_success_response()
 
     @staticmethod
-    def _build():
+    def _build(strip_emails=True):
         from utils.types import InterestGroupStatus
         ig = list(
             InterestGroup.objects.filter(status=InterestGroupStatus.ACTIVE.value)
@@ -1350,6 +1355,7 @@ class InterestGroupListApi(APIView):
         )
 
         context = get_ig_list_context(ig)
+        context["strip_emails"] = strip_emails
         serializer = InterestGroupSerializer(ig, many=True, context=context)
         return json.loads(json.dumps(serializer.data, default=str))
 

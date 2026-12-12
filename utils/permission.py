@@ -738,6 +738,20 @@ def has_capability(user_id, roles, management_type, allow_admin=True) -> bool:
     return False
 
 
+def request_has_capability(request, management_type, allow_admin=True) -> bool:
+    """True when the request carries a valid main access token whose user is a
+    verified Admin (if allow_admin) or holds `management_type`. False, not an
+    error, for anonymous or invalid tokens."""
+    try:
+        user_id = _authenticated_payload(request)["id"]
+        roles = current_roles(request)
+    except UnauthorizedAccessException:
+        return False
+    return bool(user_id) and has_capability(
+        user_id, roles, management_type, allow_admin=allow_admin
+    )
+
+
 def capability_required(management_type: str, allow_admin: bool = True):
     """Reusable DRF method decorator granting access to verified Admins (by
     default) plus any user or verified role assigned to `management_type` in
@@ -745,12 +759,7 @@ def capability_required(management_type: str, allow_admin: bool = True):
     def decorator(view_func):
         @wraps(view_func)
         def wrapped_view_func(obj, request, *args, **kwargs):
-            try:
-                user_id = _authenticated_payload(request)["id"]
-                roles = current_roles(request)
-            except UnauthorizedAccessException:
-                user_id, roles = None, frozenset()
-            if user_id and has_capability(user_id, roles, management_type, allow_admin=allow_admin):
+            if request_has_capability(request, management_type, allow_admin=allow_admin):
                 return view_func(obj, request, *args, **kwargs)
             return CustomResponse(
                 general_message="You do not have permission to access this resource."
