@@ -584,6 +584,65 @@ class SessionLinkTests(UnmanagedDbTestCase):
             {self.sessions[(MentorshipSession.SessionType.CAMPUS_SESSION, "joined")].id},
         )
 
+    def test_links_shown_when_participant_row_differs_in_case(self):
+        # MySQL compares these ids without regard to case, so a learner who
+        # joined through an upper-case URL has a participant row whose
+        # session_id is upper case while the session's own id is lower case
+        # (or the other way round). SQLite compares case-sensitively, so the
+        # participant query is made to return ids the way MySQL would.
+        from utils import meeting_links
+
+        real_filter = meeting_links.MentorshipSessionUserLink.objects.filter
+
+        for change_case in (str.upper, str.lower, str.swapcase):
+            with self.subTest(change_case=change_case.__name__):
+                def mysql_like_filter(*args, **kwargs):
+                    ids = list(real_filter(*args, **kwargs).values_list("session_id", flat=True))
+                    rows = mock.Mock()
+                    rows.values_list.return_value = [change_case(i) for i in ids]
+                    return rows
+
+                with mock.patch.object(
+                    meeting_links.MentorshipSessionUserLink.objects, "filter", side_effect=mysql_like_filter,
+                ):
+                    links = self.calendars(bearer("joined", []))
+                    available = self.links(
+                        get(AvailableSessionListAPI, bearer("joined", []), data={"perPage": 50})
+                    )
+                expected = {s.id for (k, n), s in self.sessions.items() if n == "joined"}
+                self.assertEqual(self.visible(links), expected)
+                self.assertEqual(self.visible(available), expected)
+
+    def test_creator_and_requester_matched_without_case(self):
+        # Same MySQL behaviour for the creator / requester ids on the session
+        # row. SQLite's FK check rejects a differently-cased user id, so the
+        # helper is called directly with plain session objects.
+        from types import SimpleNamespace
+        from utils.meeting_links import CONTEXT_KEY, MeetingLinkPrivacyMixin, meeting_link_context
+
+        class Base:
+            def to_representation(self, instance):
+                return {"meeting_link": instance.meeting_link}
+
+        class Ser(MeetingLinkPrivacyMixin, Base):
+            def __init__(self, context):
+                self.context = context
+
+        created = SimpleNamespace(id="S-CREATED", created_by_id="CREATOR", requested_by_id=None, meeting_link="c")
+        requested = SimpleNamespace(id="s-requested", created_by_id="x", requested_by_id="Requester", meeting_link="r")
+        other = SimpleNamespace(id="s-other", created_by_id="x", requested_by_id=None, meeting_link="o")
+        sessions = [created, requested, other]
+
+        for user, shown in (("creator", created), ("requester", requested)):
+            with self.subTest(user=user):
+                request = factory.get("/x", HTTP_AUTHORIZATION=bearer(user, []))
+                context = meeting_link_context(request, sessions)
+                self.assertIn(CONTEXT_KEY, context)
+                ser = Ser(context)
+                for session in sessions:
+                    expected = session.meeting_link if session is shown else None
+                    self.assertEqual(ser.to_representation(session)["meeting_link"], expected)
+
     def test_serializer_without_context_is_unchanged(self):
         session = self.sessions[(MentorshipSession.SessionType.IG_SESSION, "other")]
         data = SessionListSerializer(session).data

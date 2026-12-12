@@ -964,7 +964,7 @@ class GetRecruiterInfoAPI(APIView):
         responses={200: inline_serializer("LaunchpadRecruiterInfoResponse", fields={
             "id": s.CharField(),
             "name": s.CharField(),
-            "email": s.CharField(),
+            "email": s.CharField(allow_null=True),
             "phone": s.CharField(allow_null=True),
             "role": s.CharField(allow_null=True),
             "company_id": s.CharField(),
