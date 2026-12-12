@@ -5,7 +5,7 @@ from django.db import models
 from decouple import config as decouple_config
 
 from db.organization import Organization
-from utils import media_keys
+from utils import media_service
 
 from django.conf import settings
 from .user import User
@@ -42,13 +42,8 @@ class InterestGroup(models.Model):
     id = models.CharField(primary_key=True, max_length=36, default=uuid.uuid4)
     name = models.CharField(max_length=75, unique=True)
     code = models.CharField(max_length=10, unique=True)
-    # R2 object keys (issued by the media worker) for cover_image/icon_image below. NULL means no image
-    # uploaded since this migration shipped — see the properties' local-disk
-    # fallback for images uploaded before it.
-    # Schema: db-scripts alter-1.92 adds these columns and drops the legacy
-    # `icon` column; run it together with deploying this code.
-    cover_image_key = models.CharField(max_length=255, blank=True, null=True)
-    icon_image_key = models.CharField(max_length=255, blank=True, null=True)
+    # Cover/icon images are media_attachment rows (target_type "interest_group",
+    # role "cover"/"icon"), see the properties below and utils/media_service.py.
     category =models.CharField(max_length=20,default="others",blank=False,null=False)
     status = models.CharField(
         max_length=20,
@@ -96,30 +91,62 @@ class InterestGroup(models.Model):
         managed = False
         db_table = "interest_group"
 
+    MEDIA_TARGET_TYPE = "interest_group"
+    IMAGE_ROLES = ("cover", "icon")
+
     def legacy_image_path(self, image_type):
         """
-        MEDIA_ROOT-relative path of an image uploaded before the R2 keys
+        MEDIA_ROOT-relative path of an image uploaded before media assets
         existed ("cover" or "icon"). Those files are still on local disk
         under the old fixed path; they are not moved by the migration.
         """
         return f"interest_group/{image_type}/{self.id}.png"
 
-    def _image_url(self, key, image_type):
-        if key:
-            return media_keys.public_url(key)
+    @classmethod
+    def prefetch_images(cls, igs):
+        """
+        Load cover/icon media for many IGs in one query per role, so list
+        pages do not run a query per IG. Safe to call more than once.
+        """
+        igs = [ig for ig in igs if ig is not None]
+        ids = [str(ig.id) for ig in igs]
+        by_role = {role: media_service.get_media(cls.MEDIA_TARGET_TYPE, ids, role) for role in cls.IMAGE_ROLES}
+        for ig in igs:
+            ig._media = {role: (by_role[role].get(str(ig.id)) or [None])[0] for role in cls.IMAGE_ROLES}
+        return igs
+
+    def _image(self, role):
+        if getattr(self, "_media", None) is None:
+            InterestGroup.prefetch_images([self])
+        return self._media.get(role)
+
+    def _image_url(self, role):
+        media = self._image(role)
+        if media:
+            return media["url"]
         fs = FileSystemStorage()
-        path = self.legacy_image_path(image_type)
+        path = self.legacy_image_path(role)
         if fs.exists(path):
             return f"{decouple_config('BE_DOMAIN_NAME')}{fs.url(path)}"
         return None
 
     @property
+    def cover_media_id(self):
+        media = self._image("cover")
+        return media["media_id"] if media else None
+
+    @property
+    def icon_media_id(self):
+        media = self._image("icon")
+        return media["media_id"] if media else None
+
+    @property
     def cover_image(self):
-        return self._image_url(self.cover_image_key, "cover")
+        return self._image_url("cover")
 
     @property
     def icon_image(self):
-        return self._image_url(self.icon_image_key, "icon")
+        return self._image_url("icon")
 
 
 class Level(models.Model):

@@ -166,6 +166,7 @@ def _resolve_ig_mentors(ig, mentor_links=None, mentor_socials_map=None, mentor_p
 
 
 from api.dashboard.ig.impact_project_serializer import ImpactProjectSerializer
+from utils.media_serializers import IgImagesListSerializer
 
 
 class InterestGroupSerializer(serializers.ModelSerializer):
@@ -173,6 +174,8 @@ class InterestGroupSerializer(serializers.ModelSerializer):
     updated_by = serializers.CharField(source="updated_by.full_name")
     created_by = serializers.CharField(source="created_by.full_name")
     members = serializers.SerializerMethodField()
+    cover_media_id = serializers.CharField(read_only=True, allow_null=True)
+    icon_media_id = serializers.CharField(read_only=True, allow_null=True)
     cover_image = serializers.CharField(read_only=True, allow_null=True)
     icon_image = serializers.CharField(read_only=True, allow_null=True)
     category = serializers.ChoiceField(
@@ -194,6 +197,7 @@ class InterestGroupSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = InterestGroup
+        list_serializer_class = IgImagesListSerializer  # one image query per page, not per IG
         fields = [
             "id",
             "name",
@@ -207,8 +211,8 @@ class InterestGroupSerializer(serializers.ModelSerializer):
             "mentors",
             "thinktank",
             "office_hours",
-            "icon_image_key",
-            "cover_image_key",
+            "icon_media_id",
+            "cover_media_id",
             "icon_image",
             "cover_image",
             "code",
@@ -366,8 +370,8 @@ class InterestGroupSerializer(serializers.ModelSerializer):
 
 
 class InterestGroupCreateUpdateSerializer(serializers.ModelSerializer):
-    # icon is no longer settable here — it's uploaded as a file via the
-    # dedicated <pk>/icon-image/ endpoint, same as cover_image.
+    # Images are not model fields: the views take cover_media_id/icon_media_id
+    # out of the request and attach them (dash_ig_view._pop_ig_images).
 
     class Meta:
         model = InterestGroup
@@ -393,9 +397,8 @@ class InterestGroupCreateUpdateSerializer(serializers.ModelSerializer):
 
 class InterestGroupRequestSerializer(serializers.ModelSerializer):
     """Serializer for user-submitted IG creation requests."""
-    # icon is no longer accepted here — it's uploaded as a file via the
-    # dedicated <pk>/icon-image/ endpoint once the IG exists, same as
-    # cover_image.
+    # Images are not model fields: the view takes cover_media_id/icon_media_id
+    # out of the request and attaches them (dash_ig_view._pop_ig_images).
 
     class Meta:
         model = InterestGroup
