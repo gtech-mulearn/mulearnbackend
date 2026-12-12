@@ -7,7 +7,7 @@ from django.db.models import Sum, Max, Prefetch, F, OuterRef, Subquery, IntegerF
 from rest_framework.views import APIView
 from django.core.files.storage import FileSystemStorage
 from decouple import config as decouple_config
-from utils.permission import role_required
+from utils.permission import has_role, role_required
 from utils.types import RoleType
 from .serializers import (
     LaunchpadJobTaskSerializer, LaunchpadLeaderBoardSerializer, LaunchpadParticipantsSerializer, LaunchpadUserListSerializer,
@@ -35,7 +35,7 @@ from django.contrib.auth.hashers import make_password, check_password
 from django.db import IntegrityError
 from utils.permission import CustomizePermission
 from utils.response import CustomResponse
-from utils.launchpad_permission import LaunchpadJWTPermission, MainOrLaunchpadJWTAuthentication
+from utils.launchpad_permission import LaunchpadJWTPermission, LaunchpadJWTUtils, MainOrLaunchpadJWTAuthentication
 from typing import List
 from django.core.mail import send_mail, EmailMessage
 from django.template.loader import render_to_string
@@ -83,6 +83,53 @@ def send_template_mail(context: dict, subject: str, address: List[str], attachme
         email.content_subtype = "html"
         email.send()
         
+
+
+# ── Contact-detail visibility ────────────────────────────────────────────
+# Company/recruiter emails and phones, and leaderboard emails, are shown only
+# to the company itself, its own recruiters, or a verified main-app Admin.
+# Everyone else still gets the rest of the record, with contacts set to None.
+
+def _launchpad_viewer(request):
+    """(user_type, id, company_id) for a valid Launchpad access token, else None.
+    A recruiter's company is read from the database, not trusted from the token."""
+    try:
+        _, payload = LaunchpadJWTUtils.is_jwt_authenticated(request)
+    except Exception:
+        return None
+    user_type, viewer_id = payload.get("user_type"), payload.get("id")
+    if not viewer_id:
+        return None
+    if user_type == "company":
+        if not LaunchpadCompanies.objects.filter(id=viewer_id).exists():
+            return None
+        return user_type, viewer_id, viewer_id
+    if user_type == "recruiter":
+        company_id = (
+            LaunchpadRecruiters.objects.filter(id=viewer_id)
+            .values_list("company_id", flat=True)
+            .first()
+        )
+        if not company_id:
+            return None
+        return user_type, viewer_id, company_id
+    return None
+
+
+def _is_main_admin(request):
+    return has_role(request, [RoleType.ADMIN.value])
+
+
+def _can_see_company_contacts(request, company_id):
+    viewer = _launchpad_viewer(request)
+    if viewer and company_id and viewer[2] == company_id:
+        return True
+    return _is_main_admin(request)
+
+
+def _can_see_leaderboard_emails(request):
+    return _launchpad_viewer(request) is not None or _is_main_admin(request)
+
 
 def get_current_utc_time():
     from django.utils import timezone
@@ -880,14 +927,15 @@ class GetCompanyInfoAPI(APIView):
         
         try:
             company = LaunchpadCompanies.objects.get(id=company_id)
+            show_contacts = _can_see_company_contacts(request, company.id)
             return CustomResponse(response={
                 'id': company.id,
                 'name': company.name,
                 'username': company.username,
                 'poc_name': company.poc_name,
                 'poc_role': company.poc_role,
-                'poc_email': company.poc_email,
-                'poc_phone': company.poc_phone,
+                'poc_email': company.poc_email if show_contacts else None,
+                'poc_phone': company.poc_phone if show_contacts else None,
                 'website': company.website,
                 'description': company.description,
                 'address': company.address,
@@ -898,8 +946,8 @@ class GetCompanyInfoAPI(APIView):
                     {
                         'id': recruiter.id,
                         'name': recruiter.name,
-                        'email': recruiter.email,
-                        'phone': recruiter.phone,
+                        'email': recruiter.email if show_contacts else None,
+                        'phone': recruiter.phone if show_contacts else None,
                         'role': recruiter.role,
                         'created_at': recruiter.created_at,
                         'updated_at': recruiter.updated_at
@@ -916,7 +964,7 @@ class GetRecruiterInfoAPI(APIView):
         responses={200: inline_serializer("LaunchpadRecruiterInfoResponse", fields={
             "id": s.CharField(),
             "name": s.CharField(),
-            "email": s.CharField(),
+            "email": s.CharField(allow_null=True),
             "phone": s.CharField(allow_null=True),
             "role": s.CharField(allow_null=True),
             "company_id": s.CharField(),
@@ -932,11 +980,12 @@ class GetRecruiterInfoAPI(APIView):
         
         try:
             recruiter = LaunchpadRecruiters.objects.select_related('company').get(id=recruiter_id)
+            show_contacts = _can_see_company_contacts(request, recruiter.company_id)
             return CustomResponse(response={
                 'id': recruiter.id,
                 'name': recruiter.name,
-                'email': recruiter.email,
-                'phone': recruiter.phone,
+                'email': recruiter.email if show_contacts else None,
+                'phone': recruiter.phone if show_contacts else None,
                 'role': recruiter.role,
                 'company_id': recruiter.company_id,
                 'company_name': recruiter.company.name if recruiter.company else None,
@@ -3158,15 +3207,17 @@ class IGLeaderboardView(APIView):
             )
         )
         fs = FileSystemStorage()
+        # Emails (and searching by email) only for Launchpad companies and
+        # recruiters, or a verified Admin; anonymous callers get None.
+        show_emails = _can_see_leaderboard_emails(request)
+        search_fields = ["user__full_name", "user__muid"]
+        if show_emails:
+            search_fields.insert(1, "user__email")
 
         paginated_queryset = CommonUtils.get_paginated_queryset(
             logs,
             request,
-            search_fields=[
-                "user__full_name",
-                "user__email",
-                "user__muid",
-            ],
+            search_fields=search_fields,
             sort_fields={
                 "category_karma": "category_karma",
                 "total_karma": "user__wallet_user__karma",
@@ -3200,7 +3251,7 @@ class IGLeaderboardView(APIView):
         data = [
             {
                 "full_name": row.get("user__full_name"),
-                "email": row.get("user__email"),
+                "email": row.get("user__email") if show_emails else None,
                 "muid": row.get("user__muid"),
                 # Was formatted with the literal string "user_id", so every row
                 # checked the same non-existent file and got None. Fixed to the
