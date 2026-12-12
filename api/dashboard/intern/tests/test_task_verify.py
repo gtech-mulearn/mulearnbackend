@@ -28,7 +28,7 @@ def _task(**fields):
 def verify():
     """Calls the verify view as a Lead, with the locked read returning `locked`."""
     with mock.patch.object(tasks_views.JWTUtils, "fetch_user_id", return_value=LEAD_ID), \
-            mock.patch.object(tasks_views.JWTUtils, "fetch_role", return_value=[RoleType.INTERN_LEAD.value]), \
+            mock.patch("utils.permission.current_roles", return_value=frozenset([RoleType.INTERN_LEAD.value])), \
             mock.patch("utils.intern_permissions.JWTUtils.fetch_user_id", return_value=LEAD_ID), \
             mock.patch("utils.intern_permissions.JWTUtils.fetch_role", return_value=[RoleType.INTERN_LEAD.value]), \
             mock.patch.object(tasks_views.transaction, "atomic", contextlib.nullcontext), \

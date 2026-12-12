@@ -3,7 +3,7 @@ import uuid
 from rest_framework import serializers
 
 from db.user import Role, User, UserRoleLink, UserMentor, MentorApplication
-from utils.permission import JWTUtils
+from utils.permission import JWTUtils, invalidate_verified_roles
 from utils.utils import DateTimeUtils, DiscordWebhooks
 from utils.types import WebHookActions, RoleType
 from django.db.models import Q
@@ -57,6 +57,8 @@ class RoleAssignmentSerializer(serializers.Serializer):
         user_ids = list(users.values_list("id", flat=True))
         with transaction.atomic():
             UserRoleLink.objects.bulk_create(user_roles_to_create)
+            # bulk_create sends no signals: clear the new holders' cached roles.
+            invalidate_verified_roles(*user_ids)
         # Outbound HTTP stays outside the transaction so a slow Discord cannot
         # hold the row locks and the DB connection open. Chunked: one message
         # for every user exceeded Discord's limit past ~53 users.
