@@ -10,7 +10,7 @@ from db.organization import Department, Organization, UserOrganizationLink
 from db.task import UserIgLink
 from db.user import Role, User, UserDomains, UserMentor, UserRoleLink
 from utils.ig_limits import DEFAULT_MAX_INTEREST_GROUPS, get_max_interest_groups
-from utils.permission import JWTUtils
+from utils.permission import JWTUtils, invalidate_verified_roles
 from utils.types import OrganizationType, RoleType
 from utils.utils import DateTimeUtils, check_alumni_status
 from db.user import DynamicRole, DynamicUser
@@ -578,6 +578,8 @@ class UserDetailsEditSerializer(serializers.ModelSerializer):
                         for role_id in role_ids
                     ]
                 )
+                # bulk_create sends no signals: clear the user's cached roles.
+                invalidate_verified_roles(instance.id)
                 self._sync_intern_membership(instance, admin, held_before)
 
             if isinstance(

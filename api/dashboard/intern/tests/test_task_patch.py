@@ -24,7 +24,7 @@ def test_patch_resending_original_assignee_after_team_move(supply_matching_hasht
     request = SimpleNamespace(data=data)
     membership = SimpleNamespace(team=original_team, team_id=original_team.id)
 
-    with mock.patch.object(tasks_views.JWTUtils, "fetch_role", return_value=[RoleType.ADMIN.value]), \
+    with mock.patch("utils.permission.current_roles", return_value=frozenset([RoleType.ADMIN.value])), \
             mock.patch.object(tasks_views.JWTUtils, "fetch_user_id", return_value="admin"), \
             mock.patch.object(tasks_views.transaction, "atomic", contextlib.nullcontext), \
             mock.patch.object(tasks_views, "scoped_tasks") as scoped, \
@@ -55,7 +55,7 @@ def task_after_verification():
     fields = dict(id="task", team=InternTeam(id="a", code="fe"), hashtag="#intern-fe-login")
     stale = InternTask(**fields, is_verified=False, karma_awarded=0)
     verified = InternTask(**fields, is_verified=True, karma_awarded=15, verified_by_id="lead")
-    with mock.patch.object(tasks_views.JWTUtils, "fetch_role", return_value=[RoleType.ADMIN.value]), \
+    with mock.patch("utils.permission.current_roles", return_value=frozenset([RoleType.ADMIN.value])), \
             mock.patch.object(tasks_views.JWTUtils, "fetch_user_id", return_value="admin"), \
             mock.patch.object(tasks_views.transaction, "atomic", contextlib.nullcontext), \
             mock.patch.object(tasks_views, "scoped_tasks") as scoped, \

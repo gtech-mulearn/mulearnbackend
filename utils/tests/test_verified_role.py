@@ -35,9 +35,11 @@ class VerifiedRoleTests(UnmanagedDbTestCase):
         r = call(user="f2", roles=["Fellow", "Student"])
         assert r.data["hasError"] is True and r.status_code == 400
 
-    def test_db_verified_fellow_without_token_role_is_rejected(self):
+    def test_db_verified_fellow_without_token_role_passes(self):
         make_user("f3", {"Fellow": True})
-        assert call(user="f3", roles=["Student"]).data["hasError"] is True
+        # Roles come from the database, not the token: a role granted after
+        # the token was issued works straight away.
+        assert call(user="f3", roles=["Student"]).data["hasError"] is False
 
     def test_unverified_admin_is_rejected(self):
         make_user("a1", {"Admins": False})
