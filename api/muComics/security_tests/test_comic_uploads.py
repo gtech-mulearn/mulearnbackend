@@ -18,7 +18,9 @@ from django.core.exceptions import SuspiciousFileOperation
 from django.http import Http404
 from django.test import RequestFactory, override_settings
 from django.urls import resolve
-from PIL import Image
+from django.utils.http import http_date
+from PIL import Image, PngImagePlugin
+from rest_framework import serializers
 from rest_framework.test import APIRequestFactory
 
 from api.muComics.chapter import chapter_views as cv
@@ -117,8 +119,40 @@ def test_empty_file_is_rejected():
         detect_upload(upload(b"", "x.pdf", "application/pdf"))
 
 
+def png_with_text(text):
+    """A valid PNG whose text chunk (early metadata) holds `text`."""
+    info = PngImagePlugin.PngInfo()
+    info.add_text("Comment", text)
+    buf = io.BytesIO()
+    Image.new("RGB", (4, 4), "red").save(buf, format="PNG", pnginfo=info)
+    return buf.getvalue()
+
+
+def jpeg_with_comment(comment):
+    buf = io.BytesIO()
+    Image.new("RGB", (4, 4), "red").save(buf, format="JPEG", comment=comment)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("content,ext", [
+    (png_with_text("%PDF-1.4 not really"), "png"),
+    (jpeg_with_comment(b"%PDF-1.7"), "jpg"),
+])
+def test_image_with_pdf_signature_in_its_metadata_stays_an_image(content, ext):
+    assert b"%PDF-" in content[:1024]
+    assert detect_upload(upload(content, "x.pdf", "application/pdf")) == ext
+
+
+def test_image_with_pdf_signature_keeps_the_image_size_limit():
+    f = upload(png_with_text("%PDF-1.4"))
+    f.size = 6 * 1024 * 1024
+    with pytest.raises(UploadRejected, match="5 MB"):
+        detect_upload(f)
+
+
 def test_size_limits_follow_the_detected_type():
-    big_png = mock.Mock(size=6 * 1024 * 1024, read=lambda n: image_bytes()[:n], seek=lambda *_: None)
+    big_png = upload(image_bytes())
+    big_png.size = 6 * 1024 * 1024
     with pytest.raises(UploadRejected, match="5 MB"):
         detect_upload(big_png)
     big_pdf = upload(PDF + b"0" * 64)
@@ -283,6 +317,18 @@ def test_safe_keys_are_accepted(key):
     "comics/a b.png",
     "comics/x.png\x00.html",
     "comics/" + "a" * 260 + ".png",
+    "comics/x.png\x7f",
+    # URL delimiters: the browser would request x.html, not a .png
+    "comics/chapters/x.html#.png",
+    "comics/chapters/x.html?.png",
+    # encoded traversal / encoded names
+    "comics/%2e%2e/%2e%2e/.env.png",
+    "comics/x.html%00.png",
+    # malformed or host-less URLs
+    "https://[::1/page.png",
+    "https://[",
+    "http://]/x.png",
+    "https://:443/x.png",
     "",
     "   ",
     None,
@@ -293,14 +339,24 @@ def test_unsafe_keys_are_refused(key):
         clean_media_key(key)
 
 
-def test_register_refuses_unsafe_keys_before_creating_pages():
+@pytest.mark.parametrize("key,expected", [
+    ("HTTPS://cdn.example.com/x.png", "https://cdn.example.com/x.png"),
+    ("Http://cdn.example.com/x.png", "http://cdn.example.com/x.png"),
+])
+def test_url_scheme_is_stored_lowercase(key, expected):
+    # resolve_image_url passes only lowercase http(s):// through as a URL.
+    assert clean_media_key(key) == expected
+
+
+@pytest.mark.parametrize("bad_key", ["comics/chapters/x.html", "https://[::1/page.png"])
+def test_register_refuses_unsafe_keys_before_creating_pages(bad_key):
     chapter = _chapter()
     with mock.patch.object(cv.Chapter, "objects") as chapters, \
             mock.patch.object(cv, "can_edit_comic", return_value=True), \
             mock.patch.object(cv.ChapterPage, "objects") as pages:
         chapters.filter.return_value.select_related.return_value.first.return_value = chapter
         request = APIRequestFactory().post(
-            "/x/", {"image_keys": ["comics/chapters/ok.png", "comics/chapters/x.html"]},
+            "/x/", {"image_keys": ["comics/chapters/ok.png", bad_key]},
             format="json", HTTP_AUTHORIZATION=f"Bearer {token()}",
         )
         response = cv.ChapterRegisterImagesAPI.as_view()(request, chapter_id="ch1")
@@ -308,13 +364,20 @@ def test_register_refuses_unsafe_keys_before_creating_pages():
     pages.create.assert_not_called()
 
 
-def test_serializers_refuse_unsafe_keys():
-    with pytest.raises(Exception):
-        ChapterPageSerializer().validate_image_key("comics/chapters/x.html")
-    with pytest.raises(Exception):
-        ChapterWriteSerializer().validate_cover_image_key("comics/x.svg")
-    with pytest.raises(Exception):
-        ComicWriteSerializer().validate_cover_image_key("javascript:alert(1)")
+@pytest.mark.parametrize("bad_key", [
+    "comics/chapters/x.html", "comics/x.svg", "javascript:alert(1)",
+    "https://[::1/page.png", "comics/x.html#.png",
+])
+def test_serializers_turn_unsafe_keys_into_validation_errors(bad_key):
+    with pytest.raises(serializers.ValidationError):
+        ChapterPageSerializer().validate_image_key(bad_key)
+    with pytest.raises(serializers.ValidationError):
+        ChapterWriteSerializer().validate_cover_image_key(bad_key)
+    with pytest.raises(serializers.ValidationError):
+        ComicWriteSerializer().validate_cover_image_key(bad_key)
+
+
+def test_serializers_keep_safe_and_empty_keys():
     assert ComicWriteSerializer().validate_cover_image_key(None) is None
     assert ChapterWriteSerializer().validate_cover_image_key("") == ""
     assert ChapterPageSerializer().validate_image_key(" comics/x.png ") == "comics/x.png"
@@ -322,11 +385,13 @@ def test_serializers_refuse_unsafe_keys():
 
 # ── serving ────────────────────────────────────────────────────────────────
 
-def serve(root, name):
+def serve(root, name, **headers):
     """The response headers (the response is closed: Windows keeps it open)."""
-    response = serve_media(RequestFactory().get(f"/muback-media/{name}"), name, document_root=root)
+    response = serve_media(
+        RequestFactory().get(f"/muback-media/{name}", **headers), name, document_root=root
+    )
     try:
-        return dict(response.items())
+        return {"status": response.status_code, **dict(response.items())}
     finally:
         # Only the file: response.close() also sends request_finished, which
         # touches the database connection.
@@ -376,6 +441,40 @@ def test_pdf_is_inline_without_sandbox(served_files):
     assert response["Content-Type"].startswith("application/pdf")
     assert response["Content-Disposition"].startswith("inline")
     assert "Content-Security-Policy" not in response
+    assert response["X-Content-Type-Options"] == "nosniff"
+
+
+# A 304 has no Content-Type; browsers merge its headers into the cached copy.
+
+def revalidate(root, name):
+    response = serve(root, name, HTTP_IF_MODIFIED_SINCE=http_date(2**31 - 1))
+    assert response["status"] == 304
+    return response
+
+
+def test_revalidated_image_stays_inline(served_files):
+    response = revalidate(served_files, "z.png")
+    assert "attachment" not in response.get("Content-Disposition", "")
+    assert response["X-Content-Type-Options"] == "nosniff"
+
+
+def test_revalidated_pdf_stays_inline_without_sandbox(served_files):
+    response = revalidate(served_files, "d.pdf")
+    assert "attachment" not in response.get("Content-Disposition", "")
+    assert "Content-Security-Policy" not in response
+
+
+def test_revalidated_svg_keeps_its_sandbox(served_files):
+    response = revalidate(served_files, "y.svg")
+    assert "attachment" not in response.get("Content-Disposition", "")
+    assert "sandbox" in response["Content-Security-Policy"]
+
+
+@pytest.mark.parametrize("name", ["x.html", "t.txt", "j.js", "a.html.gz"])
+def test_revalidated_non_media_files_stay_downloads_in_a_sandbox(served_files, name):
+    response = revalidate(served_files, name)
+    assert response["Content-Disposition"].startswith("attachment")
+    assert "sandbox" in response["Content-Security-Policy"]
     assert response["X-Content-Type-Options"] == "nosniff"
 
 
