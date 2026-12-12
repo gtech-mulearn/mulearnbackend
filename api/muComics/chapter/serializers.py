@@ -7,6 +7,7 @@ from rest_framework import serializers
 from db.comic import Chapter, ChapterPage, Comic
 from api.muComics.comic.serializers import MinimalUserSerializer
 from api.dashboard.media_content.image_utils import resolve_image_url
+from api.muComics.uploads import UploadRejected, clean_media_key
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -34,10 +35,10 @@ class ChapterPageSerializer(serializers.ModelSerializer):
         return value
 
     def validate_image_key(self, value):
-        value = value.strip() if value else ""
-        if not value:
-            raise serializers.ValidationError("Image key must not be blank.")
-        return value
+        try:
+            return clean_media_key(value)
+        except UploadRejected as exc:
+            raise serializers.ValidationError(str(exc))
 
     def validate(self, attrs):
         chapter = attrs.get('chapter') if 'chapter' in attrs else (self.instance.chapter if self.instance else None)
@@ -144,6 +145,14 @@ class ChapterWriteSerializer(serializers.ModelSerializer):
                 'max_length': 255,
             },
         }
+
+    def validate_cover_image_key(self, value):
+        if value is None or not str(value).strip():
+            return value
+        try:
+            return clean_media_key(value)
+        except UploadRejected as exc:
+            raise serializers.ValidationError(str(exc))
 
     def validate_title(self, value):
         if not value or not value.strip():

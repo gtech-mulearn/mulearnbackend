@@ -16,7 +16,7 @@ Including another URLconf
 
 from django.conf import settings
 from django.urls import path, include, re_path
-from django.views.static import serve
+from utils.media_serving import serve_media
 from drf_spectacular.views import (
     SpectacularAPIView,
     SpectacularRedocView,
@@ -28,7 +28,7 @@ urlpatterns = [
     # path('admin/', admin.site.urls),
     path("api/v1/", include("api.urls")),
     re_path(
-        r"^muback-media/(?P<path>.*)$", serve, {"document_root": settings.MEDIA_ROOT}
+        r"^muback-media/(?P<path>.*)$", serve_media, {"document_root": settings.MEDIA_ROOT}
     ),
     # OpenAPI Schema
     path("api/schema/", SpectacularAPIView.as_view(), name="schema"),
