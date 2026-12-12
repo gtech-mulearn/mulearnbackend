@@ -12,8 +12,9 @@ from db.learning_circle import UserCircleLink
 from db.organization import Organization,Department,District,State,Country
 from db.task import InterestGroup, KarmaActivityLog, Level, TaskList, UserIgLink
 from db.user import User, UserRoleLink
+from utils.permission import CustomizePermission, capability_required
 from utils.response import CustomResponse
-from utils.types import IntegrationType, OrganizationType, RoleType
+from utils.types import IntegrationType, ManagementType, OrganizationType, RoleType
 from utils.utils import CommonUtils
 from .serializer import StudentInfoSerializer, CollegeInfoSerializer, LearningCircleEnrollmentSerializer, \
     UserLeaderboardSerializer,OrgSerializer,DistrictSerializer,StateSerializer,CountrySerializer, LcDetailsSerializer, \
@@ -265,11 +266,14 @@ class LcDashboardAPI(APIView):
 
 
 class LcReportAPI(APIView):
+    # Lists members' email and KKEM dwms_id: reporting team only.
+    authentication_classes = [CustomizePermission]
     @extend_schema(
         tags=['Common'],
         description="Retrieve Lc Report.",
         responses={200: StudentInfoSerializer},
     )
+    @capability_required(ManagementType.LC_REPORTS.value)
     def get(self, request):
         date = request.query_params.get('date')
         if date:
@@ -354,11 +358,14 @@ class LcReportAPI(APIView):
 
 
 class LcReportDownloadAPI(APIView):
+    # Lists members' email and KKEM dwms_id: reporting team only.
+    authentication_classes = [CustomizePermission]
     @extend_schema(
         tags=['Common'],
         description="Retrieve Lc Report Download.",
         responses={200: StudentInfoSerializer},
     )
+    @capability_required(ManagementType.LC_REPORTS.value)
     def get(self, request):
         student_info = (
             UserCircleLink.objects.filter(
@@ -481,12 +488,15 @@ class CollegeWiseLcReportCSV(APIView):
 
 
 class LearningCircleEnrollment(APIView):
+    # Lists members' email and KKEM dwms_id: reporting team only.
+    authentication_classes = [CustomizePermission]
 
     @extend_schema(
         tags=['Common'],
         description="Retrieve Learning Circle Enrollment.",
         responses={200: LearningCircleEnrollmentSerializer},
     )
+    @capability_required(ManagementType.LC_REPORTS.value)
     def get(self, request):
         total_no_enrollment = (UserCircleLink.objects.filter(accepted=True,
                                                              user__user_organization_link_user__org__org_type=OrganizationType.COLLEGE.value).values(
@@ -534,11 +544,14 @@ class LearningCircleEnrollment(APIView):
 
 
 class LearningCircleEnrollmentCSV(APIView):
+    # Lists members' email and KKEM dwms_id: reporting team only.
+    authentication_classes = [CustomizePermission]
     @extend_schema(
         tags=['Common'],
         description="Retrieve Learning Circle Enrollment C S V.",
         responses={200: LearningCircleEnrollmentSerializer},
     )
+    @capability_required(ManagementType.LC_REPORTS.value)
     def get(self, request):
         total_no_enrollment = (UserCircleLink.objects.filter(accepted=True,
                                                              user__user_organization_link_user__org__org_type=OrganizationType.COLLEGE.value).values(

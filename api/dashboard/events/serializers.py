@@ -288,6 +288,24 @@ class EventListItemSerializer(serializers.ModelSerializer):
         return 'interested' if exists else 'none'
 
 
+class PublicEventListItemSerializer(EventListItemSerializer):
+    """List item for fully anonymous callers (/api/v1/public/events/ and
+    /featured/). Same rule as PublicEventDetailSerializer: the online link is
+    only shown when an anonymous viewer could register, i.e. a global event
+    with no karma gate."""
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if not public_viewer_can_access(instance) and isinstance(data.get('venue'), dict):
+            data['venue']['venue_online_link'] = None
+        return data
+
+
+def public_viewer_can_access(event):
+    """What an anonymous viewer may see of an event's joining details."""
+    return event.scope == Event.Scope.GLOBAL and not event.min_karma
+
+
 class EventCalendarItemSerializer(serializers.ModelSerializer):
     start = serializers.DateTimeField(source='start_datetime', read_only=True)
     end = serializers.DateTimeField(source='end_datetime', read_only=True)
