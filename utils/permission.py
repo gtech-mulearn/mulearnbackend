@@ -414,58 +414,106 @@ def role_required(roles):
     return require_roles(roles)
 
 
-# A user's verified, active role titles, cached briefly per user. Saving or
-# deleting a role link clears that user's entry (signals in utils.apps), and so
-# does renaming a role for everyone holding it. Writes that skip signals
+# A user's verified, active role titles, cached briefly per user under a
+# per-user version. Saving or deleting a role link bumps that user's version
+# (signals in utils.apps), and so does renaming a role for everyone holding it. Writes that skip signals
 # (bulk_create, QuerySet.update) call invalidate_verified_roles() themselves;
 # the 60 s TTL bounds anything missed.
 VERIFIED_ROLES_CACHE_TTL = 60
 
 
-def _verified_roles_cache_key(user_id):
-    return f"verified_roles:{user_id}"
+def _user_key(user_id) -> str:
+    """One cache key per user however the id is spelled (spaces, case and
+    UUID hyphens don't change who it is, see _same_user_id)."""
+    return str(user_id).strip().lower().replace("-", "")
+
+
+def _verified_roles_version_key(user_id):
+    return f"verified_roles:version:{_user_key(user_id)}"
+
+
+def _verified_roles_cache_key(user_id, version):
+    return f"verified_roles:v{version}:{_user_key(user_id)}"
+
+
+# The version key outlives the entries it names. If it is evicted or expires,
+# a fresh one starts from the clock, so no entry from before can be read again.
+_VERIFIED_ROLES_VERSION_TTL = 60 * 60 * 24
+
+
+def _verified_roles_version(user_id):
+    """This user's current cache version, or None when the cache can't be used."""
+    key = _verified_roles_version_key(user_id)
+    try:
+        version = cache.get(key)
+        if version is None:
+            cache.add(key, time.time_ns(), _VERIFIED_ROLES_VERSION_TTL)
+            version = cache.get(key)
+        return version
+    except Exception:
+        return None
 
 
 def verified_role_titles(user_id: str) -> frozenset[str]:
-    key = _verified_roles_cache_key(user_id)
-    try:
-        titles = cache.get(key)
-    except Exception:
-        titles = None
+    """The user's verified, active role titles.
+
+    Cached under a per-user version that is read BEFORE the database. Removing
+    a role bumps the version, so a reader that read the old rows and stores
+    them late writes under a version nobody reads any more: a removed role
+    can't be put back into the cache.
+    """
+    version = _verified_roles_version(user_id)
+    key = _verified_roles_cache_key(user_id, version) if version is not None else None
+    titles = None
+    if key is not None:
+        try:
+            titles = cache.get(key)
+        except Exception:
+            titles = None
     if titles is None:
         titles = frozenset(
             UserRoleLink.objects.filter(
                 user_id=user_id, verified=True, is_active=True
             ).values_list("role__title", flat=True)
         )
-        try:
-            cache.set(key, titles, VERIFIED_ROLES_CACHE_TTL)
-        except Exception:
-            pass
+        if key is not None:
+            try:
+                cache.set(key, titles, VERIFIED_ROLES_CACHE_TTL)
+            except Exception:
+                pass
     return titles
 
 
-def _delete_verified_roles(user_ids) -> None:
-    try:
-        cache.delete_many([_verified_roles_cache_key(u) for u in user_ids])
-    except Exception:
-        pass
+def _bump_verified_roles(user_ids) -> None:
+    for user_id in user_ids:
+        key = _verified_roles_version_key(user_id)
+        try:
+            cache.incr(key)
+        except ValueError:
+            # No version yet (never read, or evicted): a fresh clock value
+            # differs from any version a reader may still hold.
+            try:
+                cache.add(key, time.time_ns(), _VERIFIED_ROLES_VERSION_TTL)
+            except Exception:
+                pass
+        except Exception:
+            pass
 
 
 def invalidate_verified_roles(*user_ids) -> None:
-    """Forget the cached roles of these users.
+    """Make the cached roles of these users stale.
 
-    Clears now and, inside a transaction, again once it commits: until then
-    other connections still read the old rows, and one that refills the cache
-    in between would otherwise keep the old roles for a whole TTL.
+    Bumps their version now and, inside a transaction, again once it commits:
+    until then other connections still read the old rows, and a reader that
+    fills the cache in between would otherwise store them under the new version.
     """
     ids = [u for u in user_ids if u is not None]
     if not ids:
         return
-    _delete_verified_roles(ids)
+    _bump_verified_roles(ids)
     try:
         if transaction.get_connection().in_atomic_block:
-            transaction.on_commit(lambda: _delete_verified_roles(ids))
+            transaction.on_commit(lambda: _bump_verified_roles(ids))
     except Exception:
         pass
 
