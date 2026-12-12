@@ -40,13 +40,15 @@ def call(view_cls, method, path="/x/", auth=None, data=None, fmt="json", **kwarg
 @pytest.fixture
 def no_capability():
     """A logged-in user who is not a verified Admin and holds no capability."""
-    with mock.patch("utils.permission.has_capability", return_value=False) as m:
+    with mock.patch("utils.permission.has_capability", return_value=False) as m, \
+            mock.patch("utils.permission.verified_role_titles", return_value=frozenset()):
         yield m
 
 
 @pytest.fixture
 def has_capability():
-    with mock.patch("utils.permission.has_capability", return_value=True) as m:
+    with mock.patch("utils.permission.has_capability", return_value=True) as m, \
+            mock.patch("utils.permission.verified_role_titles", return_value=frozenset()):
         yield m
 
 

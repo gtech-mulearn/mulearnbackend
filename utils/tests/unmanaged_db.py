@@ -92,7 +92,8 @@ def bearer(user_id: str, roles: list[str]) -> str:
     """Authorization header value carrying a real signed JWT."""
     expiry = (timezone.now() + timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S%z")
     token = jwt.encode(
-        {"id": user_id, "expiry": expiry, "roles": list(roles)},
+        {"id": user_id, "muid": f"{user_id}@mulearn", "expiry": expiry,
+         "roles": list(roles), "tokenType": "access"},
         settings.SECRET_KEY,
         algorithm="HS256",
     )
