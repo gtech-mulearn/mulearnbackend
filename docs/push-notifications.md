@@ -108,7 +108,13 @@ Both nudges and activity pushes carry several versions of their text, so people 
 | `dispatch_due_campaigns` | Every minute (scheduled campaigns) |
 | `purge_push_logs` | Daily |
 
-`docker-compose` gains a `celery-beat` service. Until now, no beat scheduler process was defined, so `CELERY_BEAT_SCHEDULE` entries only ran where something else ran beat.
+`docker-compose` gains a `celery-beat` service. Until now, no beat scheduler process was defined, so the other `CELERY_BEAT_SCHEDULE` entries (alumni status, org and learning-circle aggregates, leaderboards, intern, mentor, company and event jobs) have never run on a deployment.
+
+So that container runs only the push jobs by default. `CELERY_BEAT_JOBS` lists the schedule-name prefixes a beat runs (`*` for all). docker-compose sets it to `push-` for the `celery-beat` service unless `.env` sets it, and anything else that starts beat keeps the setting's default, `*`. Before this reaches an environment, check whether that environment already runs a beat some other way (`ps aux | grep "celery.*beat"` on the server). If it does, do not also start this container, or the push jobs would run twice. Turn the other jobs on per environment, on purpose. Note that the intern, mentor, company and event tasks are not in the worker's `include` list in `mulearnbackend/celery.py`, so they also need adding there before they can run.
+
+## Deploying
+
+Deploy the Celery workers together with the web servers, or before them. New code enqueues `send_activity_push` with a `variant=` keyword. A worker still on the old code does not accept it, so the task fails and that push is lost. Workers on the new code accept enqueues from old web servers too, because `variant` defaults to `None`.
 
 ## Deploying
 
