@@ -1,9 +1,9 @@
 from celery import shared_task
 from django.core.cache import cache
-from django.db.models import Count, Sum
-from django.db.models.functions import Coalesce
+from django.db import connections, router
 
 from db.organization import Organization, UserOrganizationLink
+from db.task import Wallet
 
 BATCH_SIZE = 500
 
@@ -41,18 +41,32 @@ def refresh_org_aggregates():
         cache.delete(LOCK_KEY)
 
 
-def _refresh_org_aggregates():
-    totals = (
-        UserOrganizationLink.objects.filter(verified=True)
-        .values("org_id")
-        .annotate(
-            karma=Coalesce(Sum("user__wallet_user__karma"), 0),
-            members=Count("id"),
-        )
+def _verified_member_totals():
+    """
+    {org_id: (total_karma, member_count)} over each organisation's verified members.
+
+    Each organisation/user pair counts once. user_organization_link allows
+    duplicate rows for the same pair (a re-join, an import), and summing the
+    wallet once per link row counted such a student's karma two or more times,
+    which inflated college totals and ranks. The DISTINCT derived table removes
+    the duplicates before the wallet join; wallet is one row per user, so the
+    join itself never multiplies rows.
+    """
+    link = UserOrganizationLink._meta.db_table
+    wallet = Wallet._meta.db_table
+    sql = (
+        f"SELECT pairs.org_id, COALESCE(SUM(w.karma), 0), COUNT(*) "
+        f"FROM (SELECT DISTINCT org_id, user_id FROM {link} WHERE verified = %s) pairs "
+        f"LEFT JOIN {wallet} w ON w.user_id = pairs.user_id "
+        f"GROUP BY pairs.org_id"
     )
-    aggregates = {
-        row["org_id"]: (row["karma"], row["members"]) for row in totals.iterator()
-    }
+    with connections[router.db_for_read(UserOrganizationLink)].cursor() as cursor:
+        cursor.execute(sql, [True])
+        return {org_id: (int(karma), members) for org_id, karma, members in cursor.fetchall()}
+
+
+def _refresh_org_aggregates():
+    aggregates = _verified_member_totals()
 
     to_update = []
     org_rows = Organization.objects.only(

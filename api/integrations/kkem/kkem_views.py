@@ -11,6 +11,7 @@ from db.task import InterestGroup, KarmaActivityLog, TaskList, UserIgLink
 from db.user import User
 from utils.exception import CustomException
 from utils.response import CustomResponse
+from utils.utils import external_json_request
 from utils.types import IntegrationType
 from utils.utils import DateTimeUtils, send_template_mail
 
@@ -42,19 +43,9 @@ class KKEMBulkKarmaAPI(APIView):
                     "user_ig_link_user",
                     queryset=UserIgLink.objects.select_related("ig"),
                 ),
-                Prefetch(
-                    "karma_activity_log_user",
-                    queryset=KarmaActivityLog.objects.filter(
-                        appraiser_approved=True
-                    ).prefetch_related(
-                        Prefetch(
-                            "task",
-                            queryset=TaskList.objects.all().prefetch_related(
-                                Prefetch("ig", queryset=InterestGroup.objects.all())
-                            ),
-                        )
-                    ),
-                ),
+                # (Every approved karma log, with its task and IG, used to be
+                # prefetched here; the per-IG sums now come from one grouped
+                # query, KKEMUserSerializer.ig_karma_by_user.)
             )
             .distinct()
         )
@@ -72,7 +63,11 @@ class KKEMBulkKarmaAPI(APIView):
                     general_message="Invalid datetime format",
                 ).get_failure_response()
 
-        serialized_users = KKEMUserSerializer(base_queryset, many=True)
+        users = list(base_queryset)
+        serialized_users = KKEMUserSerializer(
+            users, many=True,
+            context={"ig_karma": KKEMUserSerializer.ig_karma_by_user([user.id for user in users])},
+        )
 
         return CustomResponse(response=serialized_users.data).get_success_response()
 
@@ -244,11 +239,15 @@ class KKEMdetailsFetchAPI(APIView):
             integration = Integration.objects.get(name=IntegrationType.KKEM.value)
             token, BASE_URL = integration.token, integration.base_url
 
-            response = requests.post(
-                url=f"{BASE_URL}/MuLearn/api/jobseeker-details",
+            response, failure = external_json_request(
+                "post",
+                f"{BASE_URL}/MuLearn/api/jobseeker-details",
+                "KKEM",
                 data=f'{{"job_seeker_id": {jsid}}}',
                 headers={"Authorization": f"Bearer {token}"},
             )
+            if failure:
+                return failure
             response_data = response.json()
 
             if "response" in response_data:

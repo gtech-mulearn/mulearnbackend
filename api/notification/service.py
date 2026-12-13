@@ -275,9 +275,8 @@ class NotificationService:
         # New unread rows landed — the cached unread_count for every
         # recipient is now stale. Bounded to this batch's recipient list,
         # same size class as the bulk_create itself.
-        from api.notification.notifications_utils import invalidate_unread_count
-        for uid in recipient_ids:
-            invalidate_unread_count(uid)
+        from api.notification.notifications_utils import invalidate_unread_counts
+        invalidate_unread_counts(recipient_ids)
 
         logger.info(
             "_write_notifications: type=%s attempted=%d",
@@ -488,6 +487,11 @@ _ENTITY_TYPE_MAP: dict[str, str] = {
     NotificationType.SALT_MANGO_TREE_ANNOUNCED:       "media_content",
     NotificationType.INSPIRATION_STATION_ANNOUNCED:   "media_content",
     NotificationType.GRAB_YOUR_SUPERPOWERS_ANNOUNCED: "media_content",
+
+    # Intern
+    NotificationType.INTERN_MONTHLY_REVIEW_OPEN:     "intern_monthly_review",
+    NotificationType.INTERN_MONTHLY_REVIEW_LAST_DAY: "intern_monthly_review",
+    NotificationType.INTERN_TENURE_ENDED:            "user_intern_team_link",
 
     # Add more as modules are built:
     # NotificationType.SESSION_BOOKED:    "session",

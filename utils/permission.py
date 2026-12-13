@@ -3,11 +3,13 @@ from db.user import UserMentor
 from utils.response import CustomResponse
 import datetime
 from datetime import datetime
+import time
 
 # pyrefly: ignore [missing-import]
 import jwt
 from django.conf import settings
 from django.core.cache import cache
+from django.db import transaction
 from django.http import HttpRequest
 from rest_framework import authentication
 from rest_framework.authentication import get_authorization_header
@@ -137,13 +139,42 @@ def _with_renamed_role_titles(roles):
     return roles + [r for r in extra if r not in roles]
 
 
-class JWTUtils:
-    @staticmethod
-    def fetch_role(request):
-        token = authentication.get_authorization_header(request).decode("utf-8").split()
+def _payload_cache_get(request, header):
+    """
+    Return the JWT payload already decoded for this request, or None.
+
+    A view typically calls is_jwt_authenticated plus two or three fetch_*
+    helpers, each of which used to verify the same token again. The decoded
+    payload is kept on the underlying HttpRequest (the DRF Request wraps it, so
+    both see the same cache) and is keyed on the raw header, so a request whose
+    Authorization header changes is decoded afresh.
+    """
+    cached = getattr(getattr(request, "_request", request), "_jwt_payload_cache", None)
+    if cached is not None and cached[0] == header:
+        return cached[1]
+    return None
+
+
+def _payload_cache_set(request, header, payload):
+    getattr(request, "_request", request)._jwt_payload_cache = (header, payload)
+
+
+def _decoded_payload(request):
+    header = authentication.get_authorization_header(request)
+    payload = _payload_cache_get(request, header)
+    if payload is None:
+        token = header.decode("utf-8").split()
         payload = jwt.decode(
             token[1], settings.SECRET_KEY, algorithms=["HS256"], verify=True
         )
+        _payload_cache_set(request, header, payload)
+    return payload
+
+
+class JWTUtils:
+    @staticmethod
+    def fetch_role(request):
+        payload = _decoded_payload(request)
         roles = payload.get("roles")
         if roles is None:
             raise Exception(
@@ -153,10 +184,7 @@ class JWTUtils:
 
     @staticmethod
     def fetch_user_id(request):
-        token = authentication.get_authorization_header(request).decode("utf-8").split()
-        payload = jwt.decode(
-            token[1], settings.SECRET_KEY, algorithms=["HS256"], verify=True
-        )
+        payload = _decoded_payload(request)
         user_id = payload.get("id")
         if user_id is None:
             raise Exception(
@@ -166,10 +194,7 @@ class JWTUtils:
 
     @staticmethod
     def fetch_muid(request):
-        token = authentication.get_authorization_header(request).decode("utf-8").split()
-        payload = jwt.decode(
-            token[1], settings.SECRET_KEY, algorithms=["HS256"], verify=True
-        )
+        payload = _decoded_payload(request)
         muid = payload.get("muid")
         if muid is None:
             raise Exception(
@@ -182,7 +207,8 @@ class JWTUtils:
         token_prefix = "Bearer"
         secret_key = SECRET_KEY
         try:
-            auth_header = get_authorization_header(request).decode("utf-8")
+            raw_header = get_authorization_header(request)
+            auth_header = raw_header.decode("utf-8")
             if not auth_header or not auth_header.startswith(token_prefix):
                 raise UnauthorizedAccessException("Invalid token header")
 
@@ -190,7 +216,10 @@ class JWTUtils:
             if not token:
                 raise UnauthorizedAccessException("Empty Token")
 
-            payload = jwt.decode(token, secret_key, algorithms=["HS256"], verify=True)
+            payload = _payload_cache_get(request, raw_header)
+            if payload is None:
+                payload = jwt.decode(token, secret_key, algorithms=["HS256"], verify=True)
+                _payload_cache_set(request, raw_header, payload)
 
             user_id = payload.get("id")
             expiry = datetime.strptime(payload.get("expiry"), "%Y-%m-%d %H:%M:%S%z")
@@ -306,16 +335,131 @@ def verified_role_required(roles):
     return decorator
 
 
+# Who may use a dynamic management type changes only when an admin edits it, but
+# it was read from the database (two queries) on every guarded request, so it is
+# cached for DYNAMIC_ACCESS_CACHE_TTL.
+#
+# The cache keys carry a version number, and every change bumps the version
+# instead of deleting keys. A reader notes the version BEFORE it queries the
+# database and stores what it read under that version. If a grant is revoked
+# while a reader is between its query and its cache.set(), the reader's stale
+# copy lands under the old version, which nobody reads any more, so a revoked
+# grant can't be put back into the cache. (Deleting the key, as before, lost
+# that race: the late cache.set() restored the old grants for a whole TTL.)
+#
+# One version covers every type: changes are rare admin actions, and a single
+# counter is also what the all-types entry needs. Changes made through the
+# dynamic management API call invalidate_dynamic_access(); grants removed or
+# renamed some other way (a user or role deleted, a role renamed) bump it via
+# the signals in utils.apps.
+DYNAMIC_ACCESS_CACHE_TTL = 60 * 5
+_DYNAMIC_ACCESS_VERSION_KEY = "dynamic_access:version"
+
+
+def _dynamic_access_version():
+    """The current version, or None when the cache can't be used (then nothing is cached)."""
+    try:
+        version = cache.get(_DYNAMIC_ACCESS_VERSION_KEY)
+        if version is None:
+            # Start from the clock rather than 0, so a version key that was evicted
+            # and re-created can't come back to a number older entries still use.
+            cache.add(_DYNAMIC_ACCESS_VERSION_KEY, time.time_ns(), None)
+            version = cache.get(_DYNAMIC_ACCESS_VERSION_KEY)
+        return version
+    except Exception:
+        return None
+
+
+def _dynamic_access_cache_key(version, type):
+    return f"dynamic_access:v{version}:{type}"
+
+
+def _cached(key_suffix, load):
+    version = _dynamic_access_version()
+    if version is None:
+        return load()
+    key = _dynamic_access_cache_key(version, key_suffix)
+    try:
+        access = cache.get(key)
+    except Exception:
+        access = None
+    if access is None:
+        access = load()
+        try:
+            cache.set(key, access, DYNAMIC_ACCESS_CACHE_TTL)
+        except Exception:
+            # The cache is an optimisation; access checks must work without Redis.
+            pass
+    return access
+
+
+def get_dynamic_access(type):
+    return _cached(type, lambda: {
+        "roles": list(
+            DynamicRole.objects.filter(type=type).values_list('role__title', flat=True)
+        ),
+        "users": list(
+            DynamicUser.objects.filter(type=type).values_list('user__id', flat=True)
+        ),
+    })
+
+
+def _load_all_dynamic_access():
+    access = {}
+    for type, title in DynamicRole.objects.values_list("type", "role__title"):
+        access.setdefault(type, {"roles": [], "users": []})["roles"].append(title)
+    for type, user_id in DynamicUser.objects.values_list("type", "user_id"):
+        access.setdefault(type, {"roles": [], "users": []})["users"].append(user_id)
+    return access
+
+
+def get_all_dynamic_access():
+    """
+    {type: {"roles": [...], "users": [...]}} for every type present in
+    dynamic_role / dynamic_user. Used where all types are needed at once (the
+    user's dynamic_type list on /dashboard/user/info/).
+    """
+    return _cached("__all__", _load_all_dynamic_access)
+
+
+def invalidate_dynamic_access(type=None):
+    """
+    Make every cached access list stale (all types: one version covers them).
+    ``type`` is kept for existing callers.
+
+    Bumps now and, inside a transaction, again once it commits: until then other
+    connections still read the old rows, and a reader that fills the cache in
+    between would otherwise store them under the new version.
+    """
+    _bump_dynamic_access_version()
+    if transaction.get_connection().in_atomic_block:
+        transaction.on_commit(_bump_dynamic_access_version)
+
+
+def _bump_dynamic_access_version():
+    try:
+        cache.incr(_DYNAMIC_ACCESS_VERSION_KEY)
+    except ValueError:
+        # No version yet (never read, or evicted): any fresh value differs from
+        # the one a reader may still hold.
+        try:
+            cache.add(_DYNAMIC_ACCESS_VERSION_KEY, time.time_ns(), None)
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+
 def dynamic_role_required(type):
     def decorator(view_func):
         def wrapped_view_func(obj, request, *args, **kwargs):
-            dynamic_roles = DynamicRole.objects.filter(type=type).values_list('role__title', flat=True)
-            roles = set(dynamic_roles)
+            access = get_dynamic_access(type)
+            roles = set(access["roles"])
             for role in JWTUtils.fetch_role(request):
                 if role in roles:
                     response = view_func(obj, request, *args, **kwargs)
                     return response
-            dynamic_users = DynamicUser.objects.filter(type=type).values_list('user__id', flat=True)
+            dynamic_users = access["users"]
             user = JWTUtils.fetch_user_id(request)
             if user in dynamic_users:
                 response = view_func(obj, request, *args, **kwargs)
@@ -326,28 +470,6 @@ def dynamic_role_required(type):
         return wrapped_view_func
 
     return decorator
-
-
-def get_dynamic_access(type):
-    """{"roles": [...], "users": [...]} granted a dynamic management type.
-
-    Read straight from DynamicRole / DynamicUser, like dynamic_role_required
-    and the user-info dynamic_type: this branch has no access cache, so a
-    grant or revoke applies on the next request.
-    """
-    return {
-        "roles": list(
-            DynamicRole.objects.filter(type=type).values_list("role__title", flat=True)
-        ),
-        "users": list(
-            DynamicUser.objects.filter(type=type).values_list("user__id", flat=True)
-        ),
-    }
-
-
-def invalidate_dynamic_access(type):
-    """No-op: get_dynamic_access is uncached here. Kept so callers written
-    against the cached version (dev-server) work unchanged."""
 
 
 def has_capability(user_id, jwt_roles, management_type, allow_admin=True) -> bool:
@@ -407,15 +529,14 @@ class RoleRequired:
     """
 
     def __init__(self, roles: list):
-        self.roles = roles
+        # If a RoleType enum is provided, use its value instead. Done once here
+        # rather than rewriting the list on every request.
+        self.roles = [
+            role.value if isinstance(role, RoleType) else role for role in roles
+        ]
 
     def __call__(self, view_func):
         def wrapped_view_func(obj, request: HttpRequest, *args, **kwargs):
-            # If a RoleType enum is provided, use its value instead
-            for index, role in enumerate(self.roles):
-                if isinstance(role, RoleType):
-                    self.roles[index] = role.value
-
             # Check if the user has one of the allowed roles
             for jwt_role in JWTUtils.fetch_role(request):
                 if jwt_role in self.roles:
