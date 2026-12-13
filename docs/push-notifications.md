@@ -116,6 +116,10 @@ So that container runs only the push jobs by default. `CELERY_BEAT_JOBS` lists t
 
 Deploy the Celery workers together with the web servers, or before them. New code enqueues `send_activity_push` with a `variant=` keyword. A worker still on the old code does not accept it, so the task fails and that push is lost. Workers on the new code accept enqueues from old web servers too, because `variant` defaults to `None`.
 
+## Deploying
+
+Deploy the Celery workers together with the web servers, or before them. New code enqueues `send_activity_push` with a `variant=` keyword. A worker still on the old code does not accept it, so the task fails and that push is lost. Workers on the new code accept enqueues from old web servers too, because `variant` defaults to `None`.
+
 ## Configuration (environment)
 
 - `FIREBASE_CREDENTIALS`: path to the Firebase service-account JSON, or the JSON itself. If it is empty, push is disabled: everything is logged as `skipped_disabled` and nothing breaks.
