@@ -30,12 +30,36 @@ class MinimalUserSerializer(serializers.ModelSerializer):
 
 
 class MinimalIGSerializer(serializers.ModelSerializer):
+    cover_media_id = serializers.ReadOnlyField()
+    icon_media_id = serializers.ReadOnlyField()
     cover_image = serializers.ReadOnlyField()
     icon_image = serializers.ReadOnlyField()
 
     class Meta:
         model = InterestGroup
-        fields = ['id', 'name', 'cover_image_key', 'icon_image_key', 'cover_image', 'icon_image']
+        fields = ['id', 'name', 'cover_media_id', 'icon_media_id', 'cover_image', 'icon_image']
+
+
+class IGImagesListSerializer(serializers.ListSerializer):
+    """
+    many=True: load the cover/icon images of every item's IG in one go before
+    serializing, instead of two queries per IG. The child serializer names the
+    IG field with `ig_field` (e.g. "organiser_ig", "ig").
+    """
+
+    def to_representation(self, data):
+        items = list(data.all() if hasattr(data, 'all') else data)
+        field = self.child.ig_field
+        InterestGroup.prefetch_images([
+            getattr(item, field) for item in items if getattr(item, f'{field}_id', None)
+        ])
+        return super().to_representation(items)
+
+
+def _prefetch_ig_map_images(igs_map, ig):
+    """First IG read from igs_map: load images for the whole map at once."""
+    if ig is not None and getattr(ig, '_media', None) is None:
+        InterestGroup.prefetch_images(list(igs_map.values()))
 
 
 class MinimalCampusSerializer(serializers.ModelSerializer):
@@ -117,6 +141,7 @@ class EventCollaboratorSerializer(serializers.ModelSerializer):
             if obj.entity_type == EventConnection.EntityType.COLLAB_IG:
                 if igs_map is not None:
                     ig = igs_map.get(str(obj.entity_id))
+                    _prefetch_ig_map_images(igs_map, ig)
                 else:
                     ig = InterestGroup.objects.filter(id=obj.entity_id).first()
                 return MinimalIGSerializer(ig).data if ig else None
@@ -186,9 +211,11 @@ class EventCoOwnerSerializer(serializers.ModelSerializer):
 
 class LinkedTaskSerializer(serializers.ModelSerializer):
     ig = MinimalIGSerializer(read_only=True)
+    ig_field = 'ig'
 
     class Meta:
         model = TaskList
+        list_serializer_class = IGImagesListSerializer
         fields = [
             'id', 'title', 'description', 'hashtag',
             'karma', 'bonus_time', 'bonus_karma', 'active', 'ig',
@@ -207,9 +234,11 @@ class EventTaskSerializer(serializers.ModelSerializer):
     channel = serializers.CharField(source='channel.name', default=None)
     org = serializers.CharField(source='org.title', default=None)
     created_by = MinimalUserSerializer(read_only=True)
+    ig_field = 'ig'
 
     class Meta:
         model = TaskList
+        list_serializer_class = IGImagesListSerializer
         fields = [
             'id', 'hashtag', 'title', 'description', 'karma',
             'approval_status', 'active', 'type', 'ig', 'level',
@@ -262,9 +291,11 @@ class EventListItemSerializer(serializers.ModelSerializer):
     cover_image = serializers.SerializerMethodField()
     category_name = serializers.CharField(source='category.name', allow_null=True, read_only=True)
     category_id   = serializers.CharField(source='category.id',   allow_null=True, read_only=True)
+    ig_field = 'organiser_ig'
 
     class Meta:
         model = Event
+        list_serializer_class = IGImagesListSerializer
         fields = [
             'id', 'title', 'slug', 'cover_image',
             'status', 'scope', 'event_scope', 'event_type', 'start_datetime', 'end_datetime',
