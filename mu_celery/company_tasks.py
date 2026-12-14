@@ -2,9 +2,11 @@ from celery import shared_task
 from django.utils.timezone import now
 
 from db.job import CompanyJob
+from building_blocks.scheduling import scheduled
 
 
 @shared_task
+@scheduled("expire-stale-company-jobs")
 def expire_stale_jobs():
     """
     PRD §5.2 — auto-expiry scheduling: an Active job posting whose optional

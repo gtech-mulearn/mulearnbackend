@@ -56,3 +56,16 @@ def test_redirects_are_not_followed(monkeypatch):
     with pytest.raises(mc.WorkerError, match="HTTP 302"):
         mc._ask_worker_to_delete(["k"])
     assert seen["allow_redirects"] is False
+
+
+def test_a_worker_failure_fails_the_run_so_the_heartbeat_shows_it(settings, monkeypatch):
+    settings.MEDIA_CLEANUP_DRY_RUN = False
+    monkeypatch.setattr(mc, "expire_unfinished", lambda dry_run: 3)
+
+    def down(dry_run):
+        raise mc.WorkerError("down")
+
+    monkeypatch.setattr(mc, "purge_deleting", down)
+
+    with pytest.raises(mc.WorkerError, match="down"):
+        mc.media_cleanup()

@@ -1,5 +1,5 @@
 {
- "source": {"file": "schema/latest.sql", "sha256": "3132c9fe2162f0b04bd61160ca05a38d650e039bde04919d1f4eb63b13d6dd4b"},
+ "source": {"file": "schema/latest.sql", "sha256": "7fafbe5e41a51d772ea215bcafc6de2ae00f75350693f115b6c2b8aa2811d803"},
  "tables": {
   "achievement": {
    "columns": {
@@ -2182,6 +2182,7 @@
    "columns": {
     "appraiser_approved": {"collation": null, "data_type": "tinyint", "default": null, "max_length": null, "nullable": true, "type": "tinyint(1)"},
     "appraiser_approved_by": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": true, "type": "varchar(36)"},
+    "award_generation": {"collation": null, "data_type": "int", "default": "0", "max_length": null, "nullable": false, "type": "int"},
     "created_at": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": false, "type": "datetime"},
     "created_by": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": false, "type": "varchar(36)"},
     "dm_message_id": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": true, "type": "varchar(36)"},
@@ -2196,6 +2197,9 @@
     "peer_approved_by": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": true, "type": "varchar(36)"},
     "proof_link": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 500, "nullable": true, "type": "varchar(500)"},
     "remarks": {"collation": "utf8mb4_0900_ai_ci", "data_type": "text", "default": null, "max_length": 65535, "nullable": true, "type": "text"},
+    "source": {"collation": "ascii_bin", "data_type": "varchar", "default": null, "max_length": 32, "nullable": true, "type": "varchar(32)"},
+    "source_ref": {"collation": "ascii_bin", "data_type": "varchar", "default": null, "max_length": 191, "nullable": true, "type": "varchar(191)"},
+    "status": {"collation": "utf8mb4_0900_ai_ci", "data_type": "enum", "default": null, "max_length": 13, "nullable": true, "type": "enum('submitted','peer_approved','approved','rejected','reversed')"},
     "task_id": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": false, "type": "varchar(36)"},
     "task_message_id": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": true, "type": "varchar(36)"},
     "updated_at": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": false, "type": "datetime"},
@@ -2217,7 +2221,38 @@
     "idx_karma_activity_log_created": {"columns": ["created_at"], "type": "BTREE", "unique": false},
     "idx_karma_activity_log_task_approved": {"columns": ["task_id", "appraiser_approved"], "type": "BTREE", "unique": false},
     "idx_karma_activity_log_task_message": {"columns": ["task_message_id"], "type": "BTREE", "unique": false},
-    "idx_karma_activity_log_user_created": {"columns": ["user_id", "created_at"], "type": "BTREE", "unique": false}
+    "idx_karma_activity_log_user_created": {"columns": ["user_id", "created_at"], "type": "BTREE", "unique": false},
+    "uq_karma_activity_log_source": {"columns": ["source", "source_ref"], "type": "BTREE", "unique": true}
+   }
+  },
+  "karma_ledger_entry": {
+   "columns": {
+    "amount": {"collation": null, "data_type": "int", "default": null, "max_length": null, "nullable": false, "type": "int"},
+    "created_at": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": false, "type": "datetime(6)"},
+    "created_by": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": true, "type": "varchar(36)"},
+    "entry_type": {"collation": "utf8mb4_0900_ai_ci", "data_type": "enum", "default": null, "max_length": 10, "nullable": false, "type": "enum('award','reversal','penalty','adjustment','opening')"},
+    "entry_uuid": {"collation": "ascii_bin", "data_type": "char", "default": null, "max_length": 36, "nullable": false, "type": "char(36)"},
+    "id": {"collation": null, "data_type": "bigint", "default": null, "max_length": null, "nullable": false, "type": "bigint unsigned"},
+    "ig_id": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": true, "type": "varchar(36)"},
+    "org_id": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": true, "type": "varchar(36)"},
+    "period": {"collation": "utf8mb4_0900_ai_ci", "data_type": "char", "default": null, "max_length": 7, "nullable": false, "type": "char(7)"},
+    "reason": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 255, "nullable": true, "type": "varchar(255)"},
+    "reverses_entry_id": {"collation": null, "data_type": "bigint", "default": null, "max_length": null, "nullable": true, "type": "bigint unsigned"},
+    "source": {"collation": "ascii_bin", "data_type": "varchar", "default": null, "max_length": 32, "nullable": false, "type": "varchar(32)"},
+    "source_ref": {"collation": "ascii_bin", "data_type": "varchar", "default": null, "max_length": 191, "nullable": false, "type": "varchar(191)"},
+    "submission_id": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": true, "type": "varchar(36)"},
+    "user_id": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": false, "type": "varchar(36)"}
+   },
+   "foreign_keys": {
+    "fk_karma_ledger_entry_ref_user": {"columns": ["user_id"], "on_delete": "CASCADE", "on_update": "NO ACTION", "referenced_columns": ["id"], "references": "user"}
+   },
+   "indexes": {
+    "PRIMARY": {"columns": ["id"], "type": "BTREE", "unique": true},
+    "idx_karma_ledger_entry_submission": {"columns": ["submission_id"], "type": "BTREE", "unique": false},
+    "idx_karma_ledger_entry_user_period": {"columns": ["user_id", "period"], "type": "BTREE", "unique": false},
+    "uq_karma_ledger_entry_reverses": {"columns": ["reverses_entry_id"], "type": "BTREE", "unique": true},
+    "uq_karma_ledger_entry_source": {"columns": ["source", "source_ref"], "type": "BTREE", "unique": true},
+    "uq_karma_ledger_entry_uuid": {"columns": ["entry_uuid"], "type": "BTREE", "unique": true}
    }
   },
   "launchpad": {
@@ -3590,6 +3625,21 @@
     "fk_role_ref_created_by": {"columns": ["created_by"], "type": "BTREE", "unique": false},
     "fk_role_ref_updated_by": {"columns": ["updated_by"], "type": "BTREE", "unique": false},
     "title": {"columns": ["title"], "type": "BTREE", "unique": true}
+   }
+  },
+  "schedule_run": {
+   "columns": {
+    "claimed_at": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": false, "type": "datetime(6)"},
+    "claimed_by": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 191, "nullable": false, "type": "varchar(191)"},
+    "finished_at": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": true, "type": "datetime(6)"},
+    "schedule": {"collation": "ascii_bin", "data_type": "varchar", "default": null, "max_length": 100, "nullable": false, "type": "varchar(100)"},
+    "slot_start": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": false, "type": "datetime(6)"},
+    "status": {"collation": "utf8mb4_0900_ai_ci", "data_type": "enum", "default": "running", "max_length": 9, "nullable": false, "type": "enum('running','succeeded','failed')"}
+   },
+   "foreign_keys": {},
+   "indexes": {
+    "PRIMARY": {"columns": ["schedule", "slot_start"], "type": "BTREE", "unique": true},
+    "idx_schedule_run_schedule_finished": {"columns": ["schedule", "finished_at"], "type": "BTREE", "unique": false}
    }
   },
   "skill": {
