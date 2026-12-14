@@ -508,8 +508,37 @@ class AdminTestAPI(APIView):
         log(result.as_dict())
         if result.sent:
             return _ok(result.as_dict(), "Test push sent to your devices.")
-        return _fail("No push was sent: register this account on a phone first "
-                     f"({result.as_dict()}).")
+        reason, message = _test_failure(result)
+        return CustomResponse(
+            general_message=message, response={**result.as_dict(), "reason": reason}
+        ).get_failure_response()
+
+
+def _test_failure(result):
+    """Why a test push reached no phone: a code clients can branch on, and a
+    sentence to show. The first cause that applies wins."""
+    skipped = result.skipped or {}
+    if skipped.get("skipped_disabled"):
+        return "paused", (
+            "Pushes are paused for everyone. Turn them back on in Push settings, "
+            "then send the test again."
+        )
+    if result.retry_after:
+        return "throttled", (
+            "This minute's sending limit is used up. Try again in "
+            f"{result.retry_after} seconds."
+        )
+    if skipped.get("no_device"):
+        return "no_device", (
+            "This account has no phone set up for pushes. Sign in to the app on "
+            "a phone and allow notifications, then send the test again."
+        )
+    if result.failed:
+        return "failed", (
+            "Firebase refused the push to your phone. Try again, or sign in to "
+            "the app again on the phone to refresh it."
+        )
+    return "unknown", "No push was sent. Try again in a minute."
 
 
 class AdminStatsAPI(APIView):

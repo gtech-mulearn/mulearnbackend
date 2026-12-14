@@ -1,15 +1,27 @@
 """Push endpoints changed for the app's Outreach tools.
 Run ONLY with the in-memory SQLite env (see test_push_logic.py)."""
+from datetime import datetime, timezone as dt_timezone
+from unittest import mock
+
+from django.test import override_settings
 from django.urls import resolve
 
 from api.notification.tests.helpers import grant_push, hit
+from api.push import fcm
 from api.push.views import (
     AdminCampaignActionAPI,
     AdminCampaignDetailAPI,
+    AdminTestAPI,
     PreferenceAPI,
 )
 from db.mentor import SystemActionLog
-from db.push import PushCampaign, PushConfig, UserPushPreference
+from db.push import (
+    PushCampaign,
+    PushConfig,
+    PushDeliveryLog,
+    UserPushDevice,
+    UserPushPreference,
+)
 from db.user import DynamicRole, DynamicUser, Role, User, UserRoleLink
 from utils.tests.unmanaged_db import UnmanagedDbTestCase, make_user
 
@@ -131,3 +143,65 @@ class CampaignDetailTests(UnmanagedDbTestCase):
         self.assertIs(
             resolve(f"{ADMIN}campaigns/c-old/send/").func.view_class, AdminCampaignActionAPI
         )
+
+
+@override_settings(FIREBASE_CREDENTIALS='{"x": 1}', PUSH_ENABLED=True)
+class TestPushReasonTests(UnmanagedDbTestCase):
+    """A test push that reaches no phone says why, as a code and a sentence."""
+
+    MODELS = ADMIN_MODELS + [PushConfig, PushDeliveryLog, UserPushDevice, UserPushPreference]
+
+    def setUp(self):
+        super().setUp()
+        self.fellow = make_user("f1", {"Fellow": True})
+        grant_push("f1")
+
+    def add_phone(self):
+        UserPushDevice.objects.create(
+            user=self.fellow, token="tok-1", platform="android",
+            last_seen_at=datetime(2026, 12, 1, tzinfo=dt_timezone.utc),
+        )
+
+    def send(self):
+        return hit(AdminTestAPI, "post", f"{ADMIN}test/", "f1", ["Fellow"],
+                   {"title": "T", "body": "B"})
+
+    def assert_reason(self, r, reason, words):
+        self.assertTrue(r.data["hasError"])
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.data["response"]["reason"], reason)
+        self.assertEqual(r.data["response"]["sent"], 0)
+        message = r.data["message"]["general"][0]
+        self.assertIn(words, message)
+        self.assertNotIn("{", message)  # no Python dict in the sentence
+
+    def test_no_phone(self):
+        self.assert_reason(self.send(), "no_device", "no phone")
+
+    def test_paused_wins_over_no_phone(self):
+        PushConfig.objects.create(key="global", value={"kill_switch": True})
+        self.assert_reason(self.send(), "paused", "paused")
+
+    def test_throttled_names_the_wait(self):
+        self.add_phone()
+        with mock.patch("api.push.throttle.reserve", return_value=17):
+            r = self.send()
+        self.assert_reason(r, "throttled", "17 seconds")
+        self.assertEqual(r.data["response"]["retry_after"], 17)
+
+    def test_firebase_refused(self):
+        self.add_phone()
+        refused = lambda tokens, *a, **kw: [fcm.TokenResult(t, False, "INTERNAL") for t in tokens]
+        with mock.patch.object(fcm, "send_multicast", side_effect=refused):
+            r = self.send()
+        self.assert_reason(r, "failed", "Firebase")
+        self.assertEqual(r.data["response"]["failed"], 1)
+
+    def test_success_is_unchanged(self):
+        self.add_phone()
+        ok = lambda tokens, *a, **kw: [fcm.TokenResult(t, True) for t in tokens]
+        with mock.patch.object(fcm, "send_multicast", side_effect=ok):
+            r = self.send()
+        self.assertFalse(r.data["hasError"], r.data)
+        self.assertEqual(r.data["response"]["sent"], 1)
+        self.assertNotIn("reason", r.data["response"])
