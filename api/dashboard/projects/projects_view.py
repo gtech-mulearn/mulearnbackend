@@ -187,12 +187,14 @@ class ProjectsAPIView(APIView):
             elif not owner_id_for_visibility:
                 qs = qs.filter(status="published")
 
-        # distinct=True: the ?muid= filter joins project members, which would
-        # otherwise repeat each vote once per member row and inflate the count.
-        qs = qs.annotate(upvotes=Count("votes", filter=Q(votes__vote="upvote"), distinct=True))
+        # Votes are counted only when sorting by them; other sorts skip the join.
+        if request.query_params.get("sortBy") in ("upvotes", "-upvotes"):
+            # distinct=True: the ?muid= filter joins project members, which would
+            # otherwise repeat each vote once per member row and inflate the count.
+            qs = qs.annotate(upvotes=Count("votes", filter=Q(votes__vote="upvote"), distinct=True))
 
-        # Django drops Meta.ordering from aggregate (GROUP BY) queries, so the
-        # default newest-first order has to be explicit; a valid sortBy replaces it.
+        # Explicit default (newest first): Django drops Meta.ordering from
+        # aggregate (GROUP BY) queries. A valid sortBy replaces it.
         qs = qs.order_by("-created_at", "pk")
 
         paginated = CommonUtils.get_paginated_queryset(

@@ -194,3 +194,24 @@ def test_no_sort_keeps_newest_first(auth_client, ranked_projects):
     # The upvote annotation makes this a GROUP BY query, where Django drops
     # Meta.ordering; the default newest-first order must survive that.
     assert _ids(auth_client.get(LIST_URL)) == ["p-top", "p-none", "p-mid"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("query", ["", "?sortBy=-created_at", "?sortBy=created_at", "?sortBy=foo"])
+def test_votes_counted_only_when_sorting_by_upvotes(auth_client, ranked_projects, query):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    with CaptureQueriesContext(connection) as ctx:
+        _ids(auth_client.get(f"{LIST_URL}{query}"))
+    assert not [q["sql"] for q in ctx.captured_queries if "GROUP BY" in q["sql"]]
+
+
+@pytest.mark.django_db
+def test_votes_counted_when_sorting_by_upvotes(auth_client, ranked_projects):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    with CaptureQueriesContext(connection) as ctx:
+        _ids(auth_client.get(f"{LIST_URL}?sortBy=-upvotes"))
+    assert any("GROUP BY" in q["sql"] for q in ctx.captured_queries)
