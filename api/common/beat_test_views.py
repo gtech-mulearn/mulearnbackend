@@ -3,7 +3,7 @@
 No auth: anyone can GET it. It only returns a number, nothing private.
 Remove together with mu_celery/beat_test_cron.py once beat is confirmed.
 """
-from django.core.cache import cache
+from building_blocks.cache import state
 from rest_framework.views import APIView
 
 from mu_celery.beat_test_cron import BEAT_TEST_COUNT_KEY
@@ -15,5 +15,5 @@ class BeatTestCountAPI(APIView):
     permission_classes = []
 
     def get(self, request):
-        count = cache.get(BEAT_TEST_COUNT_KEY, 0)
+        count = state.get(BEAT_TEST_COUNT_KEY, 0)
         return CustomResponse(response={"count": count}).get_success_response()

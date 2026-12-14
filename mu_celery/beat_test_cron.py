@@ -10,7 +10,8 @@ beat is confirmed working.
 import logging
 
 from celery import shared_task
-from django.core.cache import cache
+
+from building_blocks.cache import state
 
 logger = logging.getLogger(__name__)
 
@@ -21,8 +22,8 @@ BEAT_TEST_COUNT_KEY = "beat_test_count"
 def beat_test_counter():
     # add() only sets the key if it is missing, so the first run starts at 0
     # and incr() makes it 1. timeout=None keeps the key forever.
-    cache.add(BEAT_TEST_COUNT_KEY, 0, timeout=None)
-    count = cache.incr(BEAT_TEST_COUNT_KEY)
+    state.add(BEAT_TEST_COUNT_KEY, 0, timeout=None)
+    count = state.incr(BEAT_TEST_COUNT_KEY)
     logger.info("beat_test_counter: count = %s", count)
     print(f"beat_test_counter: count = {count}", flush=True)
     return count

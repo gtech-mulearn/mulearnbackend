@@ -25,6 +25,21 @@ DRF_DEFAULT_CACHE_THROTTLES = {"AnonRateThrottle", "UserRateThrottle", "ScopedRa
 # Operations that only make sense for state: an atomic claim (SETNX) or a counter.
 STATE_OPERATIONS = {"add", "incr", "decr", "lock"}
 
+# Cache-generation keys: a version that namespaces cached entries and is bumped to invalidate them.
+# Losing one is safe by design, because a re-created version is a fresh random, clock or uuid value
+# that matches no older entry, so it is cache data and may stay beside its entries on the evictable
+# cache. Each entry is "<path>:<function>"; test_every_generation_key_entry_is_still_needed keeps
+# the list from going stale.
+GENERATION_KEYS = {
+    "api/mobile_app/versions.py:cache_key",
+    "utils/ig_members.py:_current_version",
+    "utils/ig_members.py:_bump_version",
+    "utils/permission.py:_verified_roles_version",
+    "utils/permission.py:_bump_verified_roles",
+    "utils/permission.py:_dynamic_access_version",
+    "utils/permission.py:_bump_dynamic_access_version",
+}
+
 LOCAL = {
     "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "state-test-default"},
     "state": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "state-test-state"},
@@ -50,11 +65,23 @@ def default_cache_names(tree):
     return names
 
 
-def state_operations_on_the_default_cache():
+def enclosing_functions(tree):
+    """{id(node): name of the innermost function that contains it}."""
+    owner = {}
+    # ast.walk is breadth first, so an inner function overwrites the outer one's name.
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for child in ast.walk(node):
+                owner[id(child)] = node.name
+    return owner
+
+
+def state_operations_on_the_default_cache(allowed=GENERATION_KEYS):
     found = []
     for path in legacy_sources():
         tree = ast.parse(path.read_text(encoding="utf-8"))
         names = default_cache_names(tree)
+        owner = enclosing_functions(tree)
         for node in ast.walk(tree):
             if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
                 continue
@@ -67,6 +94,8 @@ def state_operations_on_the_default_cache():
                 and target.slice.value == "default"
             )
             if on_default and node.func.attr in STATE_OPERATIONS:
+                if f"{path.relative_to(ROOT).as_posix()}:{owner.get(id(node))}" in allowed:
+                    continue
                 found.append(f"{path.relative_to(ROOT)}:{node.lineno} {node.func.attr}")
     return found
 
@@ -113,6 +142,32 @@ def _is_default_cache(value):
 
 def test_no_lock_counter_or_claim_uses_the_evictable_cache():
     assert state_operations_on_the_default_cache() == []
+
+
+def test_every_generation_key_entry_is_still_needed():
+    unallowed = state_operations_on_the_default_cache(allowed=frozenset())
+    functions = set()
+    for path in {entry.split(":", 1)[0] for entry in GENERATION_KEYS}:
+        tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
+        functions |= {f"{path}:{name}" for name in set(enclosing_functions(tree).values())}
+    used = {entry for entry in GENERATION_KEYS if entry in functions}
+
+    assert used == GENERATION_KEYS, "a GENERATION_KEYS function no longer exists"
+    assert len(unallowed) > len(state_operations_on_the_default_cache()), "GENERATION_KEYS allows nothing"
+
+
+def test_a_generation_key_entry_allows_only_its_own_function(tmp_path, monkeypatch):
+    bad = tmp_path / "utils" / "bad.py"
+    bad.parent.mkdir()
+    bad.write_text(
+        "from django.core.cache import cache\n"
+        "def bump():\n    cache.incr('v')\n"
+        "def lock():\n    cache.add('lock', 1)\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setitem(globals(), "ROOT", tmp_path)
+
+    assert state_operations_on_the_default_cache(allowed={"utils/bad.py:bump"}) == ["utils/bad.py:5 add"]
 
 
 def test_every_throttle_counts_on_the_state_alias():
