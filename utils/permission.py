@@ -17,6 +17,7 @@ from rest_framework.authentication import get_authorization_header
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.permissions import BasePermission
 
+from building_blocks.observability import context as request_context
 from mulearnbackend.settings import SECRET_KEY
 from utils.utils import DateTimeUtils
 from .exception import UnauthorizedAccessException
@@ -255,6 +256,12 @@ class JWTUtils:
                 raise UnauthorizedAccessException("Token Expired or Invalid")
 
             check_token_family(payload, "main")
+
+            # The caller's id on every log line of this request (issue 0018). Only inside a request:
+            # RequestContextMiddleware sets the request id and clears both values after the response,
+            # so a token check outside a request (a script, a task, a test) leaves nothing behind.
+            if request_context.current_request_id() is not None:
+                request_context.bind_user_id(str(user_id))
 
             return None, payload
         except jwt.exceptions.InvalidSignatureError as e:
