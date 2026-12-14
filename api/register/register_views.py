@@ -404,7 +404,13 @@ class RegisterDataAPI(APIView):
                     return CustomResponse(
                         general_message="This account has been suspended."
                     ).get_failure_response()
-                # Orphan NULL-password user → re-issue tokens without creating a new row
+                # Orphan NULL-password user → re-issue tokens without creating a new row.
+                # The serializer is skipped here, so keep a mentor type sent on
+                # this retry: only a valid self-service tier, only for a Mentor,
+                # and only when none is stored yet (never overwrite).
+                serializers.fill_missing_preferred_mentor_tier(
+                    existing, user_data.get("preferred_mentor_tier")
+                )
                 try:
                     res_data = get_auth_token_by_id(existing.id)
                 except CustomException as e:
