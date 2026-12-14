@@ -94,6 +94,10 @@ if DEBUG:
 
 ROOT_URLCONF = "mulearnbackend.urls"
 CORS_ALLOW_ALL_ORIGINS = True
+# Cross-origin JavaScript can read only the CORS-safelisted response headers unless more are exposed.
+# The dashboard and the app read X-Request-Id (an error report names the request) and Retry-After
+# (how long to wait after a 429 or 503). django-cors-headers exposes none by default.
+CORS_EXPOSE_HEADERS = ["X-Request-Id", "Retry-After"]
 
 REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": ("rest_framework.renderers.JSONRenderer",),
