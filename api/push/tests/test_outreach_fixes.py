@@ -1,12 +1,21 @@
 """Push endpoints changed for the app's Outreach tools.
 Run ONLY with the in-memory SQLite env (see test_push_logic.py)."""
-from api.notification.tests.helpers import hit
-from api.push.views import PreferenceAPI
-from db.push import PushConfig, UserPushPreference
-from db.user import User
+from django.urls import resolve
+
+from api.notification.tests.helpers import grant_push, hit
+from api.push.views import (
+    AdminCampaignActionAPI,
+    AdminCampaignDetailAPI,
+    PreferenceAPI,
+)
+from db.mentor import SystemActionLog
+from db.push import PushCampaign, PushConfig, UserPushPreference
+from db.user import DynamicRole, DynamicUser, Role, User, UserRoleLink
 from utils.tests.unmanaged_db import UnmanagedDbTestCase, make_user
 
 PREFS = "/api/v1/push/preferences/"
+ADMIN = "/api/v1/push/admin/"
+ADMIN_MODELS = [User, Role, UserRoleLink, DynamicRole, DynamicUser, SystemActionLog]
 
 
 class QuietHoursSwitchTests(UnmanagedDbTestCase):
@@ -78,3 +87,47 @@ class QuietHoursSwitchTests(UnmanagedDbTestCase):
         p = UserPushPreference.objects.get(user_id="u1")
         self.assertFalse(p.push_enabled)
         self.assertFalse(hasattr(p, "quiet_hours_enabled"))
+
+
+class CampaignDetailTests(UnmanagedDbTestCase):
+    MODELS = ADMIN_MODELS + [PushCampaign]
+
+    def setUp(self):
+        super().setUp()
+        self.fellow = make_user("f1", {"Fellow": True})
+        make_user("s1", {"Student": True})
+        grant_push("f1")
+        self.campaign = PushCampaign.objects.create(
+            id="c-old", title="Old news", body="B", audience={"type": "all"},
+            status="sent", created_by=self.fellow,
+        )
+
+    def get(self, user, roles, cid):
+        return hit(AdminCampaignDetailAPI, "get", f"{ADMIN}campaigns/{cid}/", user, roles,
+                   campaign_id=cid)
+
+    def test_returns_one_campaign_with_the_list_fields(self):
+        r = self.get("f1", ["Fellow"], "c-old")
+        self.assertFalse(r.data["hasError"], r.data)
+        c = r.data["response"]["campaign"]
+        self.assertEqual(c["id"], "c-old")
+        self.assertEqual(c["title"], "Old news")
+        self.assertEqual(c["status"], "sent")
+        self.assertEqual(c["created_by"], "f1")
+        self.assertEqual(c["audience"], {"type": "all"})
+
+    def test_unknown_id_is_a_404(self):
+        r = self.get("f1", ["Fellow"], "nope")
+        self.assertEqual(r.status_code, 404)
+        self.assertTrue(r.data["hasError"])
+
+    def test_needs_the_push_capability(self):
+        self.assertTrue(self.get("s1", ["Student"], "c-old").data["hasError"])
+
+    def test_the_url_sits_beside_the_actions(self):
+        self.assertIs(
+            resolve(f"{ADMIN}campaigns/c-old/").func.view_class, AdminCampaignDetailAPI
+        )
+        self.assertIs(
+            resolve(f"{ADMIN}campaigns/c-old/send/").func.view_class, AdminCampaignActionAPI
+        )

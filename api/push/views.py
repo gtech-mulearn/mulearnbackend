@@ -410,6 +410,22 @@ class AdminCampaignAPI(APIView):
         return _ok(_campaign_dict(campaign), "Campaign saved.")
 
 
+class AdminCampaignDetailAPI(APIView):
+    """One campaign by id. The list holds only the newest 100, while Sent
+    history links to any campaign ever sent."""
+
+    permission_classes = [CustomizePermission]
+
+    @capability_required(ManagementType.PUSH_NOTIFICATIONS.value)
+    def get(self, request, campaign_id):
+        campaign = (
+            PushCampaign.objects.select_related("created_by").filter(id=campaign_id).first()
+        )
+        if not campaign:
+            return _fail("Campaign not found.", 404)
+        return _ok({"campaign": _campaign_dict(campaign)})
+
+
 class AdminCampaignActionAPI(APIView):
     permission_classes = [CustomizePermission]
 
