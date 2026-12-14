@@ -89,7 +89,8 @@ def import_all_models() -> None:
 
 
 def unmanaged_models():
-    """Every unmanaged model in db/."""
+    """Every unmanaged model Django has registered: db/'s, imported here, and those of each installed
+    app's models module, such as building_blocks/models.py."""
     import_all_models()
     return [
         model
