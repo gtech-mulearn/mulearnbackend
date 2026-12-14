@@ -35,8 +35,8 @@ START = 500
 OVERLAP_SECONDS = 1.0
 
 
-def make_user():
-    tag = uuid.uuid4().hex[:12]
+def make_user(world_tag):
+    tag = f"{world_tag}-{uuid.uuid4().hex[:8]}"
     user = User.objects.create(
         id=str(uuid.uuid4()), muid=f"lc-race-{tag}@mulearn", full_name="LC race", email=f"lc-race-{tag}@example.com"
     )
@@ -68,7 +68,17 @@ def world(monkeypatch):
     an earlier meeting's and this one's, for both report hashtags."""
     monkeypatch.setattr(karma_utils, "notify_karma_change", lambda *args, **kwargs: None)
     system = settings.SYSTEM_ADMIN_ID
+    tag = uuid.uuid4().hex[:8]
     created_tasks = []
+    try:
+        yield _build(tag, system, created_tasks)
+    finally:
+        # Also after a failed setup: whatever was created is committed.
+        _remove(tag, created_tasks)
+
+
+def _build(tag, system, created_tasks):
+    """The rows world() yields. Tasks for the two hashtags are created only if the database has none."""
 
     def task_for(hashtag, karma):
         task = TaskList.objects.filter(hashtag=hashtag).first()
@@ -93,9 +103,8 @@ def world(monkeypatch):
 
     lc_task = task_for(Lc.LC_REPORT_HASHTAG.value, Lc.LC_REPORT_KARMA.value)
     attendee_task = task_for(Lc.ATTENDEE_REPORT_SUBMIT_HASHTAG.value, Lc.ATTENDEE_REPORT_SUBMIT_KARMA.value)
-    organizer = make_user()
-    attendees = [make_user(), make_user()]
-    tag = uuid.uuid4().hex[:8]
+    organizer = make_user(tag)
+    attendees = [make_user(tag), make_user(tag)]
     ig = InterestGroup.objects.create(
         id=str(uuid.uuid4()), name=f"LC race {tag}", code=tag[:10], created_by=organizer, updated_by=organizer
     )
@@ -131,7 +140,7 @@ def world(monkeypatch):
         for task in (lc_task, attendee_task):
             award(attendee, task, days_ago=7)  # an earlier meeting's
             award(attendee, task, days_ago=0)  # this meeting's
-    yield {
+    return {
         "organizer": organizer,
         "attendees": attendees,
         "meeting": meeting,
@@ -139,17 +148,19 @@ def world(monkeypatch):
         "attendee_task": attendee_task,
     }
 
-    users = [organizer, *attendees]
-    KarmaActivityLog.objects.filter(user__in=users).delete()
-    CircleMeetingAttendees.objects.filter(meet_id=meeting).delete()
-    CircleMeetingLog.objects.filter(id=meeting.id).delete()
-    LearningCircle.objects.filter(id=circle.id).delete()
-    InterestGroup.objects.filter(id=ig.id).delete()
+
+def _remove(tag, created_tasks):
+    user_ids = list(User.objects.filter(muid__startswith=f"lc-race-{tag}-").values_list("id", flat=True))
+    KarmaActivityLog.objects.filter(user_id__in=user_ids).delete()
+    CircleMeetingAttendees.objects.filter(user_id__in=user_ids).delete()
+    CircleMeetingLog.objects.filter(created_by__in=user_ids).delete()
+    LearningCircle.objects.filter(ig__name=f"LC race {tag}").delete()
+    InterestGroup.objects.filter(name=f"LC race {tag}").delete()
     for task in created_tasks:
         TaskList.objects.filter(id=task.id).delete()
         TaskType.objects.filter(id=task.type_id).delete()
-    Wallet.objects.filter(user__in=users).delete()
-    User.objects.filter(id__in=[user.id for user in users]).delete()
+    Wallet.objects.filter(user_id__in=user_ids).delete()
+    User.objects.filter(id__in=user_ids).delete()
 
 
 def client_for(user):
