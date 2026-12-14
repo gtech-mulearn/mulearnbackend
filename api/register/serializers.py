@@ -445,7 +445,9 @@ class UserSerializer(serializers.ModelSerializer):
                     for ig in area_of_interest
                 }
             )
-            # The cached IG lists carry each IG's member count.
+            # bulk_create sends no post_save, so refresh the cached IG lists
+            # (their member counts) here. If signup is rolled back later
+            # (user.delete()), the post_delete receiver refreshes them again.
             invalidate_ig_list_cache()
 
         return user

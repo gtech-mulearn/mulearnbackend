@@ -241,6 +241,7 @@ class UserDetailsSerializer(serializers.ModelSerializer):
                 ]
                 existing_ig.delete()
                 UserIgLink.objects.bulk_create(new_ig)
+                # bulk_create sends no post_save: refresh the cached IG lists.
                 invalidate_ig_list_cache()
 
             return super().update(instance, validated_data)
@@ -610,6 +611,7 @@ class UserDetailsEditSerializer(serializers.ModelSerializer):
                         for ig in interest_group_ids
                     ]
                 )
+                # bulk_create sends no post_save: refresh the cached IG lists.
                 invalidate_ig_list_cache()
 
             return super().update(instance, validated_data)

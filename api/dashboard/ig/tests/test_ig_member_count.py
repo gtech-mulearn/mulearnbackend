@@ -1,7 +1,7 @@
 """IG member count and the cached IG lists (issue #3531).
 
-`members` counts active learner links only, and every change to learner
-links clears the cached IG lists once it commits.
+`members` counts active learner links only, and every committed change to
+learner links makes the cached IG lists rebuild (utils/ig_members.py).
 
 Real tables in in-memory SQLite. Run with the SQLite environment only:
 
@@ -33,7 +33,7 @@ from utils.tests.unmanaged_db import UnmanagedDbTestCase, bearer, make_user
 
 factory = APIRequestFactory()
 
-# Literal keys, so these tests also run (and fail) against the old code.
+# Literal base keys, so these tests also run (and fail) against the old code.
 LIST_KEYS = ("ig:list:dashboard:members", "ig:list:dashboard:anon", "ig:list:public")
 LEARNER, MENTOR = "LEARNER", "MENTOR"
 
@@ -84,15 +84,21 @@ class Base(UnmanagedDbTestCase):
         self.assertFalse(hasattr(fresh, "members"))
         return InterestGroupSerializer().get_members(fresh)
 
+    # The cache is read and filled through the views' own helper, so these
+    # checks hold whatever key layout it uses (fixed keys before, versioned now).
     def prime_lists(self):
         for key in LIST_KEYS:
-            cache.set(key, ["stale"], 600)
+            dash_ig_view._cached_ig_list(key, lambda: ["stale"])
+
+    def served(self, key):
+        """What the next list request would get: the cached copy, else a rebuild."""
+        return dash_ig_view._cached_ig_list(key, lambda: ["fresh"])
 
     def assertListsCleared(self):
-        self.assertEqual([k for k in LIST_KEYS if cache.get(k) is not None], [])
+        self.assertEqual({k: self.served(k) for k in LIST_KEYS}, {k: ["fresh"] for k in LIST_KEYS})
 
     def assertListsKept(self):
-        self.assertEqual([k for k in LIST_KEYS if cache.get(k) is None], [])
+        self.assertEqual({k: self.served(k) for k in LIST_KEYS}, {k: ["stale"] for k in LIST_KEYS})
 
 
 class MemberCountRuleTests(Base):
@@ -172,7 +178,7 @@ class MembershipApiTests(Base):
 
 
 class InvalidateAfterCommitTests(Base):
-    def test_deleted_only_after_commit(self):
+    def test_lists_rebuild_only_after_commit(self):
         from utils.ig_members import invalidate_ig_list_cache
 
         self.prime_lists()
@@ -191,13 +197,32 @@ class InvalidateAfterCommitTests(Base):
                 raise RuntimeError
         self.assertListsKept()
 
-    def test_cache_outage_does_not_fail_the_change(self):
+    def test_cache_outage_fails_neither_the_change_nor_the_list(self):
         from utils.ig_members import invalidate_ig_list_cache
 
-        with mock.patch("utils.ig_members.cache.delete_many", side_effect=ConnectionError):
+        with mock.patch("utils.ig_members.cache.incr", side_effect=ConnectionError):
             invalidate_ig_list_cache()  # must not raise
+        with mock.patch("utils.ig_members.cache.get", side_effect=ConnectionError):
+            self.assertEqual(self.served(LIST_KEYS[0]), ["fresh"])  # built, not cached
 
-    def test_list_views_read_the_keys_that_are_cleared(self):
+    def test_lost_version_never_serves_an_old_list(self):
+        """If Redis loses the version key (flush/eviction) but not a list, the
+        new version must not match the one that list was cached under."""
+        from utils.ig_members import IG_LIST_VERSION_KEY
+
+        self.prime_lists()
+        cache.delete(IG_LIST_VERSION_KEY)
+        self.assertListsCleared()
+
+    def test_change_with_no_version_yet_still_rebuilds(self):
+        from utils.ig_members import IG_LIST_VERSION_KEY, invalidate_ig_list_cache
+
+        self.prime_lists()
+        cache.delete(IG_LIST_VERSION_KEY)
+        invalidate_ig_list_cache()  # incr on a missing key: creates a fresh version
+        self.assertListsCleared()
+
+    def test_list_views_use_the_keys_that_are_invalidated(self):
         from utils import ig_members
 
         self.assertEqual(ig_members.IG_LIST_CACHE_KEYS, LIST_KEYS)
@@ -212,21 +237,97 @@ class DashboardListEndToEndTests(Base):
         self.auth = bearer("learner", [])
         make_user("learner")
 
-    def members_in_list(self):
-        fake = lambda strip_emails=True: [  # noqa: E731  (real count, no serializer tables)
+    def counts(self):
+        return [
             {"id": ig.id, "members": ig.members}
             for ig in InterestGroup.objects.annotate(members=dash_ig_view._ig_member_count())
         ]
-        with mock.patch.object(dash_ig_view.InterestGroupListApi, "_build", staticmethod(fake)):
+
+    def members_in_list(self, build=None):
+        build = build or (lambda strip_emails=True: self.counts())  # real count, no serializer tables
+        with mock.patch.object(dash_ig_view.InterestGroupListApi, "_build", staticmethod(build)):
             response = call(dash_ig_view.InterestGroupListApi, "get", self.auth)
         return {row["id"]: row["members"] for row in response.data["response"]["interestGroup"]}[self.ig.id]
 
+    def join(self):
+        return call(dash_ig_view.InterestGroupMembershipAPI, "post", self.auth, pk=self.ig.id)
+
     def test_list_follows_join_and_leave(self):
         self.assertEqual(self.members_in_list(), 0)  # now cached
-        call(dash_ig_view.InterestGroupMembershipAPI, "post", self.auth, pk=self.ig.id)
+        self.join()
         self.assertEqual(self.members_in_list(), 1)
         call(dash_ig_view.InterestGroupMembershipAPI, "delete", self.auth, pk=self.ig.id)
         self.assertEqual(self.members_in_list(), 0)
+
+    def test_list_built_during_a_join_does_not_bring_back_the_old_count(self):
+        """Greptile on #3535: a list request reads the old rows, a join commits
+        and invalidates, then the request caches what it read. The next
+        request must still see the join."""
+        def slow_build(strip_emails=True):
+            rows = self.counts()  # old count: 0
+            self.assertTrue(ok(self.join()))  # commits and invalidates mid-build
+            return rows
+
+        self.assertEqual(self.members_in_list(build=slow_build), 0)  # that request's own answer
+        self.assertEqual(self.members_in_list(), 1)
+
+
+class LearnerLinkDeleteTests(Base):
+    """Greptile on #3535: deleting learner links (user deletion, a signup
+    rolled back by user.delete()) must refresh the lists too. Deleting a user
+    removes their links through Django's cascade, which deletes them the same
+    way QuerySet.delete() does and sends post_delete for each."""
+    MODELS = Base.MODELS + [Wallet, Socials, UserSettings]
+
+    def setUp(self):
+        super().setUp()
+        self.user = make_user("learner")
+
+    def test_deleting_a_learner_link_rebuilds_the_lists(self):
+        link = self.link(self.user)
+        self.prime_lists()
+        link.delete()
+        self.assertListsCleared()
+        self.assertEqual(self.count(), 0)
+
+    def test_deleting_a_users_links_rebuilds_the_lists(self):
+        self.link(self.user)
+        self.link(self.user, ig=self.make_ig("ai"))
+        self.prime_lists()
+        UserIgLink.objects.filter(user=self.user).delete()
+        self.assertListsCleared()
+
+    def test_signup_rolled_back_by_user_delete_rebuilds_the_lists(self):
+        """RegisterDataAPI deletes the new user when the auth service fails;
+        that removes the links signup created (with bulk_create)."""
+        RegisterUserSerializer().create(
+            {"full_name": "Gone", "email": "gone@test.invalid", "area_of_interest": [self.ig]}
+        )
+        self.prime_lists()  # a list request cached the new member meanwhile
+        UserIgLink.objects.filter(user__email="gone@test.invalid").delete()
+        self.assertListsCleared()
+        self.assertEqual(self.count(), 0)
+
+    def test_deleting_a_mentor_link_keeps_the_lists(self):
+        link = self.link(self.user, kind=MENTOR)
+        self.prime_lists()
+        link.delete()
+        self.assertListsKept()
+
+    def test_saving_a_mentor_link_keeps_the_lists(self):
+        self.prime_lists()
+        self.link(self.user, kind=MENTOR)
+        self.assertListsKept()
+
+    def test_rolled_back_delete_keeps_the_lists(self):
+        link = self.link(self.user)
+        self.prime_lists()
+        with self.assertRaises(RuntimeError):
+            with transaction.atomic():
+                link.delete()
+                raise RuntimeError
+        self.assertListsKept()
+        self.assertEqual(self.count(), 1)
 
 
 class CampusChapterTests(Base):
