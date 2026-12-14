@@ -65,7 +65,7 @@ def test_core_files_lists_only_the_files_under_a_core_path():
     ]
 
 
-def test_the_core_paths_are_the_ones_issue_0029_names_plus_the_api_access_layer():
+def test_the_core_paths_are_the_ones_issue_0029_names_plus_the_api_access_layer_and_the_payload_test():
     assert set(CORE_PATHS) == {
         "building_blocks/api/",
         "utils/token_validation.py",
@@ -73,6 +73,7 @@ def test_the_core_paths_are_the_ones_issue_0029_names_plus_the_api_access_layer(
         "tests/architecture/test_public_views.py",
         "building_blocks/authz/",
         "building_blocks/messaging/",
+        "tests/architecture/test_event_payloads.py",
         "modules/contributions/",
         "modules/identity_access/",
         "scripts/deploy.sh",

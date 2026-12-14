@@ -28,6 +28,8 @@ CORE_PATHS = (
     "tests/architecture/test_public_views.py",
     "building_blocks/authz/",
     "building_blocks/messaging/",
+    # The fitness test that keeps personal data out of event payloads (ADR-052): a privacy decision.
+    "tests/architecture/test_event_payloads.py",
     "modules/contributions/",
     "modules/identity_access/",
     "scripts/deploy.sh",
