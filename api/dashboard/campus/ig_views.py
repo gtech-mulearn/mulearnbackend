@@ -14,6 +14,7 @@ from drf_spectacular.utils import extend_schema
 
 from db.campus import CampusIGChapter
 from db.task import UserIgLink
+from utils.ig_members import invalidate_ig_list_cache
 from db.organization import UserOrganizationLink
 
 
@@ -139,6 +140,8 @@ class CampusIGChapterJoinAPI(APIView):
                 assigned_by_id=user_id,
                 created_by_id=user_id,
             )
+        # The cached IG lists carry this IG's member count.
+        invalidate_ig_list_cache()
 
         return CustomResponse(
             general_message="Successfully joined the Campus IG Chapter"
@@ -200,6 +203,7 @@ class CampusIGChapterLeaveAPI(APIView):
         link.is_active = False
         link.unassigned_at = DateTimeUtils.get_current_utc_time()
         link.save(update_fields=["is_active", "unassigned_at"])
+        invalidate_ig_list_cache()
 
         return CustomResponse(
             general_message="Successfully left the Campus IG Chapter"
