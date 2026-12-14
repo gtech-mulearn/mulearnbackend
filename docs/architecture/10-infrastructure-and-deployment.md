@@ -102,7 +102,8 @@ flowchart LR
 - **Small and reproducible.** Dependencies are locked with hashes ([ADR-051](adr/ADR-051-toolchain.md)). No source bind mounts in production. `.dockerignore` excludes tests, docs and virtualenvs.
 - **Health:**
   - `/healthz/live` answers when the process is up;
-  - `/healthz/ready` answers when this process can serve. It checks its own database and Redis connections and the drain flag, not the whole fleet.
+  - `/healthz/ready` answers when this process can take traffic. It is process-local: only the drain flag fails it, never a shared dependency, so one bad MySQL or Redis can't take every node out of the load balancer at once ([ADR-040](adr/ADR-040-db-scripts-safety-net.md));
+  - `/healthz/deps` reports MySQL and both Redis aliases to operators. It answers 404 while `HEALTH_DEPS_TOKEN` is unset and 403 without the matching `X-Health-Token` header, and is never a load-balancer check.
 - **Resource limits** on every compose service: memory and CPU limits, plus `max_requests` on gunicorn and `max_memory_per_child` on bulk workers.
 - **Ports.** Only nginx publishes a port. Every other service listens on the internal network.
 
@@ -214,26 +215,30 @@ CMD ["gunicorn", "mulearnbackend.wsgi", "-c", "gunicorn.conf.py"]
 **Health checks:**
 
 ```python
-# building_blocks/health/views.py
-from django.db import connection
-from django.http import JsonResponse
-
-from building_blocks.health import drain
-
-
+# building_blocks/health/views.py (abridged)
+@require_safe
 def live(request):
     return JsonResponse({"status": "ok"})
 
 
+@require_safe
 def ready(request):
+    # Process-local: a shared dependency never fails it.
     if drain.is_draining():
         return JsonResponse({"status": "draining"}, status=503)
-    try:
-        with connection.cursor() as cur:
-            cur.execute("SELECT 1")
-        from django.core.cache import caches
-        caches["state"].get("healthz")
-    except Exception:
-        return JsonResponse({"status": "unavailable"}, status=503)
     return JsonResponse({"status": "ready"})
+
+
+@require_safe
+def deps(request):
+    # Operators only: 404 while HEALTH_DEPS_TOKEN is unset, 403 without the X-Health-Token header.
+    allowed = tokens.deps_token_ok(request)
+    if allowed is None:
+        raise Http404
+    if not allowed:
+        return JsonResponse({"status": "forbidden"}, status=403)
+    found = {name: _status(name, probe) for name, probe in PROBES.items()}  # mysql, redis_state, redis_cache
+    return JsonResponse(found, status=200 if all(value == "ok" for value in found.values()) else 503)
 ```
+
+The MySQL probe opens a connection of its own with 2-second timeouts, so the request's connection is untouched and the check answers quickly when MySQL doesn't. A failed probe logs only the exception type: a driver's message can carry a host name or a user.

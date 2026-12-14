@@ -13,11 +13,15 @@ How changes are tested, what CI checks, and how a release reaches production. Th
 - no workflow runs tests or architecture checks;
 - the root `conftest.py` runs `django.setup()` with the project settings and has **no guard** against a non-test database.
 
+The guard and the safe runner below have landed since.
+
 ## Running tests safely
 
 **Read this before you run anything.** Some legacy tests flush every table of the database they run against. With a normal `.env`, that is a shared database.
 
-**Until the test guard lands (issue 0001),** run backend tests only with the in-memory SQLite override.
+**Run tests with `scripts/test.sh`.** It wraps both test tiers. `pytest.ini` loads the guard as a plugin (`-p tests.db_guard_plugin`, which calls `tests/db_guard.py`) before Django starts, even with `--noconftest`. The guard refuses any database that isn't SQLite or a local database whose name starts with `test_`. The runner also sets `PYTHONPATH` to the repository root, which the plugin needs.
+
+A plain `pytest` run loads the guard too, since it comes from `pytest.ini`. When the plugin can't be imported (the repository root isn't on `sys.path`), pytest stops with an error before any test runs. If you can't use the runner, add the in-memory SQLite override as well.
 
 Bash:
 
@@ -31,9 +35,7 @@ PowerShell:
 $env:DATABASE_ENGINE="django.db.backends.sqlite3"; $env:DATABASE_NAME=":memory:"; $env:DATABASE_USER=""; $env:DATABASE_PASSWORD=""; $env:DATABASE_HOST=""; $env:DATABASE_PORT=""; python -m pytest <paths> --import-mode=importlib
 ```
 
-**Never run `pytest` on `api/dashboard` or on the whole repository with a normal `.env`.**
-
-**After the guard and the safe runner land,** `scripts/test.sh` wraps both test tiers. It refuses any database that isn't SQLite or a local database whose name starts with `test_`.
+**Never pass `-p no:tests.db_guard_plugin` with a normal `.env`.**
 
 ## Test tiers
 
