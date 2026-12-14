@@ -9,7 +9,7 @@ import pytest
 from django.conf import settings
 
 from building_blocks.observability import context
-from building_blocks.observability.logging import REDACTED, JsonFormatter
+from building_blocks.observability.logging import REDACTED, VALUE_PATTERNS, JsonFormatter, redact_key_values
 
 ROOT = Path(__file__).resolve().parents[2]
 SECRETS = {
@@ -90,6 +90,130 @@ def test_a_dict_message_is_redacted():
 
     assert json.loads(output)["message"] == {"event": "login", "password": REDACTED}
     assert "hunter2-secret" not in output
+
+
+def test_a_nested_email_in_a_mapping_argument_is_redacted_before_formatting():
+    item = record(msg="signed up %s", args=({"user": {"email": "person@example.com", "name": "Person"}},))
+
+    output = render(item)
+
+    assert json.loads(output)["message"] == "signed up {'user': {'email': '[redacted]', 'name': 'Person'}}"
+    assert "person@example.com" not in output
+
+
+def test_a_named_format_argument_is_redacted():
+    item = record(msg="otp %(otp)s for %(user)s", args=({"otp": "424242", "user": {"email": "person@example.com"}},))
+
+    output = render(item)
+
+    assert json.loads(output)["message"] == "otp [redacted] for {'email': '[redacted]'}"
+    assert "424242" not in output
+
+
+def test_a_mapping_among_several_arguments_is_redacted():
+    output = render(record(msg="%s sent %s", args=("job-7", {"to": {"phone": "+919999999999"}})))
+
+    assert json.loads(output)["message"] == "job-7 sent {'to': {'phone': '[redacted]'}}"
+
+
+def test_the_record_itself_is_left_unchanged():
+    args = {"user": {"email": "person@example.com"}}
+    item = record(msg="signed up %s", args=(args,))
+
+    render(item)
+
+    assert item.args == args
+    assert item.getMessage() == "signed up {'user': {'email': 'person@example.com'}}"
+
+
+def raised(error):
+    try:
+        raise error
+    except type(error):
+        return sys.exc_info()
+
+
+def test_sensitive_values_in_exception_text_are_redacted():
+    error = ValueError("bad payload {'user': {'email': 'a@b.in', 'password': 'hunter2-secret'}, 'otp': 424242}")
+
+    output = render(record(exc_info=raised(error)))
+    exception = json.loads(output)["exception"]
+
+    assert "{'user': {'email': '[redacted]', 'password': '[redacted]'}, 'otp': [redacted]}" in exception
+    assert "hunter2-secret" not in output
+    assert "424242" not in output
+    assert "a@b.in" not in output
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("login failed for email=person@example.com from 10.0.0.1", "email=[redacted] from 10.0.0.1"),
+        ('{"accessToken": "abc.def", "status": "ok"}', '{"accessToken": "[redacted]", "status": "ok"}'),
+        ("detail='password=hunter2' code=7", "detail='password=[redacted]' code=7"),
+        ("refresh_token: r-123; user_id: 42", "refresh_token: [redacted]; user_id: 42"),
+    ],
+)
+def test_sensitive_key_value_pairs_lose_their_values(text, expected):
+    assert expected in redact_key_values(text)
+
+
+def test_traceback_source_lines_are_kept():
+    text = '  File "/app/views.py", line 3, in post\n    password = data.get("password")\nKeyError: password=x\n'
+
+    assert redact_key_values(text) == (
+        '  File "/app/views.py", line 3, in post\n    password = data.get("password")\nKeyError: password=[redacted]\n'
+    )
+
+
+def test_an_email_in_stack_info_is_redacted():
+    item = record()
+    item.stack_info = 'Stack (most recent call last):\n  File "x.py", line 1, in f\n    notify("person@example.com")'
+
+    output = render(item)
+
+    assert "person@example.com" not in output
+    assert json.loads(output)["stack"].endswith('notify("[redacted]")')
+
+
+def test_an_email_in_a_message_or_an_extra_value_is_redacted():
+    output = render(record(msg="mail to %s", args=("person@example.com",), extra={"note": "cc a.b+c@example.co.in"}))
+    line = json.loads(output)
+
+    assert line["message"] == "mail to [redacted]"
+    assert line["note"] == "cc [redacted]"
+
+
+@pytest.mark.parametrize(
+    ("kind", "matching", "not_matching"),
+    [
+        ("email", "a.b+c@example.co.in", "user@localhost"),
+        ("mobile", "+91 98765 43210", "2026120512345"),
+        ("bearer", "Authorization: Bearer abc.def-123", "sent without a bearer"),
+        ("jwt", "eyJhbGciOiJIUzI1NiJ9.eyJpZCI6IjEifQ.c2ln", "eyJhbGciOiJIUzI1NiJ9"),
+    ],
+)
+def test_each_value_pattern_matches_what_it_should_and_nothing_else(kind, matching, not_matching):
+    pattern = VALUE_PATTERNS[["email", "mobile", "bearer", "jwt"].index(kind)]
+
+    assert pattern.search(matching)
+    assert not pattern.search(not_matching)
+
+
+def test_ids_match_no_value_pattern():
+    for text in ("3f2a9c0e7b1d4a6f8e5c2b0a9d7f1e3c", "0b5c3f5e-8a2d-4c41-9d0e-2f1a3b4c5d6e", "req_0193a1b2c3d4"):
+        assert not [pattern for pattern in VALUE_PATTERNS if pattern.search(text)]
+
+
+def test_the_fixed_fields_are_never_rewritten():
+    token = context.user_id.set("9876543210")
+    try:
+        line = json.loads(render(record(msg="call 9876543210", args=())))
+    finally:
+        context.user_id.reset(token)
+
+    assert line["user_id"] == "9876543210"
+    assert line["message"] == "call [redacted]"
 
 
 def test_other_extra_keys_are_kept():
