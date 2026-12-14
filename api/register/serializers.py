@@ -34,6 +34,7 @@ from db.user import (
     UserSettings,
 )
 from utils.exception import CustomException
+from utils.ig_members import invalidate_ig_list_cache
 from utils.types import OrganizationType, RoleType
 from utils.utils import DateTimeUtils, check_alumni_status
 from . import register_helper
@@ -444,6 +445,8 @@ class UserSerializer(serializers.ModelSerializer):
                     for ig in area_of_interest
                 }
             )
+            # The cached IG lists carry each IG's member count.
+            invalidate_ig_list_cache()
 
         return user
 

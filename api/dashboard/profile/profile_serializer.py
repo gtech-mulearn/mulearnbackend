@@ -23,6 +23,7 @@ from db.intern import InternKarmaActivityLog
 from db.user import User, UserSettings, Socials, UserRoleLink
 from utils.exception import CustomException
 from utils.ig_limits import get_max_interest_groups, max_interest_groups_for_level
+from utils.ig_members import invalidate_ig_list_cache
 from utils.permission import JWTUtils
 from utils.types import (
     OrganizationType,
@@ -677,6 +678,8 @@ class UserIgEditSerializer(serializers.ModelSerializer):
                 for ig_data in ig_details
             ]
             UserIgLink.objects.bulk_create(user_ig_links)
+            # The cached IG lists carry each IG's member count.
+            invalidate_ig_list_cache()
 
             # Initialize IG levels (level 1) for the newly selected IGs, without
             # touching levels for IGs the user already had.
