@@ -4,8 +4,8 @@
 Base path: `/api/register/`
 
 
-## Endpoint: create account and `validate/`
-- `POST /api/v1/register/` creates the account; `POST /api/v1/register/validate/` runs the same checks without saving.
+## Endpoint: create account
+- `POST /api/v1/register/` creates the account. (`validate/` is not routed: its line in `api/register/urls.py` is commented out.)
 - Optional `user.preferred_mentor_tier`: the mentor type picked at signup.
   - Allowed values: `"IG_MENTOR"`, `"COMPANY_MENTOR"`. Missing, `null` and `""` all mean "not chosen".
   - Only with the Mentor role in `user.role`. Any other role, or no role, gets `400 {"user": {"preferred_mentor_tier": ["Only mentors can choose a mentor type."]}}`.
