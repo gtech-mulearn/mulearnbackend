@@ -13,7 +13,7 @@ from utils.ig_members import (
     IG_LIST_KEY_DASHBOARD_ANON,
     IG_LIST_KEY_DASHBOARD_MEMBERS,
     IG_LIST_KEY_PUBLIC,
-    invalidate_ig_list_cache,
+    cached_ig_list,
 )
 from utils.response import CustomResponse
 from utils.types import RoleType, WebHookActions, WebHookCategory, InterestGroupStatus
@@ -1194,7 +1194,9 @@ def get_ig_list_context(ig_queryset):
 # Both IG list endpoints take no parameters and return the same payload to every
 # caller. They used cache_page, whose key includes the full query string, so
 # ?x=<anything> stored a new copy of the whole list in Redis (unbounded keys).
-# They now use one fixed key each with the same 10-minute TTL.
+# They now use one fixed key each (plus the list version, see
+# utils/ig_members.py) with the same 10-minute TTL. Learner-link changes bump
+# the version, so the TTL only bounds how long unread old copies stay in Redis.
 IG_LIST_CACHE_TTL = 60 * 10
 
 
@@ -1280,17 +1282,9 @@ def _ig_member_count():
 
 
 def _cached_ig_list(key, build):
-    try:
-        data = cache.get(key)
-    except Exception:
-        data = None
-    if data is None:
-        data = build()
-        try:
-            cache.set(key, data, IG_LIST_CACHE_TTL)
-        except Exception:
-            pass
-    return data
+    # Versioned key, bumped after every committed learner-link change: see
+    # utils/ig_members.py for why a plain delete could bring old counts back.
+    return cached_ig_list(key, build, IG_LIST_CACHE_TTL)
 
 
 class InterestGroupListApi(APIView):
@@ -1420,8 +1414,8 @@ class InterestGroupMembershipAPI(APIView):
                     assigned_by_id=user_id,
                     created_by_id=user_id,
                 )
-            # The cached lists carry this IG's member count.
-            invalidate_ig_list_cache()
+            # Saving the learner link refreshes the cached IG lists (post_save
+            # receiver in utils/apps.py), so the next list shows the new count.
 
             # ensure level-1 IG link exists
             level_1 = Level.objects.filter(level_order=1).first()
@@ -1458,7 +1452,7 @@ class InterestGroupMembershipAPI(APIView):
 
         link.is_active = False
         link.unassigned_at = DateTimeUtils.get_current_utc_time()
+        # Refreshes the cached IG lists via the post_save receiver (utils/apps.py).
         link.save(update_fields=["is_active", "unassigned_at"])
-        invalidate_ig_list_cache()
 
         return CustomResponse(general_message="Left Interest Group successfully").get_success_response()
