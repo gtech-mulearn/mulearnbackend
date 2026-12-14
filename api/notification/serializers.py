@@ -1,3 +1,4 @@
+from django.db.models import Q
 from rest_framework import serializers
 
 from db.notification import Notification, BroadcastNotification
@@ -75,6 +76,29 @@ def broadcast_source(row) -> str:
     if notif_type.startswith("LC_"):
         return "learning_circle"
     return "system"
+
+
+BROADCAST_SOURCES = ("team", "learning_circle", "event", "project", "system")
+
+
+def broadcast_source_q(source: str) -> Q:
+    """The rows broadcast_source() labels `source`, as a query filter. Keep
+    the two in step."""
+    team = Q(notif_type="ADMIN_BROADCAST") | Q(notif_type__isnull=True, target_type="global")
+    learning_circle = Q(notif_type__startswith="LC_") | Q(
+        notif_type__isnull=True, target_type="campus"
+    )
+    event = Q(notif_type__startswith="EVENT_")
+    project = Q(notif_type__isnull=True, target_type="interest_group")
+    named = {
+        "team": team,
+        "learning_circle": learning_circle,
+        "event": event,
+        "project": project,
+    }
+    if source == "system":
+        return ~(team | learning_circle | event | project)
+    return named[source]
 
 
 class BroadcastNotificationAdminSerializer(serializers.ModelSerializer):
