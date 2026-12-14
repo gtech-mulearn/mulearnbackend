@@ -2,6 +2,8 @@
 
 Run tests with `scripts/test.sh` (or `scripts\test.ps1`), never with `pytest` directly. Setup and troubleshooting are in [DEVELOPMENT.md](../DEVELOPMENT.md#run-the-tests).
 
+Every run starts with the test-database guard: `pytest.ini` loads `db_guard_plugin.py`, which refuses any database but SQLite or a local `test_` database before Django starts, even with `--noconftest`.
+
 ## The two tiers
 
 | Tier | Command | Database |

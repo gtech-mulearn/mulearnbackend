@@ -42,6 +42,10 @@ uv pip compile --universal --python-version 3.10 --generate-hashes requirements.
 
 > **Never run `pytest` directly against a configured database.** Some legacy tests flush every table of the database they run against. Always use the runner. The guard in `tests/db_guard.py` stops pytest for anything but SQLite or a local database whose name starts with `test_`.
 
+- **The guard runs before Django starts,** even with `--noconftest`: `pytest.ini` loads it as a plugin (`-p tests.db_guard_plugin`).
+- **The runners put the repository root on `PYTHONPATH`,** so the plugin can be imported. The bare `pytest` script without it stops with `Error importing plugin "tests.db_guard_plugin"`, before any database work.
+- **`-p no:tests.db_guard_plugin` turns the guard off.** It's a deliberate opt-out; the runners and CI never pass it.
+
 ```sh
 scripts/test.sh tests/ building_blocks/ modules/  # the unit tier, as CI runs it: in-memory SQLite, whatever .env says
 scripts/test.sh <paths>                           # any tests, on the same SQLite tier

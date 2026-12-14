@@ -13,10 +13,13 @@
 #
 # Paths are relative to the repository root. PYTHON picks the interpreter (default: python).
 # The guard in tests/db_guard.py refuses any database that isn't SQLite or a local test_ database.
+# pytest.ini loads it as a plugin (tests/db_guard_plugin.py), before Django starts.
 # See docs/architecture/12-testing-and-quality-gates.md.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 PYTHON="${PYTHON:-python}"
+# pytest imports the guard plugin before it puts any test directory on sys.path.
+export PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}"
 
 if [ ! -f .env ]; then
     echo "No .env found: copy .env.sample to .env first." >&2

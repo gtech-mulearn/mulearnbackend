@@ -26,6 +26,9 @@ if ($PytestArgs.Count -gt 0 -and $PytestArgs[0] -eq "-Mysql") {
 
 Set-Location (Join-Path $PSScriptRoot "..")
 $python = if ($env:PYTHON) { $env:PYTHON } else { "python" }
+# pytest imports the guard plugin (pytest.ini) before it puts any test directory on sys.path.
+$root = (Get-Location).Path
+$env:PYTHONPATH = if ($env:PYTHONPATH) { $root + [IO.Path]::PathSeparator + $env:PYTHONPATH } else { $root }
 
 if (-not (Test-Path ".env")) {
     [Console]::Error.WriteLine("No .env found: copy .env.sample to .env first.")

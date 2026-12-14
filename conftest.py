@@ -3,9 +3,13 @@
 The db.* models are all `managed = False` and the project ships no migrations,
 so Django has to be set up explicitly before any test module imports a model.
 
+The test-database guard isn't here: pytest.ini loads it as a plugin (tests/db_guard_plugin.py),
+which runs before Django starts and before this file is imported.
+
 On the MySQL tier (scripts/test.sh --mysql), tests run against the test database as it
 was loaded from schema/latest.sql, and the system user is kept in place.
 """
+
 import os
 from pathlib import Path
 
@@ -31,16 +35,7 @@ def pytest_addoption(parser):
 
 
 def pytest_configure(config):
-    """Stop before collection unless the database is safe to test against.
-
-    Called from the hook, not at import time: pytest.exit raised while a conftest is
-    being imported ends with exit code 4 and a traceback instead of code 2.
-    """
-    from tests.db_guard import assert_safe_test_database
-
-    assert_safe_test_database(settings.DATABASES["default"])
-
-    # Django removal warnings raised in new code are errors; legacy code only warns (tests/deprecations.py).
+    """Make Django removal warnings raised in new code errors; legacy code only warns (tests/deprecations.py)."""
     from tests.deprecations import error_filters
 
     for line in error_filters():
