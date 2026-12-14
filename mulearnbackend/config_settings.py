@@ -19,6 +19,8 @@ declare(
     Setting("ALLOWED_HOSTS", list[str], required_in=ALL),
     Setting("SYSTEM_ADMIN_ID", str, required_in=ALL),
     Setting("DRAIN_FLAG_PATH", str, default="/tmp/mulearn-drain"),
+    # The X-Health-Token /healthz/deps requires. Unset or blank, /healthz/deps answers 404.
+    Setting("HEALTH_DEPS_TOKEN", str, default=None, secret=True),
     Setting("ENABLE_SWAGGER", bool, default=False),
     # @command raises on a cross-module transaction when on, and logs and counts when off.
     # Unset means DEBUG (building_blocks/persistence/command.py).
