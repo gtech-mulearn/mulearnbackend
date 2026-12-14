@@ -11,7 +11,7 @@ import pytest
 from django.db import transaction
 
 from building_blocks.messaging import outbox
-from building_blocks.messaging.events import IntegrationEvent, parse_time, parse_type, rfc3339
+from building_blocks.messaging.events import IntegrationEvent, parse_time, parse_type, plain, rfc3339
 from building_blocks.messaging.models import InboxRecord
 from building_blocks.observability import context
 
@@ -153,6 +153,28 @@ def test_a_value_json_cant_hold_is_refused():
 
     with pytest.raises(TypeError, match="object"):
         event.to_envelope()
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("wrap", [lambda value: (value,), lambda value: ({"inner": [value]},)], ids=["list", "dict"])
+def test_a_float_json_cant_hold_is_refused_wherever_it_is(value, wrap):
+    event = Everything(
+        aggregate_type="entry",
+        aggregate_id="e",
+        entry_id=uuid.uuid4(),
+        amount=Decimal(1),
+        at=datetime.now(timezone.utc),
+        period=date.today(),
+        tier=Tier.GOLD,
+        tags=wrap(value),
+    )
+
+    with pytest.raises(ValueError, match="NaN or infinity"):
+        event.to_envelope()
+
+
+def test_a_finite_float_is_kept():
+    assert plain([1.5, {"x": -0.25}]) == [1.5, {"x": -0.25}]
 
 
 def test_parse_type_reverses_the_cloudevents_type():

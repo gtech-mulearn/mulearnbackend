@@ -29,6 +29,7 @@ A module declares its events in its contracts.py and publishes them with outbox.
 
 import dataclasses
 import enum
+import math
 import re
 import uuid
 from datetime import date, datetime, timezone
@@ -89,8 +90,15 @@ def parse_time(value: str) -> datetime:
 
 
 def plain(value):
-    """A payload value as JSON: ids and decimals as strings, times as RFC 3339, enums as their value."""
-    if value is None or isinstance(value, (str, bool, int, float)):
+    """A payload value as JSON: ids and decimals as strings, times as RFC 3339, enums as their value.
+
+    A float must be finite: JSON has no NaN or infinity, and MySQL's JSON column refuses them, so
+    the producer hears about it here rather than from the insert."""
+    if value is None or isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"{value!r} can't go in an event payload: JSON has no NaN or infinity")
         return value
     if isinstance(value, enum.Enum):
         return plain(value.value)
