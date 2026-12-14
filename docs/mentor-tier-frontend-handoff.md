@@ -117,9 +117,10 @@ The field names already match `MentorApplication` in `features/mentor/onboarding
 | `id` missing | `Mentor application ID ('id') is required for an update.` |
 | Already approved (e.g. the admin approved it while the user was editing) | `Your mentor application is already approved. Please use the profile endpoint to update your details.` |
 | Revoked or any other closed status | `This mentor application can no longer be edited. Please submit a new application.` |
-| Resubmitting while the same tier (same org for Company) is already pending or approved | `You already have an active or pending … application …` |
+| Editing or resubmitting while another application of the same tier (same org for Company) is pending | `You already have a pending … application …` |
 | Not theirs / unknown id | body `statusCode: 404` |
 
+- An approved application of the same tier never blocks an edit. A rejected IG or company change request can be fixed and resubmitted from the same form, while the mentor keeps their current approval until the new one is approved.
 - Changing an application to `CAMPUS_MENTOR` → 400 `mentor_tier: Campus Mentor is assigned by your Campus Lead and can't be applied for.`
 - Resubmitting an old self-applied Campus application → same 400.
 - A Campus application the Campus Lead (or an admin) created stays editable as before.

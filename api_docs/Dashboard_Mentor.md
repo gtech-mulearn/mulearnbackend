@@ -243,7 +243,8 @@ Edit an application while it is `PENDING`, or resubmit it while it is `REJECTED`
 - Not the caller's application, or an unknown `id` → body `statusCode: 404`.
 - `APPROVED` → "Your mentor application is already approved. Please use the profile endpoint to update your details."
 - Any status other than `PENDING` / `REJECTED` (e.g. `GRANT_REVOKED`) → "This mentor application can no longer be edited. Please submit a new application."
-- Resubmitting a `REJECTED` application while the same tier is already `PENDING` or `APPROVED` (for Company/Campus, the same org) → the duplicate-application error. Edits without `mentor_tier` / `org` used to skip this check.
+- Only one *pending* application per tier (for Company/Campus, per tier and org). Editing or resubmitting one while another of the same tier is `PENDING` gets "You already have a pending IG mentor application." or "You already have a pending … application for this organization." A resubmit always runs this check, even without `mentor_tier` / `org` in the body.
+- An `APPROVED` application of the same tier never blocks. A pending application next to an approval of its tier is a change request (IG change, company change), and approving it supersedes the old approval. So a rejected change request can be fixed and resubmitted, and a pending one can be edited with `mentor_tier` in the body.
 - An update can't leave an application as `CAMPUS_MENTOR` unless it is a nomination (created by a Campus Lead or an admin). Switching to Campus, or resubmitting an old self-applied Campus application, gets `400 mentor_tier: Campus Mentor is assigned by your Campus Lead and can't be applied for.`
 - The row is locked for the whole edit, and its status is checked under the lock. An admin decision made at the same moment is never overwritten. Whichever goes second sees the other's result: an edit after approval is refused, and an approval after an edit sees the edited data.
 

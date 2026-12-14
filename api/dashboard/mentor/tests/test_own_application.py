@@ -344,13 +344,58 @@ def test_resubmit_refused_when_the_same_tier_is_already_pending(orm, saved):
     orm["set_rows"](app("r", S.REJECTED, days=1), app("p", S.PENDING, days=2))
     response = patch({"id": "r", "reason": "again"})
     assert status_of(response) == 400
-    assert "already have an active or pending IG mentor application" in str(response.data["message"])
+    assert "already have a pending IG mentor application" in str(response.data["message"])
     saved.assert_not_called()
 
 
-def test_resubmit_refused_when_the_same_tier_is_already_approved(orm, saved):
-    orm["set_rows"](app("r", S.REJECTED, days=1), app("ok", S.APPROVED, days=2))
-    assert status_of(patch({"id": "r", "reason": "again"})) == 400
+# A pending application next to an approval of its tier is a change request
+# (MentorPreferredIgAPI / MentorChangeCompanyAPI). Approving it supersedes the
+# old approval, so the approval must never block editing or resubmitting it.
+
+def test_rejected_ig_change_request_can_be_resubmitted(orm, saved):
+    orm["set_rows"](
+        app("ok", S.APPROVED, days=1),
+        app("change", S.REJECTED, days=2, note="pick fewer IGs"),
+    )
+    with mock.patch.object(mentor_serializers, "_existing_ig_ids", return_value={"ig-2"}):
+        response = patch({"id": "change", "preferred_ig_ids": ["ig-2"]})
+    assert status_of(response) == 200, response.data
+    assert saved.call_args.kwargs["status"] == S.PENDING
+
+
+def test_rejected_company_ig_change_request_can_be_resubmitted(orm, saved):
+    """An IG change on a Company mentor keeps the same company: same tier, same org."""
+    acme = Organization(id="org-a", title="Acme", org_type="Company")
+    orm["set_rows"](
+        app("ok", S.APPROVED, tier=COMPANY, org=acme, days=1),
+        app("change", S.REJECTED, tier=COMPANY, org=acme, days=2),
+    )
+    assert status_of(patch({"id": "change", "reason": "again"})) == 200
+
+
+def test_rejected_company_change_request_can_be_resubmitted(orm, saved):
+    acme = Organization(id="org-a", title="Acme", org_type="Company")
+    globex = Organization(id="org-g", title="Globex", org_type="Company")
+    orm["set_rows"](
+        app("ok", S.APPROVED, tier=COMPANY, org=acme, days=1),
+        app("move", S.REJECTED, tier=COMPANY, org=globex, days=2),
+    )
+    assert status_of(patch({"id": "move", "reason": "again"})) == 200
+
+
+def test_pending_change_request_can_be_edited_with_its_tier_in_the_body(orm, saved):
+    """The old check counted the approval whenever mentor_tier was sent."""
+    orm["set_rows"](app("ok", S.APPROVED, days=1), app("change", S.PENDING, days=2))
+    assert status_of(patch({"id": "change", "mentor_tier": IG, "reason": "edit"})) == 200
+
+
+def test_change_request_still_blocked_by_another_pending_one(orm, saved):
+    orm["set_rows"](
+        app("ok", S.APPROVED, days=1),
+        app("change", S.REJECTED, days=2),
+        app("other", S.PENDING, days=3),
+    )
+    assert status_of(patch({"id": "change", "reason": "again"})) == 400
     saved.assert_not_called()
 
 
