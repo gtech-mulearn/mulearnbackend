@@ -339,3 +339,54 @@ class ConfigLimitsTests(UnmanagedDbTestCase):
         over = hit(AdminConfigAPI, "patch", f"{ADMIN}config/", "a1", ["Admins"],
                    {"global": {"daily_cap": hi + 1}})
         self.assertTrue(over.data["hasError"])
+
+
+class ConfigHourRangeTests(UnmanagedDbTestCase):
+    """Saved hours stay usable: quiet hours differ, the window moves forward."""
+
+    MODELS = ADMIN_MODELS + [PushConfig]
+
+    def setUp(self):
+        super().setUp()
+        make_user("a1", {"Admins": True})
+
+    def patch(self, glob):
+        return hit(AdminConfigAPI, "patch", f"{ADMIN}config/", "a1", ["Admins"],
+                   {"global": glob})
+
+    def stored(self):
+        row = PushConfig.objects.filter(key="global").first()
+        return dict(row.value) if row else {}
+
+    def test_equal_default_quiet_hours_are_refused(self):
+        r = self.patch({"default_quiet_start": 8})  # the default end is 8
+        self.assertTrue(r.data["hasError"])
+        self.assertIn("different start and end", str(r.data["message"]))
+        self.assertEqual(self.stored(), {})
+
+    def test_both_quiet_hours_move_together(self):
+        r = self.patch({"default_quiet_start": 8, "default_quiet_end": 22})
+        self.assertFalse(r.data["hasError"], r.data)
+        self.assertEqual(r.data["response"]["global"]["default_quiet_start"], 8)
+
+    def test_a_window_that_ends_before_it_starts_is_refused(self):
+        r = self.patch({"nudge_window_end": 10})  # the default start is 10
+        self.assertTrue(r.data["hasError"])
+        self.assertIn("end after it starts", str(r.data["message"]))
+        self.assertEqual(self.stored(), {})
+
+    def test_the_window_may_run_to_midnight(self):
+        r = self.patch({"nudge_window_start": 23, "nudge_window_end": 24})
+        self.assertFalse(r.data["hasError"], r.data)
+
+    def test_checked_against_what_is_saved(self):
+        self.assertFalse(self.patch({"nudge_window_start": 6, "nudge_window_end": 9}).data["hasError"])
+        r = self.patch({"nudge_window_start": 9})
+        self.assertTrue(r.data["hasError"])
+
+    def test_other_settings_save_whatever_the_hours(self):
+        # A row saved before this check, with equal quiet hours, doesn't
+        # block a change that doesn't touch them.
+        PushConfig.objects.create(key="global", value={"default_quiet_start": 8})
+        r = self.patch({"daily_cap": 5})
+        self.assertFalse(r.data["hasError"], r.data)

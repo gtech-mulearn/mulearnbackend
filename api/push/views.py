@@ -291,6 +291,7 @@ class AdminConfigAPI(APIView):
                     clean[k] = v
                 else:
                     raise _ConfigError(f"Unknown setting: {k}.")
+            _check_hour_ranges(clean)
             save("global", clean)
         if "rules" in data:
             rules = data["rules"]
@@ -326,6 +327,23 @@ class AdminConfigAPI(APIView):
                 AuditSpec("PUSH_CONFIG_UPDATE", user_id, new_data=new, old_data=old),
                 entity_name="push_config", entity_id="config",
             )
+
+
+def _check_hour_ranges(clean):
+    """Refuse hours a patch would leave unusable; untouched pairs aren't checked.
+
+    Equal default quiet hours mean no quiet hours, and turning a person's
+    quiet hours back on (PreferenceAPI) restores the defaults, which would
+    then be refused. The reminder window doesn't wrap midnight
+    (policy.nudge_hour), so it must end after it starts.
+    """
+    merged = {**push_config.DEFAULT_GLOBAL, **_stored("global"), **clean}
+    quiet = ("default_quiet_start", "default_quiet_end")
+    if any(k in clean for k in quiet) and merged[quiet[0]] == merged[quiet[1]]:
+        raise _ConfigError("Default quiet hours need different start and end hours.")
+    window = ("nudge_window_start", "nudge_window_end")
+    if any(k in clean for k in window) and merged[window[1]] <= merged[window[0]]:
+        raise _ConfigError("The reminder window must end after it starts.")
 
 
 def _stored(key):
