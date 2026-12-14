@@ -673,16 +673,28 @@ class LearningCircleAttendeeReportAPI(APIView):
             return CustomResponse(
                 general_message="The report has already been submitted by the Circle Meeting organizer"
             ).get_failure_response()
-        attendee.is_report_submitted = False
-        attendee.report_text = None
-        attendee.report_link = None
-        attendee.save()
-        remove_karma(
-            user_id,
-            Lc.ATTENDEE_REPORT_SUBMIT_HASHTAG.value,
-            Lc.ATTENDEE_REPORT_SUBMIT_KARMA.value,
-            removed_by=user_id,
-        )
+        with transaction.atomic():
+            # Only the request that withdraws the report removes its karma. A second delete sent
+            # meanwhile (a double click) waits on this row, then matches nothing and stops, so it
+            # can't remove the award of an earlier meeting.
+            withdrawn = CircleMeetingAttendees.objects.filter(
+                id=attendee.id, is_report_submitted=True
+            ).update(
+                is_report_submitted=False,
+                report_text=None,
+                report_link=None,
+                updated_at=DateTimeUtils.get_current_utc_time(),
+            )
+            if not withdrawn:
+                return CustomResponse(
+                    general_message="You have not submitted the report"
+                ).get_failure_response()
+            remove_karma(
+                user_id,
+                Lc.ATTENDEE_REPORT_SUBMIT_HASHTAG.value,
+                Lc.ATTENDEE_REPORT_SUBMIT_KARMA.value,
+                removed_by=user_id,
+            )
         return CustomResponse(
             general_message="You have successfully deleted the report"
         ).get_success_response()
@@ -837,14 +849,26 @@ class LearningCircleReportAPI(APIView):
         attendees = CircleMeetingAttendees.objects.filter(
             meet_id=circle_meeting, is_joined=True
         )
-        karma_user_ids = list(
-            attendees.filter(is_lc_approved=True).values_list("user_id_id", flat=True)
-        )
         with transaction.atomic():
+            # Only the request that withdraws the report removes its karma. A second delete sent
+            # meanwhile (a double click) waits on this row, then matches nothing and stops, so it
+            # can't remove the awards of earlier meetings.
+            withdrawn = CircleMeetingLog.objects.filter(
+                id=circle_meeting.id, is_report_submitted=True, is_approved=False
+            ).update(
+                is_report_submitted=False,
+                report_text=None,
+                updated_at=DateTimeUtils.get_current_utc_time(),
+            )
+            if not withdrawn:
+                return CustomResponse(
+                    general_message="The report has not been submitted"
+                ).get_failure_response()
+            # Read after the withdrawal, so a submit that committed meanwhile is counted.
+            karma_user_ids = list(
+                attendees.filter(is_lc_approved=True).values_list("user_id_id", flat=True)
+            )
             attendees.update(is_lc_approved=False)
-            circle_meeting.is_report_submitted = False
-            circle_meeting.report_text = None
-            circle_meeting.save()
             if karma_user_ids:
                 remove_karma(
                     karma_user_ids,
