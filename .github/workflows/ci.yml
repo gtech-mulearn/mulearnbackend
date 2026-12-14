@@ -2,7 +2,8 @@
 # the legacy suite against its baseline (tests/legacy_baseline.txt), and the MySQL tier.
 # The unit and legacy jobs run on in-memory SQLite (scripts/test.sh). The mysql job runs
 # against a MySQL service container that only the job can reach, with a CI-only password.
-# No job uses secrets. Branch rules require the "ci / unit" check (issue 0029).
+# No job uses secrets. The branch rules (.github/rulesets/, issue 0029) require five checks: "unit",
+# "legacy", "mysql (8.0)" and "mysql (8.4)" from this workflow, and "two reviewers" from two-reviewers.yml.
 name: ci
 
 on:
