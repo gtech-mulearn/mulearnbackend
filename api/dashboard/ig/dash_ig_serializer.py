@@ -237,7 +237,8 @@ class InterestGroupSerializer(serializers.ModelSerializer):
         # Not .user_ig_link_ig.all().count(): list views prefetch only the
         # mentor links into that relation, which would count mentors only.
         from db.task import UserIgLink
-        return UserIgLink.objects.filter(ig_id=obj.id).count()
+        from utils.ig_members import ACTIVE_LEARNER_FILTER
+        return UserIgLink.objects.filter(ig_id=obj.id, **ACTIVE_LEARNER_FILTER).count()
 
     def get_media_content_links(self, obj):
         """

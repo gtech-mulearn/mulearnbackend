@@ -10,6 +10,7 @@ from db.organization import Department, Organization, UserOrganizationLink
 from db.task import UserIgLink
 from db.user import Role, User, UserDomains, UserMentor, UserRoleLink, UserSettings
 from utils.ig_limits import DEFAULT_MAX_INTEREST_GROUPS, get_max_interest_groups
+from utils.ig_members import invalidate_ig_list_cache
 from utils.permission import JWTUtils, invalidate_verified_roles
 from utils.types import OrganizationType, RoleType
 from utils.utils import DateTimeUtils, check_alumni_status
@@ -240,6 +241,8 @@ class UserDetailsSerializer(serializers.ModelSerializer):
                 ]
                 existing_ig.delete()
                 UserIgLink.objects.bulk_create(new_ig)
+                # bulk_create sends no post_save: refresh the cached IG lists.
+                invalidate_ig_list_cache()
 
             return super().update(instance, validated_data)
 
@@ -608,6 +611,8 @@ class UserDetailsEditSerializer(serializers.ModelSerializer):
                         for ig in interest_group_ids
                     ]
                 )
+                # bulk_create sends no post_save: refresh the cached IG lists.
+                invalidate_ig_list_cache()
 
             return super().update(instance, validated_data)
 
