@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import time
@@ -239,10 +240,64 @@ def test_a_url_encoded_email_is_redacted():
             "<WSGIRequest: GET '/api/reset/?token=[redacted]&step=2'>",
         ),
         ("a=b=c=password=hunter2", "a=b=c=password=[redacted]"),
+        # A quoted value ends at its closing quote, not at an escaped one.
+        ('{"password": "a\\"long-secret", "name": "x"}', '{"password": "[redacted]", "name": "x"}'),
+        ("{'password': 'it\\'s-secret', 'name': 'x'}", "{'password': '[redacted]', 'name': 'x'}"),
+        # A container ends at its matching bracket, past nested ones and brackets inside strings.
+        (
+            "{'token': {'value': ['a]', ('b',)], 'n': 1}, 'name': 'x'}",
+            "{'token': [redacted], 'name': 'x'}",
+        ),
+        # A value that never closes is redacted to the end.
+        ('password: "hunter2', 'password: "[redacted]"'),
+        ("password=[hunter2, more", "password=[redacted]"),
     ],
 )
 def test_more_shapes_of_sensitive_pairs_lose_their_values(text, expected):
     assert redact_key_values(text) == expected
+
+
+def test_a_json_body_formatted_over_several_lines_is_redacted():
+    body = {"username": "x", "password": ["first-secret", "second-secret"], "otp": {"code": "424242"}}
+    text = "BODY: \n" + json.dumps(body, indent=4)
+
+    redacted = redact_key_values(text)
+
+    assert not {"first-secret", "second-secret", "424242"} & set(re.findall(r"[\w-]+", redacted))
+    assert '"username": "x"' in redacted
+    assert json.loads(redacted.removeprefix("BODY: \n").replace("[redacted]", "null")) == {
+        "username": "x",
+        "password": None,
+        "otp": None,
+    }
+
+
+def test_a_value_that_never_closes_stops_at_a_traceback_frame():
+    frame = '  File "/app/views.py", line 3, in post\n    token = data["token"]\n'
+
+    assert redact_key_values("password: [a,\n" + frame) == "password: [redacted]\n" + frame
+
+
+def test_the_error_middleware_redacts_a_json_body_before_logging_it(caplog):
+    from django.test import RequestFactory
+
+    from mulearnbackend.middlewares import UniversalErrorHandlerMiddleware
+
+    body = {"username": "x", "password": 'a"long-secret', "otp": ["4242", "4243"]}
+    request = RequestFactory().post("/api/v1/login/", data=json.dumps(body), content_type="application/json")
+    middleware = UniversalErrorHandlerMiddleware(lambda request: None)
+    middleware(request)
+
+    with caplog.at_level(logging.ERROR, logger="django"):
+        try:
+            raise ValueError("boom")
+        except ValueError as error:
+            middleware.log_exception(request, error)
+
+    logged = caplog.records[-1].getMessage()
+    assert "long-secret" not in logged
+    assert "4242" not in logged
+    assert '"username": "x"' in logged
 
 
 def test_a_sensitive_pair_in_a_message_is_redacted():
@@ -270,6 +325,10 @@ def test_a_sensitive_pair_in_an_extra_string_is_redacted():
         "eyJ" + "a" * 200_000,
         "x@" + "a" * 200_000,
         "9" * 200_000,
+        'password: "' + '\\"' * 100_000,  # a string that never closes, every quote escaped
+        "password=" + "[" * 200_000,  # containers that never close
+        "password=[" + "]" * 200_000,
+        "token: 'x', " * 20_000,  # many sensitive pairs, each scanned once
     ],
 )
 def test_redaction_takes_linear_time(text):

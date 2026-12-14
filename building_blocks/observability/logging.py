@@ -9,7 +9,9 @@ Selected with LOG_FORMAT=json. Redaction works in three layers:
   before the message is formatted. The record itself is never changed: other handlers see it as is.
 - **By key, in text.** A sensitive key followed by ``:`` or ``=`` and a value (``{'password': 'x'}``,
   ``email=a@b.in``, ``?token=x&``, ``'otp': ['1234']``) keeps the key and loses the value, in every
-  string of the line: the message, extra values, the exception and the stack.
+  string of the line: the message, extra values, the exception and the stack. A quoted value ends
+  at its closing quote, not at an escaped one, and a list or dict at its matching bracket, over as
+  many lines as it takes (a request body formatted by json.dumps(indent=4)).
 - **By value, everywhere.** Emails (also URL-encoded), Indian mobile numbers, bearer tokens and JWTs
   are replaced in every string of the line.
 
@@ -48,9 +50,13 @@ VALUE_PATTERNS = (
 # A key, optionally quoted, then ":" or "=". It starts only after a character that can't be part of
 # a name, so a long run of word characters is scanned once, not once per character.
 _KEY = re.compile(r"""(?<![\w-])(?P<quote>["']?)(?P<name>[A-Za-z_][\w-]*)(?P=quote)\s*[:=]\s*""")
-# The value after a sensitive key: quoted (also as bytes), a list, or bare up to whitespace,
-# separators and brackets.
-_VALUE = re.compile(r"""b?"[^"]*"|b?'[^']*'|\[[^\]]*\]|[^\s,;&(){}\[\]"']+""")
+# The pieces a value after a sensitive key is read in. A quoted string, also as bytes, runs to its
+# closing quote past any escaped one (JSON's "a\"b", repr's 'it\'s'), or to the end of the text.
+# Each alternative starts on a different character, so a match never backtracks.
+_STRING = re.compile(r"""b?"(?:[^"\\]|\\[\s\S])*(?:"|\\?\Z)|b?'(?:[^'\\]|\\[\s\S])*(?:'|\\?\Z)""")
+_BARE = re.compile(r"""[^\s,;&(){}\[\]"']+""")
+_INSIDE = re.compile(r"""[^"'\[\]{}()]+""")
+_OPEN = {"[": "]", "{": "}", "(": ")"}
 
 
 def is_sensitive(key: str) -> bool:
@@ -73,43 +79,91 @@ def redact_values(text: str) -> str:
     return text
 
 
+def _value_end(text: str, start: int) -> tuple[int, str] | None:
+    """Where the value that starts at ``start`` ends, and the quote to keep around [redacted].
+
+    A string runs to its closing quote; a list, dict or tuple to its matching bracket, past
+    nested ones and brackets inside strings, or to the end of the text; anything else up to
+    whitespace, a separator or a bracket. None if no value starts there.
+    """
+    if string := _STRING.match(text, start):
+        return string.end(), string[0].lstrip("b")[0]
+    if text[start : start + 1] not in _OPEN:
+        bare = _BARE.match(text, start)
+        return (bare.end(), "") if bare else None
+    closers = []
+    position = start
+    while position < len(text):
+        character = text[position]
+        if character in _OPEN:
+            closers.append(_OPEN[character])
+            position += 1
+        elif character in "])}":
+            if character == closers[-1]:
+                closers.pop()
+            position += 1
+            if not closers:
+                break
+        elif character in "\"'":  # a string always matches: it runs to the end if it isn't closed
+            position = _STRING.match(text, position).end()
+        else:
+            position = _INSIDE.match(text, position).end()
+    return position, ""
+
+
 def _redact_pairs(text: str) -> str:
     """``text`` with the value after every sensitive key replaced, in one pass.
 
     After a key that isn't sensitive the scan goes on from its value, which can hold pairs of its
-    own: "detail='password=x'", "KeyError: password=x". After a sensitive key its value is skipped.
+    own: "detail='password=x'", "KeyError: password=x". After a sensitive key its whole value is
+    skipped, however many lines it takes.
     """
     parts = []
     position = 0
     while key := _KEY.search(text, position):
-        if not is_sensitive(key["name"]):
-            parts.append(text[position : key.end()])
-            position = key.end()
-            continue
-        value = _VALUE.match(text, key.end())
         parts.append(text[position : key.end()])
-        if value is None:
-            position = key.end()
+        position = key.end()
+        if not is_sensitive(key["name"]):
             continue
-        quote = value[0][-1] if value[0][-1:] in "\"'" and value[0][:1] in "b\"'" else ""
+        value = _value_end(text, position)
+        if value is None:
+            continue
+        position, quote = value
         parts.append(f"{quote}{REDACTED}{quote}")
-        position = value.end()
     parts.append(text[position:])
     return "".join(parts)
 
 
 def redact_key_values(text: str) -> str:
-    """Traceback or stack ``text`` with the value after every sensitive ``key: value`` or ``key=value`` replaced.
+    """``text`` with the value after every sensitive ``key: value`` or ``key=value`` replaced.
 
-    The source line under each ``File "...", line N`` is left alone: it is code, such as
-    ``password = data.get("password")``, not data.
+    A value can run over several lines, as a request body formatted by json.dumps(indent=4) does,
+    so the lines are scanned together, except in a traceback: each ``File "...", line N`` header
+    starts a new scan, so no value runs into it, and the source line under it is left alone,
+    because it is code, such as ``password = data.get("password")``, not data.
     """
-    lines = []
+    parts = []
+    chunk = []
+
+    def scan_chunk():
+        lines = "".join(chunk)
+        body = lines.rstrip("\r\n")
+        parts.append(_redact_pairs(body) + lines[len(body) :])
+        chunk.clear()
+
     source_line = False
     for line in text.splitlines(keepends=True):
-        lines.append(line if source_line else _redact_pairs(line))
-        source_line = line.startswith('  File "')
-    return "".join(lines)
+        frame_header = line.startswith('  File "')
+        if source_line:
+            scan_chunk()
+            parts.append(line)
+        else:
+            if frame_header:
+                scan_chunk()
+            chunk.append(line)
+        source_line = frame_header
+    scan_chunk()
+    return "".join(parts)
 
 
 def _redacted_args(args):
