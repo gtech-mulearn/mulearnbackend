@@ -1,4 +1,4 @@
-db-scripts commit: 0c56689d209e85e8312b2f23d64bc9ca934cea73
-commit date: 2026-12-15T00:06:26+05:30 (dev-architecture, with main merged: db-scripts #111)
+db-scripts commit: 8b473471efe3b987019234afaad5a29bdbd3df08
+commit date: 2026-12-15T03:21:07+05:30 (dev-architecture: db-scripts #112, user_settings.preferred_mentor_tier)
 copied: 2026-12-15
-source file: latest.sql (schema version 20261129-2201-messaging-tables)
+source file: latest.sql (schema version 20261215-0307-user-settings-preferred-mentor-tier)

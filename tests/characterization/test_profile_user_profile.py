@@ -1,7 +1,6 @@
 """GET /api/v1/dashboard/profile/user-profile/, as it behaves today (issue 0025's example route)."""
 
 import pytest
-from django.db import OperationalError
 from rest_framework.test import APIClient
 
 from tests.characterization.harness import mint_token
@@ -10,15 +9,7 @@ pytestmark = [pytest.mark.mysql, pytest.mark.django_db]
 
 URL = "/api/v1/dashboard/profile/user-profile/"
 
-# db.UserSettings has a preferred_mentor_tier column (backend 12d7b160, from dev) that the schema
-# of record doesn't: its commit says "needs db-scripts alter-1.97", and no alter adds it yet, so the
-# route's user_settings select fails on the vendored schema. strict=True turns this red as soon as
-# the alter lands and is re-vendored; then delete the marker and rewrite the golden file with
-# --update-golden.
-MISSING_COLUMN = "user_settings.preferred_mentor_tier isn't in schema/latest.sql"
 
-
-@pytest.mark.xfail(strict=True, raises=OperationalError, reason=MISSING_COLUMN)
 def test_a_signed_in_user_gets_their_profile(make_user, api_client, assert_envelope, golden):
     user = make_user(
         roles=["Student"], muid="profile-person@mulearn", full_name="Profile Person", email="profile-person@example.com"

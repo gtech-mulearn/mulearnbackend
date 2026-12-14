@@ -357,7 +357,7 @@ class InternActorRole(Enum):
     """action_by_role in intern_history: the actor's role at the time."""
     ADMIN = "ADMIN"
     LEAD = "LEAD"
-    SYSTEM = "SYSTEM"   # cron jobs; action_by is null
+    SYSTEM = "SYSTEM"   # cron jobs; action_by is the system user
 
 
 # Old name, still used by the guild-based modules (leaderboard, minutes) and

@@ -14,6 +14,33 @@ def review(user, state, review_id, association="MEMBER", kind="User"):
     return {"id": review_id, "user": {"login": user, "type": kind}, "state": state, "author_association": association}
 
 
+# GitHub's answers to GET /repos/{owner}/{repo}/collaborators/{login}/permission: the `permission` field
+# reports maintain as write and triage as read.
+ADMIN = {"permission": "admin", "role_name": "admin"}
+MAINTAIN = {"permission": "write", "role_name": "maintain"}
+WRITE = {"permission": "write", "role_name": "write"}
+TRIAGE = {"permission": "read", "role_name": "triage"}
+READ = {"permission": "read", "role_name": "read"}
+
+
+def permissions(answers=None, default=WRITE):
+    """A permission_of that answers from ``answers`` (login -> payload, or an exception to raise)."""
+    asked = []
+
+    def permission_of(login):
+        asked.append(login)
+        answer = (answers or {}).get(login, default)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer["permission"]
+
+    permission_of.asked = asked
+    return permission_of
+
+
+writers = permissions()
+
+
 def test_core_files_lists_only_the_files_under_a_core_path():
     files = [
         "building_blocks/authz/policy.py",
@@ -63,7 +90,7 @@ def test_approvals_counts_each_reviewers_latest_decision():
         review("dev", "COMMENTED", 6),
     ]
 
-    assert approvals(reviews) == 2  # asha, and ben's later approval; chitra's was dismissed
+    assert approvals(reviews, writers) == 2  # asha, and ben's later approval; chitra's was dismissed
 
 
 def test_only_approvals_from_people_with_access_count():
@@ -75,28 +102,69 @@ def test_only_approvals_from_people_with_access_count():
         review("collab", "APPROVED", 5, association="COLLABORATOR"),
     ]
 
-    assert approvals(reviews) == 2  # maintainer and collab
+    permission_of = permissions()
+
+    assert approvals(reviews, permission_of) == 2  # maintainer and collab
+    assert sorted(permission_of.asked) == ["collab", "maintainer"]  # outsiders are never looked up
+
+
+def test_a_member_without_write_access_isnt_counted():
+    reviews = [review("reader", "APPROVED", 1), review("triager", "APPROVED", 2)]
+
+    assert approvals(reviews, permissions({"reader": READ, "triager": TRIAGE})) == 0
+
+
+@pytest.mark.parametrize("answer", [WRITE, MAINTAIN, ADMIN])
+def test_write_maintain_and_admin_are_counted(answer):
+    assert approvals([review("asha", "APPROVED", 1, association="COLLABORATOR")], permissions({"asha": answer})) == 1
+
+
+@pytest.mark.parametrize("error", [RuntimeError("HTTP 404: Not Found"), KeyError("permission")])
+def test_a_failed_permission_lookup_isnt_counted(error, capsys):
+    reviews = [review("asha", "APPROVED", 1), review("ben", "APPROVED", 2)]
+
+    assert approvals(reviews, permissions({"ben": error})) == 1
+    assert "couldn't read ben's permission" in capsys.readouterr().err
+
+
+def test_only_approvers_are_looked_up():
+    permission_of = permissions()
+
+    approvals([review("asha", "APPROVED", 1), review("ben", "CHANGES_REQUESTED", 2)], permission_of)
+
+    assert permission_of.asked == ["asha"]
+
+
+def test_a_core_path_approved_by_a_maintainer_and_a_read_only_member_fails():
+    reviews = [review("maintainer", "APPROVED", 1), review("member", "APPROVED", 2)]
+
+    ok, message = decide(
+        ["building_blocks/authz/policy.py"], reviews, permissions({"maintainer": MAINTAIN, "member": READ})
+    )
+
+    assert not ok
+    assert "1 of 2" in message
 
 
 def test_a_review_by_a_deleted_account_is_skipped():
     reviews = [{"id": 1, "user": None, "state": "APPROVED", "author_association": "NONE"}]
 
-    assert approvals(reviews) == 0
+    assert approvals(reviews, writers) == 0
 
 
 def test_a_comment_after_an_approval_keeps_the_approval():
-    assert approvals([review("asha", "APPROVED", 1), review("asha", "COMMENTED", 2)]) == 1
+    assert approvals([review("asha", "APPROVED", 1), review("asha", "COMMENTED", 2)], writers) == 1
 
 
 def test_a_pull_request_without_a_core_path_passes_with_no_approvals():
-    ok, message = decide(["api/dashboard/views.py"], [])
+    ok, message = decide(["api/dashboard/views.py"], [], writers)
 
     assert ok
     assert "no core-review path" in message
 
 
 def test_a_core_path_with_one_approval_fails():
-    ok, message = decide(["building_blocks/authz/policy.py"], [review("asha", "APPROVED", 1)])
+    ok, message = decide(["building_blocks/authz/policy.py"], [review("asha", "APPROVED", 1)], writers)
 
     assert not ok
     assert "1 of 2" in message
@@ -107,6 +175,7 @@ def test_a_core_path_with_two_approvals_passes():
     ok, _ = decide(
         ["building_blocks/authz/policy.py"],
         [review("asha", "APPROVED", 1), review("ben", "APPROVED", 2)],
+        writers,
     )
 
     assert ok
@@ -151,13 +220,21 @@ def test_the_workflow_runs_the_default_branchs_script():
     assert checkout["with"]["ref"] == "${{ github.event.repository.default_branch }}"
 
 
-def fake_api(pull, files, reviews):
+def fake_api(pull, files, reviews, access=None):
+    """The GitHub API for one pull request; ``access`` maps a login to its permission payload (default write)."""
+
     def api(path):
         resource = path.split("?")[0]
         if resource.endswith("/files"):
             return files
         if resource.endswith("/reviews"):
             return reviews
+        if resource.endswith("/permission"):
+            login = resource.split("/")[-2]
+            answer = (access or {}).get(login, WRITE)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
         return pull
 
     return api
@@ -177,6 +254,40 @@ def test_main_treats_an_incomplete_file_list_as_core(capsys):
 
     assert two_reviewers.main(["gtech-mulearn/mulearnbackend", "1"], api=api) == 1
     assert "3500" in capsys.readouterr().out
+
+
+def test_main_counts_only_approvers_with_write_access(capsys):
+    files = [{"filename": "building_blocks/authz/policy.py"}]
+    reviews = [review("maintainer", "APPROVED", 1), review("member", "APPROVED", 2)]
+
+    read_only = fake_api({"changed_files": 1}, files, reviews, access={"member": READ})
+    both_write = fake_api({"changed_files": 1}, files, reviews, access={"member": MAINTAIN})
+
+    assert two_reviewers.main(["gtech-mulearn/mulearnbackend", "1"], api=read_only) == 1
+    assert "1 of 2" in capsys.readouterr().out
+    assert two_reviewers.main(["gtech-mulearn/mulearnbackend", "1"], api=both_write) == 0
+
+
+def test_main_looks_up_the_collaborator_permission():
+    fake = fake_api({"changed_files": 1}, [{"filename": ".github/workflows/ci.yml"}], [review("a-b", "APPROVED", 1)])
+    asked = []
+
+    def api(path):
+        asked.append(path)
+        return fake(path)
+
+    two_reviewers.main(["gtech-mulearn/mulearnbackend", "7"], api=api)
+
+    assert "repos/gtech-mulearn/mulearnbackend/collaborators/a-b/permission" in asked
+
+
+def test_main_fails_closed_when_the_lookup_fails(capsys):
+    files = [{"filename": "building_blocks/authz/policy.py"}]
+    reviews = [review("asha", "APPROVED", 1), review("ben", "APPROVED", 2)]
+    api = fake_api({"changed_files": 1}, files, reviews, access={"ben": RuntimeError("HTTP 502")})
+
+    assert two_reviewers.main(["gtech-mulearn/mulearnbackend", "1"], api=api) == 1
+    assert "couldn't read ben's permission" in capsys.readouterr().err
 
 
 def test_main_passes_a_pull_request_without_core_paths():

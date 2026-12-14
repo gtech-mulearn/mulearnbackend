@@ -22,7 +22,7 @@ from drf_spectacular.views import (
     SpectacularRedocView,
     SpectacularSwaggerView,
 )
-from decouple import config as decouple_config
+from building_blocks import config
 
 urlpatterns = [
     # Load balancer health checks, outside /api/v1/ and without authentication (building_blocks/health).
@@ -36,7 +36,9 @@ urlpatterns = [
     path("api/schema/", SpectacularAPIView.as_view(), name="schema"),
 ]
 
-if decouple_config("ENABLE_SWAGGER", default=False, cast=bool):
+# Read through typed configuration (mulearnbackend/config_settings.py), as settings.py reads it for
+# SERVE_PERMISSIONS, so both always agree on the value.
+if config.get("ENABLE_SWAGGER"):
     urlpatterns += [
         path(
             "api/docs/",

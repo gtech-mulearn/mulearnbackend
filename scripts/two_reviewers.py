@@ -6,13 +6,17 @@ Run by .github/workflows/two-reviewers.yml, which checks out this script from th
 so a pull request can't change the rule it is checked against. It reads the pull request's
 files and reviews with the GitHub CLI (GH_TOKEN). Exits 1 when the rule fails.
 
-Only approvals from people with access count (owners, members and collaborators, never bots),
-as GitHub's own required approvals do: the repository is public.
+Only approvals from people with write access to the repository count (permission write, maintain or
+admin), as GitHub's own required approvals do: the repository is public, and an organisation member
+can have no more than read access to it. Each approver's permission is looked up with
+GET /repos/{owner}/{repo}/collaborators/{login}/permission; a lookup that fails doesn't count.
 """
 
 import json
 import subprocess
 import sys
+from collections.abc import Callable
+from urllib.parse import quote
 
 REQUIRED = 2
 CORE_PATHS = (
@@ -31,8 +35,11 @@ CORE_PATHS = (
 )
 # Review states that set a reviewer's decision; a later COMMENTED review leaves it as it was.
 DECISIONS = {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}
-# Reviewers whose approval counts. Anyone can review a public repository's pull request.
+# Reviewers whose permission is looked up. Anyone can review a public repository's pull request.
 TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
+# Repository permissions whose approvals count. The API's `permission` field reports maintain as write
+# and triage as read; maintain is listed in case it is ever reported as itself.
+WRITE_PERMISSIONS = {"admin", "maintain", "write"}
 
 
 def core_files(files: list[str]) -> list[str]:
@@ -44,8 +51,18 @@ def core_files(files: list[str]) -> list[str]:
     ]
 
 
-def approvals(reviews: list[dict]) -> int:
-    """How many reviewers' latest decision is an approval."""
+def can_write(login: str, permission_of: Callable[[str], str]) -> bool:
+    """True if ``login`` has write access or more. A failed lookup is False (fail closed), with a warning."""
+    try:
+        permission = permission_of(login)
+    except Exception as error:  # any failure, from the API or in its answer, fails closed
+        print(f"warning: couldn't read {login}'s permission, so their approval doesn't count: {error}", file=sys.stderr)
+        return False
+    return permission in WRITE_PERMISSIONS
+
+
+def approvals(reviews: list[dict], permission_of: Callable[[str], str]) -> int:
+    """How many reviewers with write access have an approval as their latest decision."""
     latest: dict[str, str] = {}
     for review in sorted(reviews, key=lambda r: r["id"]):
         user = review.get("user")  # None for a deleted account
@@ -53,19 +70,22 @@ def approvals(reviews: list[dict]) -> int:
             continue
         if review["state"] in DECISIONS:
             latest[user["login"]] = review["state"]
-    return sum(state == "APPROVED" for state in latest.values())
+    return sum(can_write(login, permission_of) for login, state in latest.items() if state == "APPROVED")
 
 
-def decide(files: list[str], reviews: list[dict], unlisted: str | None = None) -> tuple[bool, str]:
+def decide(
+    files: list[str], reviews: list[dict], permission_of: Callable[[str], str], unlisted: str | None = None
+) -> tuple[bool, str]:
     touched = core_files(files) + ([unlisted] if unlisted else [])
     if not touched:
         return True, "This pull request touches no core-review path: the usual one approval applies."
-    count = approvals(reviews)
+    count = approvals(reviews, permission_of)
     listed = "\n".join(f"  {path}" for path in touched)
     if count >= REQUIRED:
         return True, f"Core-review paths touched, {count} approvals:\n{listed}"
     return False, (
-        f"This pull request touches core-review paths and has {count} of {REQUIRED} required approvals:\n"
+        f"This pull request touches core-review paths and has {count} of {REQUIRED} required approvals "
+        "from people with write access:\n"
         f"{listed}\nAsk a second maintainer to review it (CONTRIBUTING.md, Review rules)."
     )
 
@@ -81,6 +101,15 @@ def _api(path: str):
     return pages[0] if len(pages) == 1 else pages
 
 
+def permission_lookup(repo: str, api) -> Callable[[str], str]:
+    """A function that returns a user's permission on ``repo`` (admin, write, read or none)."""
+
+    def permission_of(login: str) -> str:
+        return api(f"repos/{repo}/collaborators/{quote(login, safe='')}/permission")["permission"]
+
+    return permission_of
+
+
 def main(argv: list[str], api=None) -> int:
     api = api or _api
     repo, number = argv
@@ -93,7 +122,7 @@ def main(argv: list[str], api=None) -> int:
         # GitHub lists at most 3000 files, so the ones it leaves out might touch a core path.
         unlisted = f"(GitHub listed {len(listed)} of the {pull['changed_files']} changed files; the rest count as core)"
     reviews = api(f"repos/{repo}/pulls/{number}/reviews?per_page=100")
-    ok, message = decide(files, reviews, unlisted=unlisted)
+    ok, message = decide(files, reviews, permission_lookup(repo, api), unlisted=unlisted)
     print(message)
     return 0 if ok else 1
 

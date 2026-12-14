@@ -15,6 +15,34 @@ import re
 
 CODE_FORMAT = re.compile(r"^[a-z_]+\.[a-z_]+$")
 
+# Error codes a client can receive that no class registers, so registry() lists them too:
+# - the categories' codes below (a category can be raised directly);
+# - the codes DRF's own exceptions keep in module views when their status has no category code
+#   (building_blocks/api/exceptions.py): parse_error, method_not_allowed, not_acceptable,
+#   unsupported_media_type, and error for a bare APIException;
+# - internal_error, for an unhandled error (server_error, and legacy 500 envelopes).
+# Listed, not imported, because building_blocks.api.exceptions imports this module. None has a dot,
+# so @error_code's "<module>.<code>" format can never register one. "ok" is success, not an error.
+RESERVED_CODES = frozenset(
+    {
+        "domain_error",
+        "validation_error",
+        "unauthorized",
+        "forbidden",
+        "not_found",
+        "conflict",
+        "unprocessable",
+        "rate_limited",
+        "dependency_unavailable",
+        "parse_error",
+        "method_not_allowed",
+        "not_acceptable",
+        "unsupported_media_type",
+        "error",
+        "internal_error",
+    }
+)
+
 _registry: dict[str, type["DomainError"]] = {}
 
 
@@ -110,6 +138,7 @@ def error_code(code: str, title: str):
     return register
 
 
-def registry() -> dict[str, type[DomainError]]:
-    """Every registered error, by code. A copy: register with @error_code."""
-    return dict(_registry)
+def registry() -> dict[str, type[DomainError] | None]:
+    """Every error code a client can receive: each registered error by its code, and each of
+    RESERVED_CODES mapped to None. A copy: register with @error_code."""
+    return {code: None for code in sorted(RESERVED_CODES)} | dict(_registry)

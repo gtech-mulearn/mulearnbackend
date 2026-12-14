@@ -136,8 +136,10 @@ def test_celery_sends_each_task_to_its_queue(task, queue):
 
 
 def test_local_workers_consume_every_queue():
+    """The declared queues and the legacy one, which the app declares too (mulearnbackend/celery.py)."""
     compose = (ROOT / "docker-compose.local.yml").read_text(encoding="utf-8")
     worker = re.search(r"celery -A mulearnbackend\.celery worker[^\n]*", compose).group(0)
     queues = re.search(r"-Q (\S+)", worker).group(1).split(",")
 
-    assert sorted(queues) == sorted(QUEUES)
+    assert sorted(queues) == sorted({queue.name for queue in app.conf.task_queues})
+    assert sorted(queues) == sorted((*QUEUES, LEGACY_QUEUE))

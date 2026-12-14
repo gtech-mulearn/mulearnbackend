@@ -12,6 +12,7 @@ from django.http import JsonResponse
 from rest_framework import status
 from rest_framework.renderers import JSONRenderer
 
+from building_blocks.observability.logging import redact
 from utils.exception import CustomException
 from utils.response import CustomResponse
 from utils.utils import _CustomHTTPHandler
@@ -113,12 +114,14 @@ class UniversalErrorHandlerMiddleware:
         body = request._body.decode("utf-8", errors="replace") if hasattr(request, "_body") else "No body"
         auth = request.auth if hasattr(request, "auth") else "No Auth data"
 
+        # Redact by key before formatting: a password the log scan would have to find in the
+        # formatted text is safer never put there.
         with suppress(json.JSONDecodeError):
             body = json.loads(body)
-            body = json.dumps(body, indent=4)
+            body = json.dumps(redact(body), indent=4)
 
         with suppress(json.JSONDecodeError):
-            auth = json.dumps(auth, indent=4)
+            auth = json.dumps(redact(auth), indent=4)
 
         exception_id = self.generate_error_id(exception, request)
 

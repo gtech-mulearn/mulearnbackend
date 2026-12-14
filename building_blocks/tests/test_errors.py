@@ -19,6 +19,8 @@ from building_blocks.errors import (
     registry,
 )
 
+RESERVED = {code: None for code in errors.RESERVED_CODES}
+
 
 @pytest.fixture(autouse=True)
 def empty_registry(monkeypatch):
@@ -54,7 +56,7 @@ def test_a_registered_error_gets_its_code_and_title():
     assert NotBookmarkable.code == "events.not_bookmarkable"
     assert NotBookmarkable.title == "Event can't be bookmarked"
     assert NotBookmarkable.http_status == 409
-    assert registry() == {"events.not_bookmarkable": NotBookmarkable}
+    assert registry() == RESERVED | {"events.not_bookmarkable": NotBookmarkable}
 
 
 def test_an_instance_carries_the_public_message():
@@ -80,7 +82,7 @@ def test_a_duplicate_code_raises():
         class Second(Conflict):
             pass
 
-    assert registry() == {"karma.duplicate_award": First}
+    assert registry() == RESERVED | {"karma.duplicate_award": First}
 
 
 def test_one_class_cant_be_registered_twice():
@@ -114,7 +116,7 @@ def test_a_badly_formatted_code_raises(code):
         class Bad(Conflict):
             pass
 
-    assert registry() == {}
+    assert registry() == RESERVED
 
 
 def test_only_domain_errors_can_be_registered():
@@ -133,10 +135,39 @@ def test_a_title_is_required():
             pass
 
 
+def test_every_category_code_is_reserved():
+    categories = [
+        DomainError,
+        ValidationFailed,
+        Unauthorized,
+        Forbidden,
+        NotFound,
+        Conflict,
+        Unprocessable,
+        RateLimited,
+        DependencyUnavailable,
+    ]
+    defined_here = [cls for cls in DomainError.__subclasses__() if cls.__module__ == errors.__name__]
+
+    assert set(defined_here) == set(categories[1:])
+    assert {category.code for category in categories} <= errors.RESERVED_CODES
+
+
+@pytest.mark.parametrize("code", sorted(errors.RESERVED_CODES))
+def test_a_reserved_code_cant_be_registered(code):
+    with pytest.raises(ValueError, match="module"):
+
+        @error_code(code, "Title")
+        class Taken(Conflict):
+            pass
+
+    assert registry()[code] is None
+
+
 def test_the_registry_is_a_copy():
     registry()["events.injected"] = Conflict
 
-    assert registry() == {}
+    assert registry() == RESERVED
 
 
 def test_the_module_imports_only_the_standard_library():

@@ -1,16 +1,16 @@
 """The outbound HTTP client: timeouts, bounded retries and a circuit breaker (issue 0022, ADR-006).
 
 Every call to another service goes through a named client, so a slow or failing service can't hold
-every request thread (docs/architecture/11-reliability-and-observability.md). Declare a client once,
-at import time, next to the code that uses it:
+every request thread (docs/architecture/11-reliability-and-observability.md). Declare every
+production client in mulearnbackend/http_clients.py, which settings.py imports before it checks the
+configuration, then get it where it is used:
 
-    from building_blocks.http import declare_client, get_client
-
-    declare_client("futuremug", base_url="https://api.futuremug.example")
+    declare_client("futuremug", base_url="https://api.futuremug.example")   # in http_clients.py
 
     response = get_client("futuremug").post("/v1/sso", json=payload)
 
-Each client's settings are typed configuration (ADR-048), so `manage.py config_check` checks them:
+Each client's settings are typed configuration (ADR-048), so startup and `manage.py config_check`
+check them:
 
     HTTP_<NAME>_BASE_URL          the URL paths are relative to (empty: callers pass absolute URLs)
     HTTP_<NAME>_CONNECT_TIMEOUT   seconds, default 2

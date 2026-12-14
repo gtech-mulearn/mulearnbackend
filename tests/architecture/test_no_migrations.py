@@ -21,7 +21,11 @@ RULE = (
 
 
 def migration_packages(root: Path) -> list[str]:
-    """One line per migrations directory that holds Python files: the directory, its files and the rule."""
+    """One `path:1: rule (files)` line per migrations directory that holds Python files.
+
+    The path is the directory's `__init__.py`, or its first Python file when it has none, in the
+    `path:line: rule` form the other fitness tests use, so an editor or CI log links to it.
+    """
     found = []
     for directory, subdirectories, files in os.walk(root):
         subdirectories[:] = sorted(d for d in subdirectories if not d.startswith(".") and d not in NOT_SCANNED)
@@ -31,7 +35,9 @@ def migration_packages(root: Path) -> list[str]:
             continue
         sources = sorted(f"{relative}/{name}" for name in files if name.endswith(".py"))
         if sources:
-            found.append(f"{relative}: {', '.join(sources)}: {RULE}")
+            init = f"{relative}/__init__.py"
+            first = init if init in sources else sources[0]
+            found.append(f"{first}:1: {RULE} ({', '.join(sources)})")
     return sorted(found)
 
 
@@ -49,16 +55,20 @@ def test_a_migrations_package_is_found(tmp_path):
 
     found = migration_packages(tmp_path)
 
-    assert [line.split(":")[0] for line in found] == ["api/dashboard/user/migrations", "modules/events/migrations"]
+    assert [line.split(": ")[0] for line in found] == [
+        "api/dashboard/user/migrations/__init__.py:1",
+        "modules/events/migrations/__init__.py:1",
+    ]
     assert "modules/events/migrations/0001_initial.py" in found[1]
     assert "schema comes from db-scripts" in found[1]
 
 
 def test_a_migrations_directory_without_an_init_is_found(tmp_path):
     (tmp_path / "db/migrations").mkdir(parents=True)
+    (tmp_path / "db/migrations/0002_more.py").touch()
     (tmp_path / "db/migrations/0001_initial.py").touch()
 
-    assert [line.split(":")[0] for line in migration_packages(tmp_path)] == ["db/migrations"]
+    assert [line.split(": ")[0] for line in migration_packages(tmp_path)] == ["db/migrations/0001_initial.py:1"]
 
 
 def test_launchpad_and_tooling_directories_are_not_scanned(tmp_path):

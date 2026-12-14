@@ -7,8 +7,9 @@ before a deploy with ``python manage.py config_check --env-file <path>``.
 """
 
 from building_blocks.config import ALL_ENVIRONMENTS as ALL
-from building_blocks.config import URL, RedisURL, Setting, declare
+from building_blocks.config import URL, Choices, RedisURL, Setting, declare
 from building_blocks.tasks import DEFAULT_VISIBILITY_TIMEOUT, MIN_VISIBILITY_TIMEOUT
+from mulearnbackend import celery_schedules
 
 declare(
     Setting("MULEARN_ENV", str, default="local"),
@@ -18,6 +19,8 @@ declare(
     Setting("ALLOWED_HOSTS", list[str], required_in=ALL),
     Setting("SYSTEM_ADMIN_ID", str, required_in=ALL),
     Setting("DRAIN_FLAG_PATH", str, default="/tmp/mulearn-drain"),
+    # The X-Health-Token /healthz/deps requires. Unset or blank, /healthz/deps answers 404.
+    Setting("HEALTH_DEPS_TOKEN", str, default=None, secret=True),
     Setting("ENABLE_SWAGGER", bool, default=False),
     # @command raises on a cross-module transaction when on, and logs and counts when off.
     # Unset means DEBUG (building_blocks/persistence/command.py).
@@ -39,7 +42,7 @@ declare(
     # Logging
     Setting("LOGGER_DIR_PATH", str, required_in=ALL),
     Setting("LOG_LEVEL", str, default="WARNING"),
-    Setting("LOG_FORMAT", str, default="text"),
+    Setting("LOG_FORMAT", Choices({"text", "json"}), default="text"),
     # Statements slower than this many milliseconds are logged at WARNING; 0 logs every statement.
     Setting("SLOW_QUERY_MS", int, default=200, minimum=0),
     # Email
@@ -73,8 +76,8 @@ declare(
     Setting("NOTIFICATION_UNREAD_COUNT_CACHE_TTL", int, default=60),
     Setting("FIREBASE_CREDENTIALS", str, default="", secret=True),
     Setting("PUSH_ENABLED", bool, default=True),
-    # Celery beat
-    Setting("BEAT_SCHEDULES", str, default="all"),
+    # Celery beat: all, none or schedule names from SCHEDULES in mulearnbackend/celery_schedules.py.
+    Setting("BEAT_SCHEDULES", str, default="all", check=celery_schedules.validate),
     # Celery broker. Seconds before Redis delivers an unacknowledged message again; it must exceed the
     # longest task time limit (building_blocks/tasks.py).
     Setting("CELERY_VISIBILITY_TIMEOUT", int, default=DEFAULT_VISIBILITY_TIMEOUT, minimum=MIN_VISIBILITY_TIMEOUT),

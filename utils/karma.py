@@ -2,6 +2,7 @@ import uuid
 from db.task import KarmaActivityLog, TaskList, Wallet
 from db.user import User
 from utils.utils import DateTimeUtils
+from django.db import transaction
 from django.db.models import F
 
 
@@ -138,7 +139,13 @@ def add_karma(
 def remove_karma(
     user_id: str | list[str], hashtag: str, karma: int | None = None, removed_by: str | None = None
 ):
-    """Reverse karma awarded for a given hashtag (e.g. on report deletion)."""
+    """Reverse karma awarded for a given hashtag (e.g. on report deletion).
+
+    Each user's latest award row for the task is deleted, and only users whose row this call
+    deleted are debited and notified: a user who never had the award, or whose award an
+    earlier call already removed, keeps their karma. The deletes and the debit are one
+    transaction, and the notifications are sent only if it commits.
+    """
     from api.notification.types import NotificationType
 
     task = TaskList.objects.filter(hashtag=hashtag).first()
@@ -149,21 +156,29 @@ def remove_karma(
     user_ids = user_id if isinstance(user_id, list) else [user_id]
     if User.objects.filter(id__in=user_ids).count() != len(user_ids):
         return False
-    for uid in user_ids:
-        latest = (
-            KarmaActivityLog.objects.filter(user_id=uid, task=task)
-            .order_by("-created_at")
-            .first()
-        )
-        if latest:
-            kal_id = latest.id
-            latest.delete()
-            notify_karma_change(
-                NotificationType.KARMA_REMOVED, uid, removed_by, task.title, karma, kal_id
+    with transaction.atomic():
+        removed = []
+        for uid in user_ids:
+            latest = (
+                KarmaActivityLog.objects.filter(user_id=uid, task=task)
+                .order_by("-created_at")
+                .first()
             )
-    Wallet.objects.filter(user_id__in=user_ids).update(
-        karma=F("karma") - karma,
-        karma_last_updated_at=DateTimeUtils.get_current_utc_time(),
-        updated_at=DateTimeUtils.get_current_utc_time(),
-    )
+            if latest is None:
+                continue
+            # Nothing is deleted when a concurrent call removed the same row first; that call debits.
+            deleted, _ = KarmaActivityLog.objects.filter(id=latest.id).delete()
+            if not deleted:
+                continue
+            removed.append(uid)
+            # dispatch() writes the notification only after the transaction commits.
+            notify_karma_change(
+                NotificationType.KARMA_REMOVED, uid, removed_by, task.title, karma, latest.id
+            )
+        if removed:
+            Wallet.objects.filter(user_id__in=removed).update(
+                karma=F("karma") - karma,
+                karma_last_updated_at=DateTimeUtils.get_current_utc_time(),
+                updated_at=DateTimeUtils.get_current_utc_time(),
+            )
     return True

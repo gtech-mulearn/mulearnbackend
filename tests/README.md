@@ -2,11 +2,13 @@
 
 Run tests with `scripts/test.sh` (or `scripts\test.ps1`), never with `pytest` directly. Setup and troubleshooting are in [DEVELOPMENT.md](../DEVELOPMENT.md#run-the-tests).
 
+Every run starts with the test-database guard: `pytest.ini` loads `db_guard_plugin.py`, which refuses any database but SQLite or a local `test_` database before Django starts, even with `--noconftest`.
+
 ## The two tiers
 
 | Tier | Command | Database |
 |---|---|---|
-| Unit | `scripts/test.sh tests/ building_blocks/` | In-memory SQLite, with none of the schema's tables |
+| Unit | `scripts/test.sh tests/ building_blocks/ modules/` (what CI runs) | In-memory SQLite, with none of the schema's tables |
 | MySQL | `scripts/test.sh --mysql` (every test marked `mysql`, anywhere in the repository) | `test_mulearn`, loaded from `schema/latest.sql` |
 
 CI runs the unit tier in `ci / unit`, and the MySQL tier on MySQL 8.0 and 8.4 in `ci / mysql`.

@@ -1,5 +1,5 @@
 {
- "source": {"file": "schema/latest.sql", "sha256": "0338e7e2db240bca7993d1005aebe7df407b4445f0617bcb26fd33983e7b03fb"},
+ "source": {"file": "schema/latest.sql", "sha256": "3132c9fe2162f0b04bd61160ca05a38d650e039bde04919d1f4eb63b13d6dd4b"},
  "tables": {
   "achievement": {
    "columns": {
@@ -4548,6 +4548,7 @@
     "is_public": {"collation": null, "data_type": "tinyint", "default": "0", "max_length": null, "nullable": false, "type": "tinyint(1)"},
     "is_userterms_approved": {"collation": null, "data_type": "tinyint", "default": "0", "max_length": null, "nullable": false, "type": "tinyint(1)"},
     "last_persona_switched_at": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": true, "type": "datetime"},
+    "preferred_mentor_tier": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 30, "nullable": true, "type": "varchar(30)"},
     "updated_at": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": false, "type": "datetime"},
     "updated_by": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": false, "type": "varchar(36)"},
     "user_id": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": false, "type": "varchar(36)"}

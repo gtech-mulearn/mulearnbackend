@@ -8,7 +8,7 @@ import pytest
 from django.core.exceptions import ImproperlyConfigured
 
 from building_blocks import config
-from building_blocks.config import URL, ConfigError, Setting
+from building_blocks.config import URL, Choices, ConfigError, Setting
 
 ROOT = Path(__file__).resolve().parents[2]
 SETTINGS = ROOT / "mulearnbackend" / "settings.py"
@@ -56,6 +56,56 @@ def test_ints_lists_urls_and_strings_are_parsed():
 def test_invalid_values_are_refused(kind, raw):
     with pytest.raises(ConfigError, match="VALUE"):
         config.parse(Setting("VALUE", kind), raw)
+
+
+@pytest.mark.parametrize(("raw", "parsed"), [("json", "json"), ("JSON", "json"), (" Text ", "text")])
+def test_a_choice_is_matched_without_case_and_parsed_to_lower_case(raw, parsed):
+    assert config.parse(Setting("LOG_FORMAT", Choices({"text", "JSON"})), raw) == parsed
+
+
+@pytest.mark.parametrize("raw", ["xml", "", "json,text"])
+def test_a_value_outside_the_choices_is_refused(raw):
+    with pytest.raises(ConfigError) as error:
+        config.parse(Setting("LOG_FORMAT", Choices({"text", "json"})), raw)
+
+    assert str(error.value) == f"LOG_FORMAT must be one of json, text, not {raw!r}."
+
+
+def test_a_secret_choice_isnt_shown():
+    with pytest.raises(ConfigError) as error:
+        config.parse(Setting("MODE", Choices({"a", "b"}), secret=True), "sk_live_1")
+
+    assert "sk_live" not in str(error.value)
+
+
+def test_a_check_message_is_reported_with_the_parsed_value(declared):
+    seen = []
+
+    def check(value):
+        seen.append(value)
+        return None if value <= 10 else f"LIMIT must be 10 or less, not {value}."
+
+    declared(Setting("LIMIT", int, check=check))
+
+    assert config.problems(source(LIMIT="5"), "local") == []
+    assert config.problems(source(LIMIT=" 11 "), "local") == ["LIMIT must be 10 or less, not 11."]
+    assert seen == [5, 11]
+
+
+def test_a_check_runs_only_on_a_value_that_parsed(declared):
+    def check(value):
+        raise AssertionError("not reached")
+
+    declared(Setting("LIMIT", int, check=check), Setting("OTHER", str, check=check))
+
+    assert config.problems(source(LIMIT="many"), "local") == ["LIMIT must be a whole number, not 'many'."]
+
+
+def test_raise_if_invalid_includes_check_messages(declared):
+    declared(Setting("NAME", str, check=lambda value: "NAME is wrong." if value == "bad" else None))
+
+    with pytest.raises(ImproperlyConfigured, match="NAME is wrong."):
+        config.raise_if_invalid(source(NAME="bad"))
 
 
 def test_an_empty_url_means_not_configured():

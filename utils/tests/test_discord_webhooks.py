@@ -3,7 +3,7 @@ Unit tests for DiscordWebhooks: bulk role syncs are chunked under Discord's 2,00
 message limit, and a rejected or failed post is reported instead of dropped. No database, no
 network: requests.post, time.sleep and the webhook URL are patched.
 
-    pytest --noconftest utils/tests/test_discord_webhooks.py
+    scripts/test.sh utils/tests/test_discord_webhooks.py
 """
 import uuid
 from unittest import mock

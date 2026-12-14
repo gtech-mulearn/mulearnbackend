@@ -18,6 +18,7 @@
     "joined": "<datetime>",
     "mobile": null,
     "muid": "info-person@mulearn",
+    "preferred_mentor_tier": null,
     "profile_pic": null,
     "roles": [
       "Student"

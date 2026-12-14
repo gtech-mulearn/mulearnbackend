@@ -30,6 +30,7 @@
     },
     "lead_enabler_verified": false,
     "level": null,
+    "max_interest_groups": 3,
     "muid": "profile-person@mulearn",
     "org_district_id": null,
     "percentile": 100.0,
