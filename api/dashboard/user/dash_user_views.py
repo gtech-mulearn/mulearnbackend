@@ -43,7 +43,8 @@ class UserInfoAPI(APIView):
     def get(self, request):
         user_muid = JWTUtils.fetch_muid(request)
         user = (
-            User.objects.prefetch_related(
+            User.objects.select_related("user_settings_user")
+            .prefetch_related(
                 "user_domains", "user_endgoals", "user_role_link_user__role"
             )
             .filter(muid=user_muid)
