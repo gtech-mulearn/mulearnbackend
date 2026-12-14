@@ -437,8 +437,11 @@ class MentorUpdateSerializer(serializers.ModelSerializer):
         ):
             raise serializers.ValidationError({'mentor_tier': CAMPUS_MENTOR_SELF_SERVICE_ERROR})
 
-        # If neither is in payload, nothing to validate
-        if 'mentor_tier' not in attrs and 'org' not in attrs:
+        # If neither is in payload, nothing to validate, unless this resubmits
+        # a REJECTED application: it turns PENDING again, so it must not
+        # duplicate another pending/approved application of the same tier.
+        resubmitting = bool(instance) and instance.status == MentorApplication.Status.REJECTED
+        if 'mentor_tier' not in attrs and 'org' not in attrs and not resubmitting:
             return attrs
 
         mentor_tier = attrs.get('mentor_tier', instance.mentor_tier if instance else None)
