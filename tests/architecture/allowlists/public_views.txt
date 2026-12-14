@@ -1,0 +1,8 @@
+# Every PublicAPIView subclass: the endpoints anyone may call without signing in (issue 0026,
+# docs/architecture/04-module-rules.md#authorization). One "dotted.module.path.ClassName: reason" line each,
+# for example:
+#
+#     modules.events.api.views.EventCalendarView: The event calendar is shown on the public website.
+#
+# tests/architecture/test_public_views.py fails when a PublicAPIView subclass is missing here, or a line
+# names a class that is no longer a PublicAPIView. Adding a line makes an endpoint public: review it as such.

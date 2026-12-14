@@ -16,6 +16,12 @@ import sys
 
 REQUIRED = 2
 CORE_PATHS = (
+    # The base views, the token validator they call, the public-view allowlist and the fitness test that
+    # enforces both decide who may call a new endpoint (issue 0026).
+    "building_blocks/api/",
+    "utils/token_validation.py",
+    "tests/architecture/allowlists/public_views.txt",
+    "tests/architecture/test_public_views.py",
     "building_blocks/authz/",
     "building_blocks/messaging/",
     "modules/contributions/",

@@ -18,6 +18,8 @@ def test_core_files_lists_only_the_files_under_a_core_path():
     files = [
         "building_blocks/authz/policy.py",
         "building_blocks/errors.py",
+        "building_blocks/api/authentication.py",
+        "building_blocks/api/views.py",
         "modules/contributions/domain.py",
         "modules/events/domain.py",
         "scripts/deploy.sh",
@@ -28,14 +30,20 @@ def test_core_files_lists_only_the_files_under_a_core_path():
 
     assert core_files(files) == [
         "building_blocks/authz/policy.py",
+        "building_blocks/api/authentication.py",
+        "building_blocks/api/views.py",
         "modules/contributions/domain.py",
         "scripts/deploy.sh",
         ".github/workflows/ci.yml",
     ]
 
 
-def test_the_core_paths_are_the_ones_issue_0029_names():
+def test_the_core_paths_are_the_ones_issue_0029_names_plus_the_api_access_layer():
     assert set(CORE_PATHS) == {
+        "building_blocks/api/",
+        "utils/token_validation.py",
+        "tests/architecture/allowlists/public_views.txt",
+        "tests/architecture/test_public_views.py",
         "building_blocks/authz/",
         "building_blocks/messaging/",
         "modules/contributions/",

@@ -1,7 +1,8 @@
 # Two approvals for core-review paths (issue 0029). A pull request into dev, staging or production
-# that touches building_blocks/authz/, building_blocks/messaging/, modules/contributions/,
-# modules/identity_access/, scripts/deploy.sh or .github/workflows/ needs two approvals. The
-# branch rulesets (.github/rulesets/) make the "two reviewers" check required.
+# that touches a path in scripts/two_reviewers.py's CORE_PATHS (the base views and what decides who may
+# call them, building_blocks/authz/, building_blocks/messaging/, modules/contributions/,
+# modules/identity_access/, scripts/deploy.sh, .github/workflows/) needs two approvals. The branch rulesets (.github/rulesets/) make the
+# "two reviewers" check required.
 name: two-reviewers
 
 on:
