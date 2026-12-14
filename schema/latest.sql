@@ -3711,3 +3711,12 @@ CREATE TABLE IF NOT EXISTS `idempotency_record` (
   PRIMARY KEY (`scope`, `idem_key`),
   KEY `idx_idempotency_record_expires_at` (`expires_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+SET @sql = IF(
+  (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user_settings' AND COLUMN_NAME = 'preferred_mentor_tier') = 0,
+  'ALTER TABLE `user_settings` ADD COLUMN `preferred_mentor_tier` VARCHAR(30) NULL DEFAULT NULL, ALGORITHM=INSTANT',
+  'SELECT ''user_settings.preferred_mentor_tier already exists'' AS status'
+);
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;

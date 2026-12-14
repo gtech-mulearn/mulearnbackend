@@ -632,10 +632,3 @@ column = "is_current"
 kind = "nullability"
 detail = "model null=False, column NULL"
 owner = "interns"
-
-[[model]]
-table = "user_settings"
-column = "preferred_mentor_tier"
-kind = "missing_column"
-detail = "db.UserSettings.preferred_mentor_tier"
-owner = "people"
