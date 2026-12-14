@@ -152,5 +152,9 @@ class BroadcastNotificationWriteSerializer(serializers.ModelSerializer):
 class AdminBroadcastDispatchSerializer(serializers.Serializer):
     title           = serializers.CharField(max_length=100)
     description     = serializers.CharField(max_length=300)
-    redirect_url    = serializers.CharField(max_length=255, required=False, allow_null=True)
+    # 100, not 255: a send to everyone (at or over
+    # NOTIFICATION_BROADCAST_THRESHOLD recipients) stores the link in
+    # broadcast_notification.url, a varchar(100), and editing it later is
+    # already held to 100 (BroadcastNotificationWriteSerializer).
+    redirect_url    = serializers.CharField(max_length=100, required=False, allow_null=True)
     expires_in_days = serializers.IntegerField(required=False, min_value=1, max_value=90)
