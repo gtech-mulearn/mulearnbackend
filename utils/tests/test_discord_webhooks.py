@@ -5,7 +5,6 @@ network: requests.post, time.sleep and the webhook URL are patched.
 
     scripts/test.sh utils/tests/test_discord_webhooks.py
 """
-
 import uuid
 from unittest import mock
 
@@ -30,9 +29,7 @@ def _response(status, *, json_body=None, headers=None, text=""):
 
 @pytest.fixture
 def post(monkeypatch):
-    monkeypatch.setattr(
-        webhook_utils, "config", lambda key, default=None: URL if key == "DISCORD_WEBHOOK_LINK" else default
-    )
+    monkeypatch.setattr(webhook_utils, "config", lambda key, default=None: URL if key == "DISCORD_WEBHOOK_LINK" else default)
     sleeps = []
     monkeypatch.setattr(webhook_utils.time, "sleep", sleeps.append)
     fake = mock.Mock(return_value=_response(204))
@@ -54,13 +51,13 @@ def test_two_hundred_users_go_out_in_five_messages_under_the_limit(post):
     assert len(contents) == 200 // BULK_ROLE_CHUNK == 5
     assert all(len(c) <= DISCORD_LIMIT for c in contents)
     sent = [i for c in contents for i in c.split("<|=|>")[3].split(",")]
-    assert sent == ids  # every id once, in order
+    assert sent == ids                                       # every id once, in order
     assert all(c.startswith("bulk-role<|=|>update<|=|>Campus Lead<|=|>") for c in contents)
 
 
 def test_a_long_role_title_still_fits(post):
     ids = [str(uuid.uuid4()) for _ in range(BULK_ROLE_CHUNK)]
-    DiscordWebhooks.bulk_role_updates("delete", "R" * 75, ids)  # role.title is at most 75 characters
+    DiscordWebhooks.bulk_role_updates("delete", "R" * 75, ids)   # role.title is at most 75 characters
     assert len(_contents(post)[0]) <= DISCORD_LIMIT
 
 
@@ -77,16 +74,12 @@ def test_one_rejected_chunk_makes_the_result_false_but_the_rest_are_sent(post):
     assert post.call_count == 3
 
 
-@pytest.mark.parametrize(
-    "retry_kwargs, expected_sleep",
-    [
-        ({"json_body": {"retry_after": 0.75}}, 0.75),
-        ({"headers": {"Retry-After": "2"}}, 2.0),
-        ({}, 1.0),
-        ({"json_body": {"retry_after": 30}}, 5.0),  # capped: this runs on the request thread
-    ],
-    ids=["json", "header", "default", "capped"],
-)
+@pytest.mark.parametrize("retry_kwargs, expected_sleep", [
+    ({"json_body": {"retry_after": 0.75}}, 0.75),
+    ({"headers": {"Retry-After": "2"}}, 2.0),
+    ({}, 1.0),
+    ({"json_body": {"retry_after": 30}}, 5.0),                 # capped: this runs on the request thread
+], ids=["json", "header", "default", "capped"])
 def test_rate_limit_is_retried_after_a_bounded_wait(post, retry_kwargs, expected_sleep):
     post.side_effect = [_response(429, **retry_kwargs), _response(204)]
 

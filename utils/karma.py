@@ -1,11 +1,9 @@
 import uuid
-
-from django.db import transaction
-from django.db.models import F
-
 from db.task import KarmaActivityLog, TaskList, Wallet
 from db.user import User
 from utils.utils import DateTimeUtils
+from django.db import transaction
+from django.db.models import F
 
 
 def notify_karma_change(notif_type, recipient_id, actor_id, task_title, karma, kal_id, entity_type=None):
@@ -26,18 +24,22 @@ def notify_karma_change(notif_type, recipient_id, actor_id, task_title, karma, k
     entity_type: the table kal_id belongs to. None means karma_activity_log
     (derived from notif_type); intern karma passes intern_karma_activity_log.
     """
-    from api.notification.audience import Audience
     from api.notification.service import NotificationService
+    from api.notification.audience import Audience
 
-    effective_actor = str(actor_id) if actor_id and str(actor_id) != str(recipient_id) else None
+    effective_actor = (
+        str(actor_id)
+        if actor_id and str(actor_id) != str(recipient_id)
+        else None
+    )
     NotificationService.dispatch(
-        notif_type=notif_type,
-        audience=Audience.user(str(recipient_id)),
-        context={"karma": karma, "reason": task_title},
-        entity_id=str(kal_id),
-        entity_type=entity_type,
-        occurrence="1",
-        actor_id=effective_actor,
+        notif_type = notif_type,
+        audience   = Audience.user(str(recipient_id)),
+        context    = {"karma": karma, "reason": task_title},
+        entity_id  = str(kal_id),
+        entity_type = entity_type,
+        occurrence = "1",
+        actor_id   = effective_actor,
     )
 
 
@@ -58,7 +60,9 @@ def change_wallet_karma(user_id, karma, actor_id):
     )
 
 
-def add_karma(user_id: str | list[str], hashtag: str, approved_by: str, karma: int | None = None):
+def add_karma(
+    user_id: str | list[str], hashtag: str, approved_by: str, karma: int | None = None
+):
     from api.notification.types import NotificationType
 
     task = TaskList.objects.filter(hashtag=hashtag).first()
@@ -98,7 +102,9 @@ def add_karma(user_id: str | list[str], hashtag: str, approved_by: str, karma: i
             updated_at=DateTimeUtils.get_current_utc_time(),
         )
         for row in kal_rows:
-            notify_karma_change(NotificationType.KARMA_AWARDED, row.user_id, approved_by, task.title, karma, row.id)
+            notify_karma_change(
+                NotificationType.KARMA_AWARDED, row.user_id, approved_by, task.title, karma, row.id
+            )
     else:
         if not User.objects.filter(id=user_id).exists():
             return False
@@ -124,11 +130,15 @@ def add_karma(user_id: str | list[str], hashtag: str, approved_by: str, karma: i
         wallet.updated_at = DateTimeUtils.get_current_utc_time()
         wallet.save()
 
-        notify_karma_change(NotificationType.KARMA_AWARDED, user_id, approved_by, task.title, karma, kal.id)
+        notify_karma_change(
+            NotificationType.KARMA_AWARDED, user_id, approved_by, task.title, karma, kal.id
+        )
     return True
 
 
-def remove_karma(user_id: str | list[str], hashtag: str, karma: int | None = None, removed_by: str | None = None):
+def remove_karma(
+    user_id: str | list[str], hashtag: str, karma: int | None = None, removed_by: str | None = None
+):
     """Reverse karma awarded for a given hashtag (e.g. on report deletion).
 
     Each user's latest award row for the task is deleted, and only users whose row this call
@@ -149,7 +159,11 @@ def remove_karma(user_id: str | list[str], hashtag: str, karma: int | None = Non
     with transaction.atomic():
         removed = []
         for uid in user_ids:
-            latest = KarmaActivityLog.objects.filter(user_id=uid, task=task).order_by("-created_at").first()
+            latest = (
+                KarmaActivityLog.objects.filter(user_id=uid, task=task)
+                .order_by("-created_at")
+                .first()
+            )
             if latest is None:
                 continue
             # Nothing is deleted when a concurrent call removed the same row first; that call debits.
@@ -158,7 +172,9 @@ def remove_karma(user_id: str | list[str], hashtag: str, karma: int | None = Non
                 continue
             removed.append(uid)
             # dispatch() writes the notification only after the transaction commits.
-            notify_karma_change(NotificationType.KARMA_REMOVED, uid, removed_by, task.title, karma, latest.id)
+            notify_karma_change(
+                NotificationType.KARMA_REMOVED, uid, removed_by, task.title, karma, latest.id
+            )
         if removed:
             Wallet.objects.filter(user_id__in=removed).update(
                 karma=F("karma") - karma,

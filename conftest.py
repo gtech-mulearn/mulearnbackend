@@ -9,7 +9,6 @@ which runs before Django starts and before this file is imported.
 On the MySQL tier (scripts/test.sh --mysql), tests run against the test database as it
 was loaded from schema/latest.sql, and the system user is kept in place.
 """
-
 import os
 from pathlib import Path
 
