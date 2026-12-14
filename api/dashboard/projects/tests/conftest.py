@@ -46,7 +46,7 @@ def other_auth_client(other_user_fixture):
 @pytest.fixture
 def project_fixture(user_fixture):
     return Project.objects.create(
-        id="p-1", title="Demo", description="d",
+        id="5b0c9a2e-0d1f-4c3a-8e7b-000000000001", title="Demo", description="d",
         status="published", created_by=user_fixture, updated_by=user_fixture,
     )
 

@@ -11,6 +11,9 @@ from db.problem_statement import ProblemStatement, ProblemStatementInteraction
 from db.user import User
 from utils.types import RoleType
 
+# These tests write schema tables, so they run on the MySQL tier (tests/README.md).
+pytestmark = [pytest.mark.mysql, pytest.mark.django_db]
+
 BASE = "/api/v1/dashboard/problem-statements/"
 
 PAYLOAD = {
@@ -26,8 +29,21 @@ def make_user(uid):
     return User.objects.create(id=uid, full_name=uid, email=f"{uid}@pstest.invalid", muid=f"{uid}@mulearn")
 
 
+def grant_verified_roles(user, roles):
+    """Role checks read verified role links, not the token's roles claim (ade12752)."""
+    from db.user import Role, UserRoleLink
+    for title in roles:
+        role = Role.objects.filter(title=title).first() or Role.objects.create(
+            id=f"pstest-role-{title}"[:36], title=title, created_by=user, updated_by=user
+        )
+        UserRoleLink.objects.get_or_create(
+            user=user, role=role, defaults={"verified": True, "created_by": user}
+        )
+
+
 def client_for(user, roles=()):
     """Client with a real signed JWT, so role_required / fetch_user_id run for real."""
+    grant_verified_roles(user, roles)
     expiry = (timezone.now() + timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S%z")
     token = jwt.encode(
         {"id": user.id, "expiry": expiry, "roles": list(roles), "tokenType": "access"}, settings.SECRET_KEY, algorithm="HS256"
@@ -161,8 +177,10 @@ def test_company_user_cannot_use_admin_routes(world):
 
 
 def test_company_routes_need_company_role_and_own_company(world):
-    # a company owner whose token lacks the Company role
-    no_role = client_for(world["company_a"].company_user)
+    # a company owner with no verified Company role (roles come from verified links, not the token)
+    owner = make_user("norole_owner")
+    make_company(owner, "NoRole")
+    no_role = client_for(owner, [])
     assert no_role.get(BASE + "company/").status_code in (400, 403)
     # a co-admin / mentor (accepted link or not) has no company of their own
     assert world["learner"].post(BASE + "company/", PAYLOAD, format="json").status_code in (400, 403)

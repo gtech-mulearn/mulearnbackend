@@ -2,6 +2,9 @@ import pytest
 from rest_framework.test import APIClient
 from db.projects import Project
 
+# These tests write schema tables, so they run on the MySQL tier (tests/README.md).
+pytestmark = [pytest.mark.mysql, pytest.mark.django_db]
+
 
 @pytest.fixture
 def draft_project(user_fixture):
@@ -33,7 +36,7 @@ def test_list_by_muid_public_viewer_only_sees_published(other_auth_client, user_
 
 @pytest.mark.django_db
 def test_list_by_muid_includes_member_of_projects(other_auth_client, user_fixture, other_user_fixture, project_fixture):
-    # Created directly: the members route only matches UUID project ids, and the fixture id is "p-1".
+    # Created directly: the members route only matches UUID project ids.
     from db.projects import ProjectMember
     ProjectMember.objects.create(project=project_fixture, user=other_user_fixture, created_by=user_fixture)
     resp = other_auth_client.get(f"/api/v1/dashboard/projects/?muid={other_user_fixture.muid}")
