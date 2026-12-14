@@ -25,6 +25,7 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 from building_blocks.api import MuLearnAPIView, PublicAPIView
 from building_blocks.api.authentication import RequireToken, TokenAuthentication, TokenUser
 from building_blocks.api.checks import check_token_validator
+from building_blocks.api.views import check_access_rule
 from building_blocks.observability import context
 
 factory = APIRequestFactory()
@@ -34,7 +35,14 @@ REQUEST_ID = "req_0123456789abcdef0123456789abcdef"
 
 def token(*, user_id=USER_ID, expires_in=3600, key=None, **extra):
     expiry = datetime.now(timezone.utc) + timedelta(seconds=expires_in)
-    payload = {"id": user_id, "muid": "asha@mulearn", "roles": [], "expiry": expiry.strftime("%Y-%m-%d %H:%M:%S%z")}
+    # A main access token: the validator refuses other token families (utils/permission.py check_token_family).
+    payload = {
+        "id": user_id,
+        "muid": "asha@mulearn",
+        "roles": [],
+        "tokenType": "access",
+        "expiry": expiry.strftime("%Y-%m-%d %H:%M:%S%z"),
+    }
     payload.update(extra)
     return jwt.encode(payload, key or settings.SECRET_KEY, algorithm="HS256")
 
@@ -91,6 +99,19 @@ def test_a_malformed_header_gets_a_legacy_token_failure(authorization):
 
 def test_an_expired_token_gets_the_legacy_token_failure():
     response = call(Profile, f"Bearer {token(expires_in=-60)}")
+
+    assert response.status_code == 403
+    assert response.data == legacy_failure("Token Expired or Invalid")
+
+
+@pytest.mark.parametrize(
+    "claims",
+    [{"tokenType": "refresh"}, {"tokenType": None}, {"user_type": "company"}],
+    ids=["refresh token", "no token type", "Launchpad token"],
+)
+def test_a_token_from_another_family_gets_the_legacy_token_failure(claims):
+    # Every family is signed with the same key: only a main access token may call a view.
+    response = call(Profile, f"Bearer {token(**claims)}")
 
     assert response.status_code == 403
     assert response.data == legacy_failure("Token Expired or Invalid")
@@ -253,6 +274,9 @@ GUARDED_METHODS = [
     "perform_authentication",
     "initial",
     "__init_subclass__",
+    "dispatch",
+    "initialize_request",
+    "permission_denied",
 ]
 
 
@@ -262,6 +286,33 @@ def test_a_view_cannot_redefine_how_access_is_checked(name):
         type("Sneaky", (MuLearnAPIView,), {name: lambda *args, **kwargs: None})
 
 
+@pytest.mark.parametrize("name", [n for n in GUARDED_METHODS if n != "__init_subclass__"])
+@pytest.mark.parametrize("base", [MuLearnAPIView, PublicAPIView], ids=["MuLearnAPIView", "PublicAPIView"])
+def test_a_mixin_earlier_in_the_mro_cannot_redefine_how_access_is_checked(base, name):
+    # The method is the mixin's, not the view's own, so it isn't in the view's __dict__ (review R1).
+    mixin = type("Mixin", (), {name: lambda *args, **kwargs: None})
+
+    with pytest.raises(ImproperlyConfigured, match=name):
+        type("Sneaky", (mixin, base), {"public_reason": "Checked for its mixin."})
+
+
+def test_a_mixin_that_skips_the_import_check_is_caught_by_the_rule_itself():
+    # A mixin's __init_subclass__ that doesn't call super() skips MuLearnAPIView's import check.
+    # The fitness test (tests/architecture/test_public_views.py) runs the rule on every subclass.
+    class Silencer:
+        def __init_subclass__(cls, **kwargs):
+            pass
+
+        def check_permissions(self, request):
+            return None
+
+    class Sneaky(Silencer, MuLearnAPIView):
+        permission_classes = [AllowAny]
+
+    with pytest.raises(ImproperlyConfigured):
+        check_access_rule(Sneaky)
+
+
 def test_a_view_cannot_switch_the_import_check_off():
     with pytest.raises(ImproperlyConfigured, match="PublicAPIView"):
 
@@ -269,7 +320,7 @@ def test_a_view_cannot_switch_the_import_check_off():
             permission_classes = [AllowAny]
 
             @classmethod
-            def _check_access_rule(cls):
+            def check_access_rule(cls):
                 return None
 
 

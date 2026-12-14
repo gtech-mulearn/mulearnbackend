@@ -16,8 +16,10 @@ import sys
 
 REQUIRED = 2
 CORE_PATHS = (
-    # The token authentication behind every new API view (issue 0026).
-    "building_blocks/api/authentication.py",
+    # The base views, their token authentication and the public-view allowlist decide who may call a new
+    # endpoint (issue 0026).
+    "building_blocks/api/",
+    "tests/architecture/allowlists/public_views.txt",
     "building_blocks/authz/",
     "building_blocks/messaging/",
     "modules/contributions/",

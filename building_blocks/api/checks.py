@@ -1,7 +1,9 @@
 """System check: settings.API_TOKEN_VALIDATOR names a function (issue 0026).
 
-Without it every token call to a MuLearnAPIView fails with a 500. The check makes a bad path fail at
-startup and in ``manage.py check`` instead. Registered in building_blocks/apps.py.
+Without it every token call to a MuLearnAPIView fails with a 500. The check makes a bad path fail in
+``manage.py check`` and ``runserver``, and the unit tier runs it against the project's settings
+(building_blocks/tests/test_api_views.py). daphne and gunicorn don't run system checks, so the unit tier
+is what keeps a bad path out of a deploy. Registered in building_blocks/apps.py.
 """
 
 from django.conf import settings

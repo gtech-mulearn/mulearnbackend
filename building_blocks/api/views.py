@@ -10,6 +10,8 @@ Throttling, renderers and parsers come from the project's REST_FRAMEWORK setting
 paginates: list endpoints add keyset pagination (docs/architecture/07-api-standards.md).
 """
 
+import inspect
+
 from django.core.exceptions import ImproperlyConfigured
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
@@ -18,7 +20,7 @@ from rest_framework.views import APIView
 from building_blocks.api.authentication import RequireToken, TokenAuthentication
 from building_blocks.observability.context import current_request_id
 
-# Methods a subclass may not redefine: together they decide who gets in.
+# Methods a subclass may not redefine, itself or through a mixin: together they decide who gets in.
 GUARDED_METHODS = (
     "get_permissions",
     "check_permissions",
@@ -26,6 +28,9 @@ GUARDED_METHODS = (
     "perform_authentication",
     "initial",
     "__init_subclass__",
+    "dispatch",
+    "initialize_request",
+    "permission_denied",
 )
 
 
@@ -35,14 +40,18 @@ def _is_public(cls) -> bool:
     return any(base.__module__ == __name__ and base.__qualname__ == "PublicAPIView" for base in cls.__mro__)
 
 
-def _check_access_rule(cls) -> None:
-    """The import-time check: an early, readable error. The rule itself is enforced on every request.
+def check_access_rule(cls) -> None:
+    """Raise ImproperlyConfigured if ``cls`` could let a caller in that the rule keeps out.
 
-    A module-level function, not a method, so a subclass can't redefine it.
+    Run at import by MuLearnAPIView.__init_subclass__, for an early, readable error, and on every
+    subclass by the fitness test (tests/architecture/test_public_views.py), which also catches a mixin
+    whose __init_subclass__ skips the import check. A module-level function, not a method, so a
+    subclass can't redefine it.
     """
     name = cls.__qualname__
     for method in GUARDED_METHODS:
-        if method in cls.__dict__:
+        # The attribute the MRO resolves to, so a mixin earlier in the MRO counts as a redefinition.
+        if inspect.getattr_static(cls, method) is not inspect.getattr_static(MuLearnAPIView, method):
             raise ImproperlyConfigured(f"{name} redefines {method}, which decides who may call it.")
     if list(cls.authentication_classes) != [TokenAuthentication]:
         raise ImproperlyConfigured(f"{name} changes authentication_classes: API views authenticate by token only.")
@@ -84,7 +93,7 @@ class MuLearnAPIView(APIView):
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
-        _check_access_rule(cls)
+        check_access_rule(cls)
 
     def get_authenticators(self):
         return [TokenAuthentication()]

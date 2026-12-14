@@ -1,4 +1,8 @@
-"""Fitness function: every PublicAPIView subclass is listed in allowlists/public_views.txt (issue 0026).
+"""Fitness functions for the base views (issue 0026).
+
+- Every PublicAPIView subclass is listed in allowlists/public_views.txt.
+- Every MuLearnAPIView subclass follows the access rule. The import check runs it too, but a mixin whose
+  __init_subclass__ doesn't call super() skips that check; this one can't be skipped.
 
 A public endpoint is a security decision, so each one is named, with its reason, in a file reviewers see
 change. The views are found by importing the root URLconf and every package under modules/, then
@@ -13,9 +17,12 @@ from pathlib import Path
 
 import pytest
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
+from rest_framework.permissions import AllowAny
 
 import modules
-from building_blocks.api import PublicAPIView
+from building_blocks.api import MuLearnAPIView, PublicAPIView
+from building_blocks.api.views import check_access_rule
 
 ROOT = Path(__file__).resolve().parents[2]
 ALLOWLIST = Path(__file__).resolve().parent / "allowlists" / "public_views.txt"
@@ -93,6 +100,40 @@ def public_views() -> set[str]:
     """
     import_views()
     return {f"{cls.__module__}.{cls.__qualname__}" for cls in _subclasses(PublicAPIView) if not is_test_code(cls)}
+
+
+def access_rule_problems(classes) -> list[str]:
+    """One line per class that breaks the access rule; empty when they all follow it."""
+    found = []
+    for cls in sorted(classes, key=lambda c: (c.__module__, c.__qualname__)):
+        try:
+            check_access_rule(cls)
+        except ImproperlyConfigured as error:
+            found.append(f"{cls.__module__}.{cls.__qualname__}: {error}")
+    return found
+
+
+def test_every_api_view_follows_the_access_rule():
+    import_views()
+    views = {cls for cls in _subclasses(MuLearnAPIView) if not is_test_code(cls)}
+
+    assert not access_rule_problems(views)
+
+
+def test_a_view_whose_mixin_skipped_the_import_check_is_reported():
+    class Silencer:
+        def __init_subclass__(cls, **kwargs):
+            pass  # no super(): MuLearnAPIView's import check never runs
+
+        def check_permissions(self, request):
+            return None
+
+    class Sneaky(Silencer, MuLearnAPIView):
+        permission_classes = [AllowAny]
+
+    reported = access_rule_problems({Sneaky})
+
+    assert len(reported) == 1 and "redefines check_permissions" in reported[0]
 
 
 def test_every_public_view_is_listed_with_a_reason():
