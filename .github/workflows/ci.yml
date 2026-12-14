@@ -128,6 +128,12 @@ jobs:
       # A literal, not a secret: the database exists only for this job and holds no real data.
       TEST_DB_PASSWORD: ci-only-password
       MYSQL_PWD: ci-only-password
+      # Set here, not left to scripts/test.sh's defaults, so changing a default can't silently change CI.
+      # TEST_DB_HOST and TEST_SYSTEM_ADMIN_ID are what scripts/test.sh reads; SYSTEM_ADMIN_ID is the
+      # system user scripts/seed-system-user.sql creates, for the steps that run outside the script.
+      TEST_DB_HOST: 127.0.0.1
+      TEST_SYSTEM_ADMIN_ID: 00000000-0000-4000-8000-000000000001
+      SYSTEM_ADMIN_ID: 00000000-0000-4000-8000-000000000001
     steps:
       - uses: actions/checkout@v4
 
@@ -175,7 +181,6 @@ jobs:
           DATABASE_NAME: test_mulearn
           DATABASE_USER: root
           DATABASE_PASSWORD: ci-only-password
-          SYSTEM_ADMIN_ID: 00000000-0000-4000-8000-000000000001
         run: |
           mkdir -p logs
           python manage.py schema_drift --export schema/latest.json

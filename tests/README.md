@@ -6,7 +6,7 @@ Run tests with `scripts/test.sh` (or `scripts\test.ps1`), never with `pytest` di
 
 | Tier | Command | Database |
 |---|---|---|
-| Unit | `scripts/test.sh tests/ building_blocks/` | In-memory SQLite, with none of the schema's tables |
+| Unit | `scripts/test.sh tests/ building_blocks/ modules/` (what CI runs) | In-memory SQLite, with none of the schema's tables |
 | MySQL | `scripts/test.sh --mysql` (every test marked `mysql`, anywhere in the repository) | `test_mulearn`, loaded from `schema/latest.sql` |
 
 CI runs the unit tier in `ci / unit`, and the MySQL tier on MySQL 8.0 and 8.4 in `ci / mysql`.
