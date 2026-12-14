@@ -1,11 +1,12 @@
 """Push endpoints changed for the app's Outreach tools.
 Run ONLY with the in-memory SQLite env (see test_push_logic.py)."""
-from datetime import datetime, timezone as dt_timezone
+from datetime import datetime, timedelta, timezone as dt_timezone
 from unittest import mock
 
 from django.test import override_settings
 from django.urls import resolve
 
+from api.notification.activity_log_view import ActivityLogAPI
 from api.notification.tests.helpers import grant_push, hit
 from api.push import fcm
 from api.push.views import (
@@ -28,6 +29,7 @@ from utils.tests.unmanaged_db import UnmanagedDbTestCase, make_user
 PREFS = "/api/v1/push/preferences/"
 ADMIN = "/api/v1/push/admin/"
 ADMIN_MODELS = [User, Role, UserRoleLink, DynamicRole, DynamicUser, SystemActionLog]
+CHUNK = "mu_celery.push_tasks.send_campaign_chunk.delay"
 
 
 class QuietHoursSwitchTests(UnmanagedDbTestCase):
@@ -205,3 +207,94 @@ class TestPushReasonTests(UnmanagedDbTestCase):
         self.assertFalse(r.data["hasError"], r.data)
         self.assertEqual(r.data["response"]["sent"], 1)
         self.assertNotIn("reason", r.data["response"])
+
+
+class ScheduledSendAuditTests(UnmanagedDbTestCase):
+    """Campaigns the scheduler starts are logged like Send now, marked
+    scheduled, so Sent history lists them."""
+
+    MODELS = ADMIN_MODELS + [PushCampaign]
+
+    def setUp(self):
+        super().setUp()
+        self.fellow = make_user("f1", {"Fellow": True})
+        make_user("a1", {"Admins": True})
+        past = datetime.now(dt_timezone.utc) - timedelta(minutes=1)
+        self.due = PushCampaign.objects.create(
+            id="c-due", title="Hackathon", body="B", audience={"type": "all"},
+            status="scheduled", scheduled_at=past, target_count=42, created_by=self.fellow,
+        )
+
+    def dispatch(self):
+        from mu_celery.push_tasks import dispatch_due_campaigns
+
+        with mock.patch(CHUNK) as delay:
+            dispatch_due_campaigns()
+        return delay
+
+    def sends(self):
+        return SystemActionLog.objects.filter(action_type="PUSH_CAMPAIGN_SEND")
+
+    def test_a_due_campaign_starts_and_is_logged_for_its_creator(self):
+        delay = self.dispatch()
+        delay.assert_called_once_with("c-due", None)
+        self.assertEqual(PushCampaign.objects.get(id="c-due").status, "sending")
+        row = self.sends().get()
+        self.assertEqual(row.actor_user_id, "f1")
+        self.assertEqual(row.entity_name, "push_campaign")
+        self.assertEqual(row.entity_id, "c-due")
+        self.assertIs(row.new_data["scheduled"], True)
+        self.assertEqual(row.new_data["_audit"]["audience_size"], 42)
+        self.assertEqual(row.new_data["_audit"]["title"], "Hackathon")
+
+    def test_sent_history_shows_the_scheduled_send(self):
+        self.dispatch()
+        r = hit(ActivityLogAPI, "get", "/api/v1/notification/activity-log/", "a1",
+                ["Admins"], {"action": "PUSH_CAMPAIGN_SEND"})
+        self.assertFalse(r.data["hasError"], r.data)
+        [item] = r.data["response"]["data"]
+        self.assertEqual(item["label"], "Sent push campaign")
+        self.assertEqual(item["actor"]["muid"], "f1@mulearn")
+        self.assertEqual(item["title"], "Hackathon")
+        self.assertEqual(item["new_data"], {"scheduled": True})
+        self.assertEqual(item["campaign"]["status"], "sending")
+
+    def test_a_second_run_logs_nothing_more(self):
+        self.dispatch()
+        self.dispatch()
+        self.assertEqual(self.sends().count(), 1)
+
+    def test_not_yet_due_and_already_claimed_are_left_alone(self):
+        PushCampaign.objects.filter(id="c-due").update(
+            scheduled_at=datetime.now(dt_timezone.utc) + timedelta(hours=1)
+        )
+        delay = self.dispatch()
+        delay.assert_not_called()
+        self.assertEqual(self.sends().count(), 0)
+
+    def test_a_campaign_without_a_creator_still_goes_out_unlogged(self):
+        PushCampaign.objects.filter(id="c-due").update(created_by=None)
+        delay = self.dispatch()
+        delay.assert_called_once_with("c-due", None)
+        self.assertEqual(self.sends().count(), 0)
+
+    def test_a_failed_log_rolls_the_start_back_and_the_others_go_on(self):
+        PushCampaign.objects.create(
+            id="c-two", title="Two", body="B", audience={"type": "all"}, status="scheduled",
+            scheduled_at=datetime.now(dt_timezone.utc) - timedelta(minutes=2),
+            created_by=self.fellow,
+        )
+        from api.notification import audit as audit_mod
+
+        real = audit_mod.record
+
+        def fail_for_due(spec, **kw):
+            if kw["entity_id"] == "c-due":
+                raise RuntimeError("boom")
+            return real(spec, **kw)
+
+        with mock.patch("api.notification.audit.record", side_effect=fail_for_due):
+            delay = self.dispatch()
+        self.assertEqual(PushCampaign.objects.get(id="c-due").status, "scheduled")
+        self.assertEqual(PushCampaign.objects.get(id="c-two").status, "sending")
+        delay.assert_called_once_with("c-two", None)
