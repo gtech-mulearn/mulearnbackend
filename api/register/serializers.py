@@ -34,6 +34,7 @@ from db.user import (
     UserSettings,
 )
 from utils.exception import CustomException
+from utils.ig_members import invalidate_ig_list_cache
 from utils.types import OrganizationType, RoleType
 from utils.utils import DateTimeUtils, check_alumni_status
 from . import register_helper
@@ -444,6 +445,10 @@ class UserSerializer(serializers.ModelSerializer):
                     for ig in area_of_interest
                 }
             )
+            # bulk_create sends no post_save, so refresh the cached IG lists
+            # (their member counts) here. If signup is rolled back later
+            # (user.delete()), the post_delete receiver refreshes them again.
+            invalidate_ig_list_cache()
 
         return user
 

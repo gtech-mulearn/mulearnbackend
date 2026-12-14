@@ -8,6 +8,7 @@ class UtilsConfig(AppConfig):
     def ready(self):
         _connect_dynamic_access_signals()
         _connect_verified_roles_signals()
+        _connect_ig_list_signals()
 
 
 def _connect_dynamic_access_signals():
@@ -74,3 +75,31 @@ def _connect_verified_roles_signals():
                      dispatch_uid="verified_roles_role_old_title")
     post_save.connect(role_renamed, sender=Role, weak=False,
                       dispatch_uid="verified_roles_invalidate_role_rename")
+
+
+def _connect_ig_list_signals():
+    """
+    Keep the cached IG lists (utils.ig_members.cached_ig_list) in step with IG
+    membership: every IG in them carries a member count, which is the number
+    of active learner links. Joining and leaving save a learner link; deleting
+    a user or an IG removes their links through Django's cascade, which sends
+    post_delete for each (a signup rolled back by user.delete() included).
+    Mentor and lead links are not members, so they are ignored. bulk_create
+    and QuerySet.update send no signals: callers of those invalidate
+    themselves.
+    """
+    from django.db.models.signals import post_delete, post_save
+
+    from db.task import UserIgLink
+
+    def learner_link_changed(sender, instance, **kwargs):
+        if instance.assignment_type != UserIgLink.AssignmentType.LEARNER:
+            return
+        from utils.ig_members import invalidate_ig_list_cache
+        # Deferred to commit: a rolled-back join or delete changes nothing.
+        invalidate_ig_list_cache()
+
+    post_save.connect(learner_link_changed, sender=UserIgLink, weak=False,
+                      dispatch_uid="ig_list_invalidate_learner_link_save")
+    post_delete.connect(learner_link_changed, sender=UserIgLink, weak=False,
+                        dispatch_uid="ig_list_invalidate_learner_link_delete")
