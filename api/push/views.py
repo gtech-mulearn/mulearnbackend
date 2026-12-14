@@ -3,13 +3,16 @@
 
 Learner endpoints are cheap by design: device registration is one upsert and
 writes last_seen_at at most once an hour; nothing here sends a push inline.
-Admin endpoints need a verified team role (Admins, Fellows, Associates);
-changing engine settings needs a verified Admin.
+Admin endpoints require a verified Admin or a user/role granted the
+`Push Notifications` dynamic capability; changing engine settings needs a
+verified Admin.
 """
 from datetime import datetime, timedelta, timezone as dt_timezone
 
 from django.db import IntegrityError, transaction
 from django.db.models import Count, Q
+from drf_spectacular.utils import OpenApiParameter, extend_schema, inline_serializer
+from rest_framework import serializers
 from rest_framework.views import APIView
 
 from api.notification import audit
@@ -24,9 +27,14 @@ from db.push import (
     UserPushDevice,
     UserPushPreference,
 )
-from utils.permission import CustomizePermission, JWTUtils, verified_role_required
+from utils.permission import (
+    CustomizePermission,
+    JWTUtils,
+    capability_required,
+    verified_role_required,
+)
 from utils.response import CustomResponse
-from utils.types import TEAM_ROLES, RoleType
+from utils.types import ManagementType, OrganizationType, RoleType
 
 SEEN_WRITE_INTERVAL = timedelta(hours=1)
 PLATFORMS = {c.value for c in UserPushDevice.Platform}
@@ -200,7 +208,7 @@ class _ConfigError(Exception):
 class AdminConfigAPI(APIView):
     permission_classes = [CustomizePermission]
 
-    @verified_role_required(list(TEAM_ROLES))
+    @capability_required(ManagementType.PUSH_NOTIFICATIONS.value)
     def get(self, request):
         config = push_config.get_config()
         from api.notification.types import TYPE_META
@@ -325,12 +333,12 @@ def _route_ok(route):
 class AdminCampaignAPI(APIView):
     permission_classes = [CustomizePermission]
 
-    @verified_role_required(list(TEAM_ROLES))
+    @capability_required(ManagementType.PUSH_NOTIFICATIONS.value)
     def get(self, request):
         rows = PushCampaign.objects.select_related("created_by").order_by("-created_at")[:100]
         return _ok({"campaigns": [_campaign_dict(c) for c in rows]})
 
-    @verified_role_required(list(TEAM_ROLES))
+    @capability_required(ManagementType.PUSH_NOTIFICATIONS.value)
     def post(self, request):
         user_id = JWTUtils.fetch_user_id(request)
         d = request.data
@@ -387,7 +395,7 @@ class AdminCampaignAPI(APIView):
 class AdminCampaignActionAPI(APIView):
     permission_classes = [CustomizePermission]
 
-    @verified_role_required(list(TEAM_ROLES))
+    @capability_required(ManagementType.PUSH_NOTIFICATIONS.value)
     def post(self, request, campaign_id, action):
         user_id = JWTUtils.fetch_user_id(request)
         campaign = PushCampaign.objects.filter(id=campaign_id).first()
@@ -434,7 +442,7 @@ class AdminTestAPI(APIView):
 
     permission_classes = [CustomizePermission]
 
-    @verified_role_required(list(TEAM_ROLES))
+    @capability_required(ManagementType.PUSH_NOTIFICATIONS.value)
     def post(self, request):
         user_id = JWTUtils.fetch_user_id(request)
         title = (request.data.get("title") or "Test push").strip()[:100]
@@ -473,7 +481,7 @@ class AdminTestAPI(APIView):
 class AdminStatsAPI(APIView):
     permission_classes = [CustomizePermission]
 
-    @verified_role_required(list(TEAM_ROLES))
+    @capability_required(ManagementType.PUSH_NOTIFICATIONS.value)
     def get(self, request):
         days = min(max(int(request.query_params.get("days", 14) or 14), 1), 90)
         since = _now() - timedelta(days=days)
@@ -496,4 +504,140 @@ class AdminStatsAPI(APIView):
         )
         return _ok({
             "days": days, "devices": devices, "rows": list(rows), "variants": list(variants),
+        })
+
+
+def _slice_page(qs, page_index: int, per_page: int):
+    offset = (page_index - 1) * per_page
+    rows = list(qs[offset : offset + per_page + 1])
+    return rows[:per_page], len(rows) > per_page
+
+
+class AdminAudienceOptionsAPI(APIView):
+    """Paginated, searchable audience options scoped to Push Notifications access."""
+
+    permission_classes = [CustomizePermission]
+
+    @extend_schema(
+        tags=["Push"],
+        description=(
+            "Verified Admins and users granted the Push Notifications capability. "
+            "Searchable, paginated options for a campaign audience. `muids` "
+            "pages by keyset: pass the previous page's `nextCursor` as `after`."
+        ),
+        parameters=[
+            OpenApiParameter("type", str, required=True, enum=["roles", "igs", "colleges", "muids"]),
+            OpenApiParameter("search", str, description="Matches title/name, code, full name or muid."),
+            OpenApiParameter("pageIndex", int, description="1-based page (default 1)."),
+            OpenApiParameter("perPage", int, description="1-50 (default 25)."),
+            OpenApiParameter("after", str, description="muids only: the previous page's nextCursor."),
+        ],
+        responses={
+            200: inline_serializer(
+                name="PushAudienceOptionsResponse",
+                fields={
+                    "options": serializers.ListField(
+                        child=inline_serializer(
+                            name="PushAudienceOption",
+                            fields={"id": serializers.CharField(), "label": serializers.CharField()},
+                        )
+                    ),
+                    "pagination": inline_serializer(
+                        name="PushAudienceOptionsPagination",
+                        fields={
+                            "pageIndex": serializers.IntegerField(),
+                            "perPage": serializers.IntegerField(),
+                            "hasNext": serializers.BooleanField(),
+                            "nextCursor": serializers.CharField(allow_null=True),
+                        },
+                    ),
+                },
+            )
+        },
+    )
+    @capability_required(ManagementType.PUSH_NOTIFICATIONS.value)
+    def get(self, request):
+        from db.organization import Organization
+        from db.task import InterestGroup
+        from db.user import Role, User
+
+        kind = (request.query_params.get("type") or "").strip()
+        search = (request.query_params.get("search") or "").strip()
+        after = (request.query_params.get("after") or "").strip()
+        try:
+            page_index = max(int(request.query_params.get("pageIndex", 1) or 1), 1)
+        except ValueError:
+            page_index = 1
+        try:
+            per_page = min(max(int(request.query_params.get("perPage", 25) or 25), 1), 50)
+        except ValueError:
+            per_page = 25
+
+        next_cursor = None
+
+        if kind == "roles":
+            qs = Role.objects.all()
+            if search:
+                qs = qs.filter(title__icontains=search)
+            # Titles are not unique; the audience is by title, so list each once.
+            qs = qs.order_by("title").values_list("title", flat=True).distinct()
+            rows, has_next = _slice_page(qs, page_index, per_page)
+            options = [{"id": title, "label": title} for title in rows if title]
+        elif kind == "igs":
+            qs = InterestGroup.objects.all()
+            if search:
+                qs = qs.filter(name__icontains=search)
+            qs = qs.order_by("name", "id").values_list("id", "name")
+            rows, has_next = _slice_page(qs, page_index, per_page)
+            options = [{"id": str(row_id), "label": name} for row_id, name in rows if name]
+        elif kind == "colleges":
+            qs = Organization.objects.filter(org_type=OrganizationType.COLLEGE.value)
+            if search:
+                qs = qs.filter(Q(title__icontains=search) | Q(code__icontains=search))
+            qs = qs.order_by("title", "id").values_list("id", "title", "code")
+            rows, has_next = _slice_page(qs, page_index, per_page)
+            options = [
+                {
+                    "id": str(org_id),
+                    "label": f"{title} ({code})" if code else title,
+                }
+                for org_id, title, code in rows
+                if title
+            ]
+        elif kind == "muids":
+            # Keyset pagination on the unique indexed `muid` column avoids
+            # filesorts, COUNT(*), and deep OFFSET scans across 500k+ users.
+            qs = User.objects.filter(muid__isnull=False).exclude(muid="")
+            if search:
+                qs = qs.filter(Q(full_name__icontains=search) | Q(muid__icontains=search))
+            qs = qs.order_by("muid")
+            if after:
+                qs = qs.filter(muid__gt=after)
+                rows = list(qs.values_list("muid", "full_name")[: per_page + 1])
+                has_next = len(rows) > per_page
+                rows = rows[:per_page]
+            else:
+                rows, has_next = _slice_page(
+                    qs.values_list("muid", "full_name"), page_index, per_page
+                )
+            options = [
+                {
+                    "id": muid,
+                    "label": f"{full_name} ({muid})" if full_name else muid,
+                }
+                for muid, full_name in rows
+            ]
+            if has_next and options:
+                next_cursor = options[-1]["id"]
+        else:
+            return _fail("type must be one of roles, igs, colleges, muids.")
+
+        return _ok({
+            "options": options,
+            "pagination": {
+                "pageIndex": page_index,
+                "perPage": per_page,
+                "hasNext": has_next,
+                "nextCursor": next_cursor,
+            },
         })

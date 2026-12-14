@@ -6,6 +6,7 @@ from django.db import transaction
 from django.db.models import F, Sum, Q, Case, When, Value, CharField, Exists, OuterRef
 from rest_framework import serializers
 from rest_framework.serializers import ModelSerializer
+from api.leaderboard.boards import student_profile_rank
 from db.task import UserIgLvlLink
 from db.organization import UserOrganizationLink, District
 from db.task import (
@@ -18,8 +19,11 @@ from db.task import (
     UserLvlLink,
     UserIgLvlLink,
 )
+from db.intern import InternKarmaActivityLog
 from db.user import User, UserSettings, Socials, UserRoleLink
 from utils.exception import CustomException
+from utils.ig_limits import get_max_interest_groups, max_interest_groups_for_level
+from utils.ig_members import invalidate_ig_list_cache
 from utils.permission import JWTUtils
 from utils.types import (
     OrganizationType,
@@ -116,10 +120,16 @@ def get_karma_breakdown(user_id):
     def in_bucket(name):
         return [row for row in rows if row["bucket"] == name]
 
+    # Intern karma is logged in its own table (intern_karma_activity_log); the
+    # intern bucket above only holds rows written before that table existed.
+    intern_log_karma = (
+        InternKarmaActivityLog.objects.filter(user_id=user_id).aggregate(total=Sum("karma"))["total"] or 0
+    )
+
     return {
         "events": _rollup(in_bucket("event"), ("event_id", "event_title", "event_type")),
         "ig": _rollup(in_bucket("ig"), ("ig_id", "ig_name", "ig_code")),
-        "intern": {"karma": sum(row["karma"] or 0 for row in in_bucket("intern"))},
+        "intern": {"karma": sum(row["karma"] or 0 for row in in_bucket("intern")) + intern_log_karma},
         "general": _rollup(in_bucket("general"), ("category",)),
         # Level breakdown cross-cuts all the buckets above — it sums karma by the
         # difficulty level tagged on the task itself, independent of whether the
@@ -154,16 +164,12 @@ def get_active_user_count():
 
 
 def get_karma_rank(user, roles):
-    """
-    Rank of `user` by karma within their peer group (mentors, enablers, or
-    everyone else), or None when the user is not in that group.
+    """Use the student board position for eligible students and the existing peer rank otherwise."""
+    if user.exist_in_guild:
+        rank = student_profile_rank(user)
+        if rank is not None:
+            return rank
 
-    Ordering is karma desc, then wallet.updated_at desc, then created_at asc.
-    This used to load the user_id of every wallet at or above the user's karma
-    into Python and call list.index(); for a low-karma user that is most of the
-    wallet table. The same position is now computed by counting the wallets
-    that sort strictly ahead.
-    """
     wallet = user.wallet_user
     ahead = (
         Q(karma__gt=wallet.karma)
@@ -205,6 +211,7 @@ def get_karma_rank(user, roles):
 class UserProfileSerializer(serializers.ModelSerializer):
     joined = serializers.DateTimeField(source="created_at")
     level = serializers.CharField(source="user_lvl_link_user.level.name", default=None)
+    max_interest_groups = serializers.SerializerMethodField()
     grit = serializers.IntegerField(source="user_lvl_link_user.grit", default=None)
     is_public = serializers.BooleanField(
         source="user_settings_user.is_public", default=None
@@ -247,6 +254,7 @@ class UserProfileSerializer(serializers.ModelSerializer):
             "profile_pic",
             "cover_pic",
             "interest_groups",
+            "max_interest_groups",
             "is_public",
             "percentile",
         )
@@ -340,6 +348,12 @@ class UserProfileSerializer(serializers.ModelSerializer):
 
     def get_karma_distribution(self, obj):
         return get_karma_breakdown(obj.id)
+
+    def get_max_interest_groups(self, obj):
+        # Reuses the user's level row already loaded for the "level" field.
+        lvl_link = getattr(obj, "user_lvl_link_user", None)
+        level_order = lvl_link.level.level_order if lvl_link else None
+        return max_interest_groups_for_level(level_order)
 
     def get_interest_groups(self, obj):
         # The user's currently selected IGs, from the links the view prefetched.
@@ -622,9 +636,11 @@ class UserIgEditSerializer(serializers.ModelSerializer):
     )
 
     def validate_interest_group(self, value):
-        if len(value) > 3:
+        # Limit depends on the user's level (3, or 6 from level 5).
+        max_igs = get_max_interest_groups(self.instance.id)
+        if len(value) > max_igs:
             raise serializers.ValidationError(
-                "Cannot select more than 3 interest groups"
+                f"Cannot select more than {max_igs} interest groups"
             )
 
         unique_ids = {str(ig_id) for ig_id in value}
@@ -662,6 +678,10 @@ class UserIgEditSerializer(serializers.ModelSerializer):
                 for ig_data in ig_details
             ]
             UserIgLink.objects.bulk_create(user_ig_links)
+            # bulk_create sends no post_save, so refresh the cached IG lists
+            # (their member counts) here. The delete above is covered by the
+            # post_delete receiver in utils/apps.py.
+            invalidate_ig_list_cache()
 
             # Initialize IG levels (level 1) for the newly selected IGs, without
             # touching levels for IGs the user already had.

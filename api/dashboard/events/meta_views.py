@@ -15,16 +15,17 @@ from rest_framework import serializers as s
 
 
 # Fields loaded for an IG organiser/collaborator option.
-_IG_OPTION_FIELDS = ('id', 'name', 'code', 'cover_image_key', 'icon_image_key')
+_IG_OPTION_FIELDS = ('id', 'name', 'code')
 
 
 def _ig_options(queryset, limit=None):
     """
     IG dropdown entries with resolved image URLs, not raw storage keys.
     cover_image/icon_image are the model properties, which also cover images
-    uploaded before the R2 migration.
+    uploaded before the R2 migration. Images are loaded for all IGs at once.
     """
     qs = queryset.only(*_IG_OPTION_FIELDS)
+    igs = InterestGroup.prefetch_images(list(qs[:limit] if limit else qs))
     return [
         {
             'id': ig.id,
@@ -33,7 +34,7 @@ def _ig_options(queryset, limit=None):
             'cover_image': ig.cover_image,
             'icon_image': ig.icon_image,
         }
-        for ig in (qs[:limit] if limit else qs)
+        for ig in igs
     ]
 
 

@@ -8,6 +8,7 @@ from db.mentor import MentorshipSession
 from db.task import UserIgLink
 from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiTypes
 from . import serializers
+from utils.meeting_links import meeting_link_context
 
 class MentorSessionCreateAPI(APIView):
     authentication_classes = [CustomizePermission]
@@ -393,7 +394,12 @@ class AvailableSessionListAPI(APIView):
 
         page = list(paginated_queryset.get("queryset"))
         ig_map, org_map = serializers.SessionListSerializer.build_entity_maps(page)
-        serializer = serializers.SessionListSerializer(page, many=True, context={"ig_map": ig_map, "org_map": org_map})
+        # Every company session is listed to every user, so the meeting link is
+        # shown only for sessions the caller has joined, created or requested.
+        serializer = serializers.SessionListSerializer(
+            page, many=True,
+            context={"ig_map": ig_map, "org_map": org_map, **meeting_link_context(request, page)},
+        )
         return CustomResponse(
             response={
                 "data": serializer.data,

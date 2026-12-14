@@ -60,7 +60,13 @@ declare(
     Setting("QSEVERSE_BASE_URL", URL, required_in=ALL),
     Setting("QSEVERSE_API_KEY", str, required_in=ALL, secret=True),
     Setting("BACKEND_API_KEY", str, required_in=ALL, secret=True),
-    Setting("R2_PUBLIC_BASE_URL", URL, required_in=ALL),
+    # Images: the backend signs upload grants; the media worker stores and serves them (utils/media_grants.py).
+    Setting("MEDIA_GRANT_PRIVATE_KEY", str, required_in=ALL, secret=True),
+    Setting("MEDIA_GRANT_KEY_ID", str, required_in=ALL),
+    Setting("MEDIA_WORKER_URL", URL, required_in=ALL),
+    Setting("MEDIA_PUBLIC_BASE_URL", URL, required_in=ALL),
+    Setting("MEDIA_SERVICE_SECRET", str, required_in=ALL, secret=True),
+    Setting("MEDIA_CLEANUP_DRY_RUN", bool, default=True),
     # Notifications and push
     Setting("NOTIFICATION_DISPATCH_MODE", str, default="inline"),
     Setting("NOTIFICATION_BROADCAST_THRESHOLD", int, default=500),

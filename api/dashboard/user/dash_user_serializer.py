@@ -8,8 +8,10 @@ from rest_framework import serializers
 from db.company import Company
 from db.organization import Department, Organization, UserOrganizationLink
 from db.task import UserIgLink
-from db.user import Role, User, UserDomains, UserMentor, UserRoleLink
-from utils.permission import JWTUtils
+from db.user import Role, User, UserDomains, UserMentor, UserRoleLink, UserSettings
+from utils.ig_limits import DEFAULT_MAX_INTEREST_GROUPS, get_max_interest_groups
+from utils.ig_members import invalidate_ig_list_cache
+from utils.permission import JWTUtils, invalidate_verified_roles
 from utils.types import OrganizationType, RoleType
 from utils.utils import DateTimeUtils, check_alumni_status
 from db.user import DynamicRole, DynamicUser
@@ -45,6 +47,7 @@ class UserSerializer(serializers.ModelSerializer):
     user_domains = serializers.SerializerMethodField()
     user_endgoals = serializers.SerializerMethodField()
     company = serializers.SerializerMethodField()
+    preferred_mentor_tier = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -65,7 +68,17 @@ class UserSerializer(serializers.ModelSerializer):
             "interested_in_work",
             "interested_in_gig_work",
             "company",
+            "preferred_mentor_tier",
         ]
+
+    def get_preferred_mentor_tier(self, obj):
+        # The mentor type picked at signup (IG_MENTOR / COMPANY_MENTOR), or
+        # None. A preference only: the tiers the user holds are in
+        # mentor_application. Older accounts may have no settings row.
+        try:
+            return obj.user_settings_user.preferred_mentor_tier
+        except UserSettings.DoesNotExist:
+            return None
 
     # def get_interest_selected(self, obj):
     #     if not UserInterests.objects.filter(user=obj).exists():
@@ -228,6 +241,8 @@ class UserDetailsSerializer(serializers.ModelSerializer):
                 ]
                 existing_ig.delete()
                 UserIgLink.objects.bulk_create(new_ig)
+                # bulk_create sends no post_save: refresh the cached IG lists.
+                invalidate_ig_list_cache()
 
             return super().update(instance, validated_data)
 
@@ -452,11 +467,31 @@ class UserDetailsEditSerializer(serializers.ModelSerializer):
         ]
 
     def validate_interest_groups(self, interest_group_ids):
-        if len(interest_group_ids) > 3:
+        # Limit depends on the edited user's level (3, or 6 from level 5).
+        max_igs = (
+            get_max_interest_groups(self.instance.id)
+            if self.instance
+            else DEFAULT_MAX_INTEREST_GROUPS
+        )
+        if len(interest_group_ids) > max_igs:
             raise serializers.ValidationError(
-                "Cannot select more than 3 interest groups"
+                f"Cannot select more than {max_igs} interest groups"
             )
         return interest_group_ids
+
+    def validate_roles(self, role_ids):
+        # Intern and Intern Lead need a team and a tenure, which this form can't
+        # give, so it may keep or remove them but not add them.
+        if self.instance:
+            held = set(self.instance.user_role_link_user.values_list("role_id", flat=True))
+            added = set(map(str, role_ids)) - set(map(str, held))
+            if added and Role.objects.filter(
+                id__in=added, title__in=[RoleType.INTERN.value, RoleType.INTERN_LEAD.value]
+            ).exists():
+                raise serializers.ValidationError(
+                    "Intern and Intern Lead can't be added here. Use roles/user-role/ with a team and dates."
+                )
+        return role_ids
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
@@ -539,6 +574,11 @@ class UserDetailsEditSerializer(serializers.ModelSerializer):
                 )
 
             if isinstance(role_ids := validated_data.pop("roles", None), list):
+                intern_titles = [RoleType.INTERN.value, RoleType.INTERN_LEAD.value]
+                held_before = set(
+                    instance.user_role_link_user.filter(role__title__in=intern_titles)
+                    .values_list("role__title", flat=True)
+                )
                 instance.user_role_link_user.all().delete()
                 UserRoleLink.objects.bulk_create(
                     [
@@ -552,6 +592,9 @@ class UserDetailsEditSerializer(serializers.ModelSerializer):
                         for role_id in role_ids
                     ]
                 )
+                # bulk_create sends no signals: clear the user's cached roles.
+                invalidate_verified_roles(instance.id)
+                self._sync_intern_membership(instance, admin, held_before)
 
             if isinstance(
                 interest_group_ids := validated_data.pop("interest_groups", None), list
@@ -568,8 +611,30 @@ class UserDetailsEditSerializer(serializers.ModelSerializer):
                         for ig in interest_group_ids
                     ]
                 )
+                # bulk_create sends no post_save: refresh the cached IG lists.
+                invalidate_ig_list_cache()
 
             return super().update(instance, validated_data)
+
+    @staticmethod
+    def _sync_intern_membership(instance, admin, held_before):
+        """
+        Roles replaced here must move the intern's team membership too: losing Intern
+        ends it (like deactivating), losing only Intern Lead is recorded as a demotion.
+        Call inside the update transaction, after the new roles are written.
+        """
+        from utils.intern_permissions import deactivate_members, record_lead_removed
+        from utils.types import InternActorRole
+
+        held_now = set(
+            instance.user_role_link_user.filter(
+                role__title__in=[RoleType.INTERN.value, RoleType.INTERN_LEAD.value]
+            ).values_list("role__title", flat=True)
+        )
+        if RoleType.INTERN.value in held_before - held_now:
+            deactivate_members([instance.id], admin.id, role=InternActorRole.ADMIN.value)
+        elif RoleType.INTERN_LEAD.value in held_before - held_now:
+            record_lead_removed([instance.id], admin.id, role=InternActorRole.ADMIN.value)
 
 
 class UserOrgLinkSerializer(serializers.Serializer):
