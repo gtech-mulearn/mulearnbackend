@@ -12,7 +12,9 @@ from api.push import fcm
 from api.push.views import (
     AdminCampaignActionAPI,
     AdminCampaignDetailAPI,
+    AdminConfigAPI,
     AdminTestAPI,
+    GLOBAL_LIMITS,
     PreferenceAPI,
 )
 from db.mentor import SystemActionLog
@@ -298,3 +300,42 @@ class ScheduledSendAuditTests(UnmanagedDbTestCase):
         self.assertEqual(PushCampaign.objects.get(id="c-due").status, "scheduled")
         self.assertEqual(PushCampaign.objects.get(id="c-two").status, "sending")
         delay.assert_called_once_with("c-two", None)
+
+
+class ConfigLimitsTests(UnmanagedDbTestCase):
+    """The settings GET says which range PATCH accepts for each number."""
+
+    MODELS = ADMIN_MODELS + [PushConfig]
+
+    def setUp(self):
+        super().setUp()
+        make_user("a1", {"Admins": True})
+        make_user("f1", {"Fellow": True})
+        grant_push("f1")
+
+    def config(self, user="a1", roles=("Admins",)):
+        r = hit(AdminConfigAPI, "get", f"{ADMIN}config/", user, list(roles))
+        self.assertFalse(r.data["hasError"], r.data)
+        return r.data["response"]
+
+    def test_limits_are_the_ranges_patch_checks(self):
+        limits = self.config()["limits"]
+        self.assertEqual(limits, {k: [lo, hi] for k, (lo, hi) in GLOBAL_LIMITS.items()})
+        self.assertEqual(limits["daily_cap"], [0, 50])
+        self.assertEqual(limits["nudge_window_end"], [1, 24])
+
+    def test_every_limit_names_a_global_setting(self):
+        response = self.config()
+        self.assertLessEqual(set(response["limits"]), set(response["global"]))
+
+    def test_a_granted_reader_gets_the_limits_too(self):
+        self.assertIn("limits", self.config("f1", ["Fellow"]))
+
+    def test_the_bounds_are_the_ones_enforced(self):
+        lo, hi = self.config()["limits"]["daily_cap"]
+        ok = hit(AdminConfigAPI, "patch", f"{ADMIN}config/", "a1", ["Admins"],
+                 {"global": {"daily_cap": hi}})
+        self.assertFalse(ok.data["hasError"], ok.data)
+        over = hit(AdminConfigAPI, "patch", f"{ADMIN}config/", "a1", ["Admins"],
+                   {"global": {"daily_cap": hi + 1}})
+        self.assertTrue(over.data["hasError"])

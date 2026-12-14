@@ -241,6 +241,9 @@ class AdminConfigAPI(APIView):
             "global": config["global"],
             "rules": config["rules"],
             "types": types,
+            # The range PATCH accepts for each numeric global setting, so
+            # editors bound their inputs by the same rule the server checks.
+            "limits": {k: [lo, hi] for k, (lo, hi) in GLOBAL_LIMITS.items()},
         })
 
     @verified_role_required([RoleType.ADMIN.value])
