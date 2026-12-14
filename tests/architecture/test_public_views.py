@@ -60,9 +60,10 @@ def problems(public_views: set[str], allowlist: dict[str, str]) -> list[str]:
 def is_test_code(cls: type) -> bool:
     """Whether ``cls`` is defined in a test file, judged by where its module's file is, not by its name.
 
-    Test files live in tests/ at the root, building_blocks/tests/ and modules/<module>/tests/ (the
-    layout in docs/architecture/04-module-rules.md). A class whose module has no file can't be placed,
-    so it counts as production code and must be listed.
+    New test files live in tests/ at the root, building_blocks/tests/ and modules/<module>/tests/ (the
+    layout in docs/architecture/04-module-rules.md). The legacy code also keeps them in api/**/tests/,
+    api/**/security_tests/ and in test_*.py files beside the code. A class whose module has no file
+    can't be placed, so it counts as production code and must be listed.
     """
     path = getattr(sys.modules.get(cls.__module__), "__file__", None)
     if path is None:
@@ -71,10 +72,11 @@ def is_test_code(cls: type) -> bool:
         parts = Path(path).resolve().relative_to(ROOT).parts
     except ValueError:
         return False  # outside the repository: not one of its test files
+    *directories, filename = parts
     return (
-        parts[:1] == ("tests",)
-        or parts[:2] == ("building_blocks", "tests")
-        or (parts[:1] == ("modules",) and len(parts) > 3 and parts[2] == "tests")
+        filename.startswith("test_")
+        or filename in {"tests.py", "conftest.py"}
+        or any(directory == "tests" or directory.endswith("_tests") for directory in directories)
     )
 
 
@@ -113,11 +115,14 @@ def access_rule_problems(classes) -> list[str]:
     return found
 
 
-def test_every_api_view_follows_the_access_rule():
+def api_views() -> set[type]:
+    """Every MuLearnAPIView subclass that isn't test code, public or not."""
     import_views()
-    views = {cls for cls in _subclasses(MuLearnAPIView) if not is_test_code(cls)}
+    return {cls for cls in _subclasses(MuLearnAPIView) if not is_test_code(cls)}
 
-    assert not access_rule_problems(views)
+
+def test_every_api_view_follows_the_access_rule():
+    assert not access_rule_problems(api_views())
 
 
 def test_a_view_whose_mixin_skipped_the_import_check_is_reported():
@@ -175,7 +180,7 @@ def test_a_class_listed_twice_is_refused():
 
 
 PLANTED = """
-from building_blocks.api import PublicAPIView
+from building_blocks.api import MuLearnAPIView, PublicAPIView
 
 
 class TopLevel(PublicAPIView):
@@ -211,6 +216,18 @@ def as_view(cls):
 @as_view
 class Decorated(PublicAPIView):
     public_reason = "Planted by the fitness test."
+
+
+class Silencer:
+    def __init_subclass__(cls, **kwargs):
+        pass  # no super(): MuLearnAPIView's import check never runs
+
+    def check_permissions(self, request):
+        return None
+
+
+class Opened(Silencer, MuLearnAPIView):
+    pass
 """
 
 PLANTED_VIEWS = {
@@ -237,16 +254,51 @@ def planted(tmp_path, monkeypatch):
         del sys.modules[name]
     gc.collect()  # subclass lists hold weak references: drop the planted classes for later tests
     assert not public_views() & PLANTED_VIEWS
+    assert not access_rule_problems(api_views())
 
 
 def test_planted_public_views_are_found_however_they_are_defined(planted):
     assert PLANTED_VIEWS <= public_views()
 
 
+def test_a_planted_view_that_breaks_the_access_rule_is_reported(planted):
+    # The production code has no such view, so without one planted the rule's walk would find nothing.
+    reported = access_rule_problems(api_views())
+
+    assert reported == [
+        "test_series.api.views.Opened: Opened redefines check_permissions, which decides who may call it."
+    ]
+
+
 def test_planted_public_views_fail_the_allowlist(planted):
     reported = problems(public_views(), parse_allowlist(ALLOWLIST.read_text(encoding="utf-8")))
 
     assert {f"{name} is a PublicAPIView but isn't in public_views.txt" for name in PLANTED_VIEWS} <= set(reported)
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("tests/test_token_failure_parity.py", True),
+        ("building_blocks/tests/test_api_views.py", True),
+        ("modules/karma/tests/test_ledger.py", True),
+        ("api/common/tests/test_signal_registration.py", True),
+        ("api/dashboard/security_tests/test_public_pii.py", True),
+        ("api/dashboard/security_tests/helpers.py", True),
+        ("api/leaderboard/test_ranked_boards.py", True),
+        ("api/dashboard/conftest.py", True),
+        ("api/dashboard/profile/views.py", False),
+        ("modules/karma/api/views.py", False),
+        ("utils/testing_tools.py", False),
+    ],
+)
+def test_test_files_are_told_apart_by_where_they_are(monkeypatch, path, expected):
+    module = type(sys)("planted_location")
+    module.__file__ = str(ROOT / path)
+    monkeypatch.setitem(sys.modules, "planted_location", module)
+    cls = type("Located", (), {"__module__": "planted_location"})
+
+    assert is_test_code(cls) is expected
 
 
 def test_public_views_defined_in_test_files_are_not_production_views():

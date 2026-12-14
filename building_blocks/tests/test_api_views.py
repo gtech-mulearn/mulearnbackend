@@ -47,12 +47,12 @@ def token(*, user_id=USER_ID, expires_in=3600, key=None, **extra):
     return jwt.encode(payload, key or settings.SECRET_KEY, algorithm="HS256")
 
 
-def call(view_class, authorization=None, method="get"):
+def call(view_class, authorization=None, method="get", **initkwargs):
     extra = {} if authorization is None else {"HTTP_AUTHORIZATION": authorization}
     request_token = context.request_id.set(REQUEST_ID)
     user_token = context.user_id.set(None)
     try:
-        return view_class.as_view()(getattr(factory, method)("/test/", **extra))
+        return view_class.as_view(**initkwargs)(getattr(factory, method)("/test/", **extra))
     finally:
         context.user_id.reset(user_token)
         context.request_id.reset(request_token)
@@ -277,6 +277,12 @@ GUARDED_METHODS = [
     "dispatch",
     "initialize_request",
     "permission_denied",
+    "as_view",
+    "__init__",
+    "setup",
+    "__getattribute__",
+    "handle_exception",
+    "finalize_response",
 ]
 
 
@@ -311,6 +317,44 @@ def test_a_mixin_that_skips_the_import_check_is_caught_by_the_rule_itself():
 
     with pytest.raises(ImproperlyConfigured):
         check_access_rule(Sneaky)
+
+
+def test_a_view_cannot_have_a_custom_metaclass():
+    class Meta(type):
+        pass
+
+    with pytest.raises(ImproperlyConfigured, match="metaclass"):
+        Meta("Sneaky", (MuLearnAPIView,), {})
+
+
+@pytest.mark.parametrize(
+    "initkwargs",
+    [
+        {"check_permissions": lambda *args: None},
+        {"initial": lambda *args, **kwargs: None},
+        {"permission_classes": [AllowAny]},
+        {"authentication_classes": []},
+        {"public_reason": "Made public at the URL."},
+    ],
+    ids=["check_permissions", "initial", "permission_classes", "authentication_classes", "public_reason"],
+)
+@pytest.mark.parametrize("base", [Profile, Calendar], ids=["MuLearnAPIView", "PublicAPIView"])
+def test_as_view_refuses_arguments_that_decide_access(base, initkwargs):
+    # Django sets every as_view() argument on the instance, where it would shadow the class's own.
+    with pytest.raises(ImproperlyConfigured, match=next(iter(initkwargs))):
+        base.as_view(**initkwargs)
+
+
+def test_as_view_still_takes_other_arguments():
+    class Greeting(MuLearnAPIView):
+        greeting = "Hello"
+
+        def get(self, request):
+            return self.ok({"greeting": self.greeting})
+
+    response = call(Greeting, f"Bearer {token()}", greeting="Welcome")
+
+    assert response.data["response"] == {"greeting": "Welcome"}
 
 
 def test_a_view_cannot_switch_the_import_check_off():
@@ -438,6 +482,63 @@ def test_a_validator_that_is_not_callable_fails_the_system_check(settings):
     settings.API_TOKEN_VALIDATOR = "building_blocks.tests.token_validators.NOT_CALLABLE"
 
     assert [error.id for error in check_token_validator(None)] == ["building_blocks.E001"]
+
+
+# Caching: what a signed-in caller gets is never stored (docs/architecture/07-api-standards.md#caching-headers).
+
+
+def cache_control(response):
+    return {part.strip() for part in response.get("Cache-Control", "").split(",") if part.strip()}
+
+
+def varies_on(response):
+    return {part.strip().lower() for part in response.get("Vary", "").split(",") if part.strip()}
+
+
+def test_an_authenticated_response_is_private_and_not_stored():
+    response = call(Profile, f"Bearer {token()}")
+
+    assert response.status_code == 200
+    assert {"private", "no-store"} <= cache_control(response)
+
+
+def test_a_refusal_for_a_signed_in_caller_is_private_and_not_stored_too():
+    class Refused(MuLearnAPIView):
+        permission_classes = [RequireToken, IsAdminUser]
+
+    response = call(Refused, f"Bearer {token()}")
+    assert response.status_code == 403
+    assert {"private", "no-store"} <= cache_control(response)
+
+
+def test_a_view_cannot_make_an_authenticated_response_public():
+    class Cached(MuLearnAPIView):
+        def get(self, request):
+            response = self.ok({"mine": True})
+            response["Cache-Control"] = "public, max-age=60"
+            return response
+
+    directives = cache_control(call(Cached, f"Bearer {token()}"))
+
+    assert {"private", "no-store"} <= directives
+    assert "public" not in directives
+
+
+def test_a_refused_anonymous_call_gets_no_caching_headers_of_its_own():
+    response = call(Profile)
+
+    assert response.status_code == 403
+    assert "private" not in cache_control(response)
+
+
+def test_a_public_response_varies_on_the_token():
+    anonymous = call(Calendar)
+    signed_in = call(Calendar, f"Bearer {token()}")
+
+    assert "authorization" in varies_on(anonymous)
+    assert "private" not in cache_control(anonymous)
+    assert "authorization" in varies_on(signed_in)
+    assert {"private", "no-store"} <= cache_control(signed_in)
 
 
 # PublicAPIView: an explicit, reasoned opt-out.

@@ -11,20 +11,24 @@ from datetime import datetime, timedelta, timezone
 import jwt
 import pytest
 from django.conf import settings
+from rest_framework.response import Response
 from rest_framework.test import APIRequestFactory
 from rest_framework.views import APIView
 
 from building_blocks.api import MuLearnAPIView, PublicAPIView
-from utils.permission import CustomizePermission, OptionalAuthentication
+from building_blocks.observability import context
+from utils.permission import CustomizePermission, JWTUtils, OptionalAuthentication
 
 factory = APIRequestFactory()
 
 
 def token(*, key=None, **claims):
+    """A valid main access token unless ``claims`` change it; a claim set to None is left out."""
     payload = {
         "id": "0b6e4c1e-2f0a-4c8e-9a51-0c2e1b7f4d10",
         "muid": "asha@mulearn",
         "roles": [],
+        "tokenType": "access",
         "expiry": (datetime.now(timezone.utc) + timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S%z"),
     }
     payload.update(claims)
@@ -49,6 +53,9 @@ FAILING_HEADERS = {
     "unreadable expiry": f"Bearer {token(expiry='tomorrow')}",
     "no user id": f"Bearer {token(id=None)}",
     "empty user id": f"Bearer {token(id='')}",
+    "refresh token": f"Bearer {token(tokenType='refresh')}",
+    "no token type": f"Bearer {token(tokenType=None)}",
+    "company token": f"Bearer {token(user_type='company')}",
     "alg none": "Bearer " + jwt.encode({"id": "x", "expiry": "2999-01-01 00:00:00+0000"}, None, algorithm="none"),
 }
 
@@ -57,14 +64,15 @@ class LegacyGuarded(APIView):
     permission_classes = [CustomizePermission]
 
     def get(self, request):
-        return None
+        return Response({"signedIn": True})
 
 
 class LegacyOptional(APIView):
     authentication_classes = [OptionalAuthentication]
 
     def get(self, request):
-        return None
+        # Legacy authentication leaves request.user unset; views ask JWTUtils instead.
+        return Response({"signedIn": JWTUtils.is_logged_in(request)})
 
 
 # Mark both as legacy views, as the exception handler tells them apart by their package.
@@ -73,19 +81,24 @@ LegacyGuarded.__module__ = LegacyOptional.__module__ = "api.testing"
 
 class Guarded(MuLearnAPIView):
     def get(self, request):
-        return self.ok()
+        return self.ok({"signedIn": True})
 
 
 class Public(PublicAPIView):
     public_reason = "Compared with a legacy view that reads a token when one is sent."
 
     def get(self, request):
-        return self.ok()
+        return self.ok({"signedIn": request.user.is_authenticated})
 
 
 def call(view_class, authorization):
     extra = {} if authorization is None else {"HTTP_AUTHORIZATION": authorization}
-    return view_class.as_view()(factory.get("/test/", **extra))
+    # A base view binds the caller to the request context; the middleware clears it after a real request.
+    user_token = context.user_id.set(None)
+    try:
+        return view_class.as_view()(factory.get("/test/", **extra))
+    finally:
+        context.user_id.reset(user_token)
 
 
 @pytest.mark.parametrize("authorization", FAILING_HEADERS.values(), ids=FAILING_HEADERS.keys())
@@ -108,3 +121,13 @@ def test_a_public_view_fails_a_bad_token_exactly_as_optional_authentication_does
 
     assert legacy.data["statusCode"] == 1000
     assert (new.status_code, new.data) == (legacy.status_code, legacy.data)
+
+
+def test_a_valid_token_gets_through_both_kinds_of_view():
+    # Without this, a token() that every validator refused would pass all the cases above.
+    authorization = f"Bearer {token()}"
+
+    assert call(LegacyGuarded, authorization).status_code == 200
+    assert call(Guarded, authorization).status_code == 200
+    assert call(LegacyOptional, authorization).data == {"signedIn": True}
+    assert call(Public, authorization).data["response"] == {"signedIn": True}

@@ -8,11 +8,18 @@
 
 Throttling, renderers and parsers come from the project's REST_FRAMEWORK settings. Neither view
 paginates: list endpoints add keyset pagination (docs/architecture/07-api-standards.md).
+
+Caching: a response to a caller with a valid token is ``Cache-Control: private, no-store``, and a
+PublicAPIView's responses vary on ``Authorization`` (docs/architecture/07-api-standards.md#caching-headers).
+
+What the rule can't stop: code that patches MuLearnAPIView itself, or sets attributes on a view
+instance from outside the view. ViewSets can't be used: ViewSetMixin redefines initialize_request.
 """
 
 import inspect
 
 from django.core.exceptions import ImproperlyConfigured
+from django.utils.cache import patch_cache_control, patch_vary_headers
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -31,7 +38,17 @@ GUARDED_METHODS = (
     "dispatch",
     "initialize_request",
     "permission_denied",
+    # How an instance is built and how errors and responses leave it: each could swap a guarded
+    # method on the instance, skip the exception handler, or drop the caching headers.
+    "as_view",
+    "__init__",
+    "setup",
+    "__getattribute__",
+    "handle_exception",
+    "finalize_response",
 )
+# as_view() arguments become instance attributes; these may never be set that way.
+GUARDED_INITKWARGS = frozenset(GUARDED_METHODS) | {"authentication_classes", "permission_classes", "public_reason"}
 
 
 def _is_public(cls) -> bool:
@@ -49,6 +66,9 @@ def check_access_rule(cls) -> None:
     subclass can't redefine it.
     """
     name = cls.__qualname__
+    if type(cls) is not type:
+        # A metaclass can change how the class is built or called; the views have none.
+        raise ImproperlyConfigured(f"{name} has a custom metaclass, {type(cls).__qualname__}: API views may not.")
     for method in GUARDED_METHODS:
         # The attribute the MRO resolves to, so a mixin earlier in the MRO counts as a redefinition.
         if inspect.getattr_static(cls, method) is not inspect.getattr_static(MuLearnAPIView, method):
@@ -95,6 +115,17 @@ class MuLearnAPIView(APIView):
         super().__init_subclass__(**kwargs)
         check_access_rule(cls)
 
+    @classmethod
+    def as_view(cls, **initkwargs):
+        # Django sets every as_view() argument on the instance, so an argument could replace a guarded
+        # method (as_view(check_permissions=...)) or the access classes.
+        refused = sorted(GUARDED_INITKWARGS & initkwargs.keys())
+        if refused:
+            raise ImproperlyConfigured(
+                f"{cls.__qualname__}.as_view() was given {', '.join(refused)}, which decide who may call it."
+            )
+        return super().as_view(**initkwargs)
+
     def get_authenticators(self):
         return [TokenAuthentication()]
 
@@ -102,6 +133,17 @@ class MuLearnAPIView(APIView):
         if not isinstance(self, PublicAPIView) and not RequireToken().has_permission(request, self):
             self.permission_denied(request)
         super().check_permissions(request)
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        if isinstance(self, PublicAPIView):
+            # The same URL answers anonymous and token callers differently.
+            patch_vary_headers(response, ("Authorization",))
+        # _user, not user: reading request.user here would authenticate again, after an error too.
+        user = getattr(request, "_user", None)
+        if getattr(user, "is_authenticated", False):
+            patch_cache_control(response, private=True, no_store=True)
+        return response
 
     def ok(self, data=None, status: int = 200) -> Response:
         """The success envelope, with ``data`` as its ``response``."""
