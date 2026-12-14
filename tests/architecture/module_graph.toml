@@ -9,3 +9,6 @@
 # After any change, run python scripts/gen_importlinter.py and commit .importlinter with it.
 
 [modules]
+# Submissions, the karma ledger and wallet.karma (docs/architecture/modules/contributions.md).
+# It will call identity_access, people and learning once they exist.
+contributions = []

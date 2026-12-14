@@ -93,6 +93,8 @@ It is reconsidered only when all external writers are behind the API, a measured
 
 **Coins are not in the ledger.** `wallet.coin` and the other dormant coin tables are frozen ([ADR-054](adr/ADR-054-mucoin-external-consumer.md)).
 
+**Attribution.** An entry records `org_id` and `ig_id`: the task's organization and interest group when the entry was written. Both are nullable and have no foreign keys, so deleting an organization or an interest group never changes or blocks ledger history. Scope, such as a campus or a district, is derived from them when `karma_period_total` is built, not stored as a path on the entry. This replaced the earlier `member_path` and `task_scope_path` columns (decision 2 of the architecture review, 2026-12-15).
+
 **Example schema** (target DDL, written in `db-scripts`):
 
 ```sql
@@ -107,8 +109,9 @@ CREATE TABLE karma_ledger_entry (
   source_ref      VARCHAR(191)   CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   reverses_entry_id BIGINT UNSIGNED NULL,
   period          CHAR(7)        NOT NULL,                    -- IST month, YYYY-MM
-  member_path     VARCHAR(191)   CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-  task_scope_path VARCHAR(191)   CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  org_id          VARCHAR(36)    NULL,                        -- the task's organization when written
+  ig_id           VARCHAR(36)    NULL,                        -- the task's interest group when written
+  reason          VARCHAR(255)   NULL,
   created_by      VARCHAR(36)    NULL,
   created_at      DATETIME(6)    NOT NULL,
   PRIMARY KEY (id),
@@ -166,7 +169,8 @@ erDiagram
     int amount
     varchar source_ref "UNIQUE with source"
     char period
-    varchar member_path
+    varchar org_id
+    varchar ig_id
   }
   WALLET {
     varchar user_id

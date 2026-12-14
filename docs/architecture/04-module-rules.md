@@ -33,6 +33,7 @@ modules/<m>/
 │                    types from here. A leaf: stdlib, building_blocks.messaging.events, and this
 │                    module's domain/values.py only.
 ├── policies.py      authorization: one @policy per action.
+├── models.py        imports data/models.py's models, so Django registers them at startup.
 ├── flags.py         feature flags this module declares (optional).
 ├── tasks.py         Celery tasks and event consumers: one line each, calling services.
 ├── api/             views.py (thin), serializers.py (request and response shapes), urls.py

@@ -29,7 +29,7 @@
    - `LedgerEntryRow` (table `karma_ledger_entry`).
 
    Reference other modules' rows as id columns, never as `ForeignKey`s.
-3. Create `modules/contributions/data/task_snapshot.py`: a read-only `TaskRow` mapping of `task_list` (`id`, `hashtag`, `karma`, `ig_id`, `active`). Make it read-only: its `save` and `delete` raise. It is a transitional read until `learning` exists.
+3. Create `modules/contributions/data/task_snapshot.py`: a read-only `TaskRow` mapping of `task_list` (`id`, `hashtag`, `karma`, `ig_id`, `org_id`, `active`; `org_id` and `ig_id` fill the ledger's columns of the same names). Make it read-only: its `save` and `delete` raise. It is a transitional read until `learning` exists.
 4. Create `tests/architecture/allowlists/legacy_writers.toml` with a `[reads]` section listing that mapping (`modules/contributions/data/task_snapshot.py::TaskRow`). Issue 0095 adds the writers to the same file. Add `tests/architecture/test_legacy_reads.py`: every `[reads]` entry exists and refuses `save` and `delete`.
 5. Add `contributions` to `tests/architecture/module_graph.toml`, allowed to depend on nothing yet, and regenerate `.importlinter`.
 6. Update `docs/architecture/modules/contributions.md` with the models, and note the transitional read.

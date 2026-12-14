@@ -1,0 +1,34 @@
+"""The contributions models' own rules (issue 0081). Parity with the schema is tests/schema/."""
+
+import pytest
+
+from modules.contributions.data.models import LedgerEntryRow, WalletRow
+
+
+def test_the_wallet_never_maps_the_frozen_coin_column():
+    assert "coin" not in {field.column for field in WalletRow._meta.concrete_fields}
+
+
+def test_a_ledger_entry_is_never_deleted():
+    with pytest.raises(TypeError, match="never deleted"):
+        LedgerEntryRow(id=1).delete()
+
+
+def test_a_saved_ledger_entry_is_never_edited():
+    entry = LedgerEntryRow(id=1)
+    entry._state.adding = False
+
+    with pytest.raises(TypeError, match="never edited"):
+        entry.save()
+
+
+def test_the_ledger_refuses_bulk_edits_and_deletes():
+    entries = LedgerEntryRow.objects.filter(id=1)
+
+    # Each raises before it builds a query, so no database is needed.
+    with pytest.raises(TypeError, match="never edited"):
+        entries.update(amount=0)
+    with pytest.raises(TypeError, match="never edited"):
+        LedgerEntryRow.objects.bulk_update([LedgerEntryRow(id=1, amount=0)], ["amount"])
+    with pytest.raises(TypeError, match="never deleted"):
+        entries.delete()

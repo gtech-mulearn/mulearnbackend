@@ -1,0 +1,15 @@
+# Tables a module touches before the module that owns them exists (docs/architecture/04-module-rules.md).
+# One "path/from/repo/root.py::Model" string each, so every exception is named and reviewed.
+#
+# [reads]: read-only mappings of another module's table. Each must refuse save() and delete(),
+# and its default manager must refuse update(), bulk_create(), bulk_update() and delete();
+# tests/architecture/test_legacy_reads.py checks it. Remove an entry when the owner's public.py
+# offers the read.
+#
+# Issue 0095 adds the legacy writers to this file.
+
+[reads]
+models = [
+    # task_list, owned by learning: a task's karma, interest group and organization (issue 0081).
+    "modules/contributions/data/task_snapshot.py::TaskRow",
+]
