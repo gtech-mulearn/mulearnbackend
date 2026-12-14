@@ -178,15 +178,75 @@ Submit a mentor application for the authenticated user.
 
 ---
 
+**`GET /api/v1/dashboard/mentor/register/`**
+
+The caller's own application, with every field the application form needs, so the applicant can see it and edit it while it waits for review, or after a rejection.
+
+**Roles:** any signed-in user. No Mentor role is needed (an applicant's Mentor role is unverified until approval); it only ever returns the caller's own applications.
+
+**Which application:**
+- No `?id`:
+  - The newest `PENDING` application. This includes an approved mentor's pending change request.
+  - If there is none, the newest application, but only if it is `REJECTED`. An old rejection followed by a newer application is not returned.
+  - Otherwise 404.
+- `?id=<application id>`: that application, in any status, if it belongs to the caller. Otherwise 404. A blank `id` means no `id`.
+
+**Success response:**
+
+```json
+{
+  "hasError": false,
+  "statusCode": 200,
+  "message": { "general": [] },
+  "response": {
+    "id": "application-uuid",
+    "status": "PENDING",
+    "editable": true,
+    "rejection_reason": null,
+    "mentor_tier": "COMPANY_MENTOR",
+    "org": "org-uuid",
+    "company": "Acme Corp",
+    "reason": "I want to give back.",
+    "preferred_ig_ids": ["ig-uuid-web-dev"],
+    "about": "Software engineer ...",
+    "expertise": "Python, Django, SQL",
+    "hours": "2-5",
+    "linkedin": "https://www.linkedin.com/in/me",
+    "created_at": "2026-12-14T10:00:00Z",
+    "updated_at": "2026-12-14T10:00:00Z"
+  }
+}
+```
+
+| Field | Notes |
+|-------|-------|
+| `editable` | `true` for `PENDING` and `REJECTED` (PATCH accepts it), `false` otherwise |
+| `rejection_reason` | The admin's note when `REJECTED`, else `null` |
+| `company` | Name of `org`; `null` when there is no org (e.g. IG Mentor) |
+| `about`, `expertise`, `hours` | From the mentor profile; `null` if there is no profile row yet |
+| `linkedin` | From the user's socials; `null` if none |
+
+**Errors:** body `statusCode: 404`, `"No mentor application found for your account."`, when nothing matches.
+
+---
+
 **`PATCH /api/v1/dashboard/mentor/register/`**
 
-Update a pending or rejected application. Rejected applications are resubmitted as `PENDING` with `verification_note` cleared.
+Edit an application while it is `PENDING`, or resubmit it while it is `REJECTED`. A resubmit turns it back to `PENDING`, clears `verification_note`, and restarts the 14-day clock of a nomination (`nomination_expires_at`), so an expired nomination isn't auto-rejected again straight away.
 
-**Request body:** Same fields as POST (partial update).
+**Request body:** `id` (required) plus any POST fields (partial update).
 
-**Success response:** Updated application fields.
+**Success response:** the same shape as `GET` above, with the updated values. The message is "Mentor application updated successfully." for an edit and "Mentor registration updated and resubmitted successfully." for a resubmit.
 
-**Errors:** No application found; already `APPROVED` (use `profile/`). An update can't leave an application as `CAMPUS_MENTOR` unless it is a nomination (created by a Campus Lead or an admin). Switching to Campus, or resubmitting an old self-applied Campus application, gets `400 mentor_tier: Campus Mentor is assigned by your Campus Lead and can't be applied for.`
+**Rules and errors (400 unless noted):**
+- `id` missing → "Mentor application ID ('id') is required for an update."
+- Not the caller's application, or an unknown `id` → body `statusCode: 404`.
+- `APPROVED` → "Your mentor application is already approved. Please use the profile endpoint to update your details."
+- Any status other than `PENDING` / `REJECTED` (e.g. `GRANT_REVOKED`) → "This mentor application can no longer be edited. Please submit a new application."
+- Only one *pending* application per tier (for Company/Campus, per tier and org). Editing or resubmitting one while another of the same tier is `PENDING` gets "You already have a pending IG mentor application." or "You already have a pending … application for this organization." A resubmit always runs this check, even without `mentor_tier` / `org` in the body.
+- An `APPROVED` application of the same tier never blocks. A pending application next to an approval of its tier is a change request (IG change, company change), and approving it supersedes the old approval. So a rejected change request can be fixed and resubmitted, and a pending one can be edited with `mentor_tier` in the body.
+- An update can't leave an application as `CAMPUS_MENTOR` unless it is a nomination (created by a Campus Lead or an admin). Switching to Campus, or resubmitting an old self-applied Campus application, gets `400 mentor_tier: Campus Mentor is assigned by your Campus Lead and can't be applied for.`
+- The row is locked for the whole edit, and its status is checked under the lock. An admin decision made at the same moment is never overwritten. Whichever goes second sees the other's result: an edit after approval is refused, and an approval after an edit sees the edited data.
 
 ---
 

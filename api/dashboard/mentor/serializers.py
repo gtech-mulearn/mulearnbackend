@@ -437,8 +437,11 @@ class MentorUpdateSerializer(serializers.ModelSerializer):
         ):
             raise serializers.ValidationError({'mentor_tier': CAMPUS_MENTOR_SELF_SERVICE_ERROR})
 
-        # If neither is in payload, nothing to validate
-        if 'mentor_tier' not in attrs and 'org' not in attrs:
+        # If neither is in payload, nothing to validate, unless this resubmits
+        # a REJECTED application: it turns PENDING again, so it must not
+        # duplicate another pending/approved application of the same tier.
+        resubmitting = bool(instance) and instance.status == MentorApplication.Status.REJECTED
+        if 'mentor_tier' not in attrs and 'org' not in attrs and not resubmitting:
             return attrs
 
         mentor_tier = attrs.get('mentor_tier', instance.mentor_tier if instance else None)
@@ -449,25 +452,31 @@ class MentorUpdateSerializer(serializers.ModelSerializer):
         else:
             org = attrs.get('org', instance.org if instance else None)
 
-        # Prevent duplicate PENDING or APPROVED applications on update.
+        # Prevent a second PENDING application of the same tier on update.
+        # An APPROVED one of the same tier does not block: a pending
+        # application next to an approval of its tier is a change request
+        # (IG change, company change), and approving it supersedes the old
+        # approval (MentorVerifySerializer revokes other approved apps of the
+        # tier). Counting approvals here blocked resubmitting a rejected
+        # change request and editing a pending one with its tier in the body.
         if instance:
             qs = MentorApplication.objects.filter(
                 user=instance.user,
                 mentor_tier=mentor_tier,
-                status__in=[MentorApplication.Status.PENDING, MentorApplication.Status.APPROVED]
+                status__in=[MentorApplication.Status.PENDING],
             ).exclude(pk=instance.id)
 
             if mentor_tier == MentorApplication.MentorTier.IG_MENTOR.value:
                 if qs.exists():
                     raise serializers.ValidationError(
-                        "You already have an active or pending IG mentor application."
+                        "You already have a pending IG mentor application."
                     )
             elif mentor_tier in [MentorApplication.MentorTier.COMPANY_MENTOR.value, MentorApplication.MentorTier.CAMPUS_MENTOR.value]:
                 qs = qs.filter(org=org)
                 if qs.exists():
                     tier_name = str(mentor_tier).replace('_', ' ').title()
                     raise serializers.ValidationError(
-                        f"You already have an active or pending {tier_name} application for this organization."
+                        f"You already have a pending {tier_name} application for this organization."
                     )
 
         if mentor_tier == MentorApplication.MentorTier.COMPANY_MENTOR.value:

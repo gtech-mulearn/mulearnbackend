@@ -90,7 +90,10 @@ def test_update_cannot_resubmit_a_self_applied_campus_application(data):
                MentorApplication.Status.GRANT_REVOKED],
 )
 def test_nominated_campus_application_stays_editable(created_by, status):
-    serializer, valid = _update(_application(CAMPUS, created_by, status), {"reason": "updated"})
+    # A REJECTED one is a resubmit, which runs the duplicate check: no duplicate here.
+    with mock.patch.object(mentor_serializers.MentorApplication, "objects") as objects:
+        objects.filter.return_value.exclude.return_value.filter.return_value.exists.return_value = False
+        serializer, valid = _update(_application(CAMPUS, created_by, status), {"reason": "updated"})
     assert valid, serializer.errors
 
 
