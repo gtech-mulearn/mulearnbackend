@@ -64,8 +64,9 @@ services:
 
   worker:
     <<: *backend
-    # Every queue in mulearnbackend/celery_routing.py; deployed environments split them by worker group.
-    command: celery -A mulearnbackend.celery worker -l info -Q critical,default,projections,notifications,bulk,integrations
+    # Every queue in mulearnbackend/celery_routing.py, the legacy "celery" queue included, so a message
+    # an older process left there still runs; deployed environments split them by worker group.
+    command: celery -A mulearnbackend.celery worker -l info -Q critical,default,projections,notifications,bulk,integrations,celery
 
   beat:
     <<: *backend
