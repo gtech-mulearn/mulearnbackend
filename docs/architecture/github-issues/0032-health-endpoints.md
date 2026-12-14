@@ -23,10 +23,10 @@ A load balancer needs to know when a process can take traffic, and a deploy need
 
 1. Create `building_blocks/health/views.py` with two views:
    - `live`: always 200 `{"status": "ok"}`;
-   - `ready`: 503 if draining. Otherwise it runs `SELECT 1` on the default database and a `get` on the cache, and returns 503 `unavailable` if either fails, else 200 `ready`.
+   - `ready`: 503 `draining` if draining, else 200 `ready`. It is process-local and checks no shared dependency, so one bad MySQL or Redis can't take every node out of the balancer at once ([ADR-040](../adr/ADR-040-db-scripts-safety-net.md)). Shared dependencies are reported to operators by `/healthz/deps`, behind the `HEALTH_DEPS_TOKEN` header token.
 2. Create `building_blocks/health/drain.py`. `is_draining()` is true when the file at `settings.DRAIN_FLAG_PATH` (default `/tmp/mulearn-drain`) exists.
 3. Route `/healthz/live` and `/healthz/ready` at the root URLconf, outside `/api/v1/`, with no authentication and no logging of successful calls.
-4. Add tests: live is always 200; ready is 503 when the drain file exists, 503 when the database check raises, and 200 otherwise.
+4. Add tests: live is always 200; ready is 503 when the drain file exists and 200 otherwise, also when the database is down.
 
 ## Acceptance criteria
 

@@ -27,7 +27,7 @@ Deploys must be repeatable, node by node, with a rollback that is just "deploy t
    2. pulls the image by digest;
    3. touches the drain file, so readiness returns 503, then waits for the balancer to deregister the node (up to 30 s);
    4. runs `docker compose up -d` with `IMAGE=<digest>`;
-   5. polls `/healthz/ready` until 200 (up to 60 s), else stops and prints the rollback command;
+   5. polls `/healthz/ready` until 200 (up to 60 s), then `/healthz/deps` with the `X-Health-Token` header until 200 (up to 30 s), else stops and prints the rollback command. Ready is process-local, so it only shows the node started; deps shows it reaches MySQL and Redis;
    6. moves on to the next node.
 2. Record each successful deploy's digest in `deploy/<env>/last-good.txt` on the host. `scripts/deploy.sh <env> --rollback` redeploys the previous one.
 3. Create `deploy/compose.yml`, which runs the roles from one image (`web`, `worker`, `beat`) as separate services, with resource limits and no host port except nginx. Each line of `deploy/<env>/nodes.txt` names a node and the roles it runs, for example `pod0 web,worker,beat` and `pod1 web,worker`. `deploy.sh` starts only those roles on each node, and refuses a nodes file in which no node, or more than one, runs `beat`. Today's second node already runs no beat on purpose (`docker-compose.pod.yml`).
