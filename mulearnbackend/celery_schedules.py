@@ -94,11 +94,12 @@ SCHEDULES = {
         'task': 'mu_celery.media_cleanup.media_cleanup',
         'schedule': crontab(minute='*/30'),
     },
-    # Temporary: checks that celery beat runs. Count goes up by 1 every 60s.
-    # See mu_celery/beat_test_cron.py. Remove once beat is confirmed.
+    # Temporary: checks that celery beat runs. Count goes up by 1 every minute.
+    # See mu_celery/beat_test_cron.py. Remove once beat is confirmed. A crontab, not
+    # 60.0: an interval has no slot every beat agrees on (building_blocks/scheduling.py).
     'beat-test-counter': {
         'task': 'mu_celery.beat_test_cron.beat_test_counter',
-        'schedule': 60.0,
+        'schedule': crontab(minute='*'),
     },
 }
 

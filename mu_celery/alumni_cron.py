@@ -4,9 +4,11 @@ from django.utils.timezone import now
 
 from db.organization import UserOrganizationLink
 from utils.types import OrganizationType
+from building_blocks.scheduling import scheduled
 
 
 @shared_task
+@scheduled("update-alumni-status-cron")
 def update_alumni_status_cron():
     """Synchronize college alumni status with graduation year.
 

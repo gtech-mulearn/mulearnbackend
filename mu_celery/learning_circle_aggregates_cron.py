@@ -6,6 +6,7 @@ from django.db.models import Sum
 
 from db.learning_circle import LearningCircle, UserCircleLink
 from db.task import KarmaActivityLog
+from building_blocks.scheduling import scheduled
 
 BATCH_SIZE = 500
 
@@ -17,6 +18,7 @@ LOCK_TIMEOUT = 60 * 14
 
 
 @shared_task
+@scheduled("refresh-learning-circle-aggregates-cron")
 def refresh_learning_circle_aggregates():
     """Recompute `learning_circle.cached_total_karma` / `.cached_rank`.
 

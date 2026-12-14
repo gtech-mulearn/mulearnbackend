@@ -5,6 +5,7 @@ from building_blocks.cache import state
 
 from db.organization import Organization, UserOrganizationLink
 from db.task import Wallet
+from building_blocks.scheduling import scheduled
 
 BATCH_SIZE = 500
 
@@ -20,6 +21,7 @@ LOCK_TIMEOUT = 60 * 14
 
 
 @shared_task
+@scheduled("refresh-org-aggregates-cron")
 def refresh_org_aggregates():
     """Recompute `organization.cached_total_karma` / `.cached_member_count`.
 

@@ -5,6 +5,7 @@ from celery import shared_task
 from django.core.cache import cache
 
 from api.leaderboard.boards import display_rows, monthly_college_board, monthly_student_board, student_board
+from building_blocks.scheduling import scheduled
 
 STUDENTS_ALL_KEY = "leaderboard:students:all"
 TTL = 60 * 60 * 13  # 13 hours
@@ -25,6 +26,7 @@ def _build_college_monthly_leaderboard():
 
 
 @shared_task
+@scheduled("refresh-leaderboards-cron")
 def refresh_leaderboards():
     # Board 1 — students all-time
     data = _build_students_leaderboard()

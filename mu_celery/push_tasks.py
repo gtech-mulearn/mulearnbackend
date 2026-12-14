@@ -20,6 +20,7 @@ from django.db.models import F
 from api.push import audience as push_audience
 from api.push import engine, sender
 from api.push.config import get_config
+from building_blocks.scheduling import scheduled
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +68,7 @@ def send_activity_push(notif_type, category, user_ids, title, body, route, dedup
 # ── Engagement ───────────────────────────────────────────────────────────────
 
 @shared_task(ignore_result=True)
+@scheduled("push-engagement-hourly")
 def run_engagement():
     """Hourly. Pages through users with an active device and queues one
     chunk task each, five seconds apart, so the database sees a trickle."""
@@ -117,6 +119,7 @@ def engagement_chunk(user_ids, now_iso):
 # ── Campaigns ────────────────────────────────────────────────────────────────
 
 @shared_task(ignore_result=True)
+@scheduled("push-dispatch-due-campaigns")
 def dispatch_due_campaigns():
     """Every minute: start scheduled campaigns whose time has come."""
     from db.push import PushCampaign
@@ -178,6 +181,7 @@ def send_campaign_chunk(campaign_id, after):
 # ── Housekeeping ─────────────────────────────────────────────────────────────
 
 @shared_task(ignore_result=True)
+@scheduled("push-purge-logs-daily")
 def purge_push_logs():
     """Daily: delete delivery rows older than the retention, in batches."""
     from db.push import PushDeliveryLog

@@ -10,9 +10,11 @@ from utils.intern_permissions import (
 )
 from utils.types import InternHistoryAction, InternStatus, InternTaskStatus, InternLeaveStatus, RoleType
 from utils.utils import DateTimeUtils
+from building_blocks.scheduling import scheduled
 
 
 @shared_task
+@scheduled("intern-daily-status-cron")
 def intern_daily_status_cron():
     """
     Leave only: puts interns ON_LEAVE when approved leave covers today (IST) and
@@ -56,6 +58,7 @@ def intern_daily_status_cron():
 
 
 @shared_task
+@scheduled("intern-tenure-end-cron")
 def intern_tenure_end_cron():
     """
     Ends tenures: a current row whose end_date has passed (IST) becomes INACTIVE
@@ -139,6 +142,7 @@ def intern_tenure_end_cron():
 
 
 @shared_task
+@scheduled("intern-task-deadline-cron")
 def intern_task_deadline_cron():
     """
     Cron job to evaluate intern tasks deadline.
@@ -157,6 +161,7 @@ def intern_task_deadline_cron():
 
 
 @shared_task
+@scheduled("intern-monthly-review-window-cron")
 def intern_monthly_review_window_cron():
     """
     Monthly review window notifications. Scheduled daily at 00:05 IST.

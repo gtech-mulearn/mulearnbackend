@@ -432,4 +432,7 @@ from mulearnbackend.celery_schedules import SCHEDULES, select_schedules
 BEAT_SCHEDULES = config.get("BEAT_SCHEDULES")
 
 CELERY_BEAT_SCHEDULE = select_schedules(SCHEDULES, BEAT_SCHEDULES)
+# The beat stamps every message with the slot it is for, so scheduled() runs each slot once even
+# when two beats run at once (issue 0067, building_blocks/scheduling.py).
+CELERY_BEAT_SCHEDULER = "building_blocks.scheduling:SlotScheduler"
 

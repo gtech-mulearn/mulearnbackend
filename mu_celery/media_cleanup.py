@@ -22,6 +22,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from db.media import MediaAsset, MediaStatus
+from building_blocks.scheduling import scheduled
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +121,7 @@ def purge_deleting(dry_run=False, delete_objects=_ask_worker_to_delete):
 
 
 @shared_task
+@scheduled("media-cleanup")
 def media_cleanup():
     dry_run = settings.MEDIA_CLEANUP_DRY_RUN
     expired = expire_unfinished(dry_run=dry_run)

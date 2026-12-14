@@ -3,9 +3,11 @@ from django.core.management import call_command
 from django.utils.timezone import now
 
 from db.user import MentorApplication, MentorScopeGrant
+from building_blocks.scheduling import scheduled
 
 
 @shared_task
+@scheduled("transition-mentorship-session-statuses")
 def transition_mentorship_session_statuses():
     """
     Auto-completes SCHEDULED mentorship sessions once their `ends_at` has
@@ -17,6 +19,7 @@ def transition_mentorship_session_statuses():
 
 
 @shared_task
+@scheduled("expire-stale-mentor-applications")
 def expire_stale_applications():
     """
     Addon §6.2 — nomination/application expiry. PENDING MentorApplication
@@ -59,6 +62,7 @@ def expire_stale_applications():
 
 
 @shared_task
+@scheduled("expire-stale-mentor-grants")
 def expire_stale_grants():
     """
     Addon §6.8 — grant expiry / periodic re-verification. Active

@@ -144,7 +144,7 @@ The main events. Each module page lists its full set.
 - Every task is routed to a named queue. A CI test fails on any unrouted task or on a beat entry that doesn't resolve.
 - Every task has soft and hard time limits, `acks_late`, and retries with jittered backoff. It is idempotent, because it may run twice.
 - No long `eta` or `countdown`: anything delayed beyond the broker's visibility timeout is stored as a due row and picked up by a scheduled task instead.
-- **Exactly one beat.** Every scheduled run first claims `(schedule name, slot start)` in `schedule_run`, so a second beat, or a beat restarted mid-slot, cannot run a job twice. The claim is also the heartbeat: an alert fires when a schedule misses two intervals.
+- **Exactly one beat.** Every scheduled run first claims `(schedule name, slot start)` in `schedule_run`, so a second beat, or a beat restarted mid-slot, cannot run a job twice. The beat (`SlotScheduler`) stamps each message with its slot: the latest time its crontab matches, which depends on the clock alone, so every beat entry is a crontab. The claim is also the heartbeat: a schedule is late after two intervals without a success, and `manage.py schedule_heartbeats` reports each one, exiting 1 if any is late, until OpenTelemetry (issue 0043) exports the same numbers.
 - Legacy `.delay()` calls go through `safe_enqueue()`, which enqueues on commit and falls back to an outbox row if the broker is down.
 
 ## Critical workflow: approving a task submission
