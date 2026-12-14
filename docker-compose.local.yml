@@ -19,6 +19,8 @@ x-backend: &backend
   depends_on:
     mysql:
       condition: service_healthy
+    redis-cache:
+      condition: service_started
     redis-state:
       condition: service_started
 
@@ -50,8 +52,8 @@ services:
     image: redis:7
     command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
 
-  # REDIS_HOST points here (Channels, the Celery broker and the state cache alias). The cache
-  # moves to redis-cache when REDIS_CACHE_URL is set (see .env.local.example).
+  # REDIS_HOST points here (Channels, the Celery broker and the state cache alias). Django's
+  # default cache uses redis-cache, through REDIS_CACHE_URL (see .env.local.example).
   redis-state:
     image: redis:7
     command: ["redis-server", "--maxmemory-policy", "noeviction"]
