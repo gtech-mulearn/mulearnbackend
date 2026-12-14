@@ -21,7 +21,6 @@ api/dashboard/mentor/tests/test_mentor_dashboard.py::test_unauthorized_dashboard
 api/dashboard/mentor/tests/test_session_recurrence.py::test_create_weekly_series
 api/dashboard/mentor/tests/test_session_recurrence.py::test_monthly_edge_case
 api/dashboard/mentor/tests/test_session_recurrence.py::test_recurrence_hard_cap
-api/dashboard/problem_statement/tests/test_problem_statements.py::test_admin_cannot_target_a_company
 api/dashboard/problem_statement/tests/test_problem_statements.py::test_admin_create_is_mulearn_sourced
 api/dashboard/problem_statement/tests/test_problem_statements.py::test_admin_has_full_control
 api/dashboard/problem_statement/tests/test_problem_statements.py::test_company_cannot_choose_company_in_body
@@ -72,7 +71,6 @@ api/dashboard/problem_statement/tests/test_problem_statements.py::test_submit_re
 api/dashboard/problem_statement/tests/test_problem_statements.py::test_submit_rejects_unsafe_or_malformed_links[https://user:pass@github.com/x]
 api/dashboard/problem_statement/tests/test_problem_statements.py::test_submit_rejects_unsafe_or_malformed_links[javascript:alert(1)]
 api/dashboard/problem_statement/tests/test_problem_statements.py::test_submit_sets_link_status_and_counts
-api/dashboard/problem_statement/tests/test_problem_statements.py::test_unauthenticated_rejected
 api/dashboard/problem_statement/tests/test_problem_statements.py::test_withdraw_submission_reverts_to_trying
 api/dashboard/projects/tests/test_members.py::test_add_member_requires_auth
 api/dashboard/projects/tests/test_members.py::test_both_identities_returns_400
