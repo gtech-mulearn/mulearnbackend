@@ -1,3 +1,6 @@
+import inspect
+import json
+
 import pytest
 from django.db import connection, transaction
 from django.http import Http404
@@ -7,8 +10,9 @@ from rest_framework.response import Response
 from rest_framework.test import APIRequestFactory
 from rest_framework.views import APIView
 
-from building_blocks.api.exceptions import exception_handler
-from building_blocks.errors import Conflict, error_code
+from building_blocks import errors
+from building_blocks.api.exceptions import exception_handler, server_error
+from building_blocks.errors import Conflict, error_code, registry
 from building_blocks.observability import context
 
 factory = APIRequestFactory()
@@ -230,3 +234,32 @@ def test_the_handler_needs_no_view():
 
     assert isinstance(response, Response)
     assert response.status_code == 409
+
+
+# Constructor arguments for the DRF exceptions that need some.
+DRF_ARGUMENTS = {exceptions.MethodNotAllowed: ("PATCH",), exceptions.UnsupportedMediaType: ("text/plain",)}
+
+
+def every_renderable_error():
+    """Every error a module view can raise: each category, each registered error, APIException and
+    each of its subclasses in rest_framework.exceptions (so a DRF upgrade that adds one is covered),
+    and Django's Http404."""
+    categories = [errors.DomainError, *errors.DomainError.__subclasses__()]
+    registered = [cls for cls in registry().values() if cls is not None]
+    drf = [
+        cls for _, cls in inspect.getmembers(exceptions, inspect.isclass) if issubclass(cls, exceptions.APIException)
+    ]
+    return [
+        *(cls() for cls in categories),
+        *(cls() for cls in registered),
+        *(cls(*DRF_ARGUMENTS.get(cls, ())) for cls in drf),
+        Http404(),
+    ]
+
+
+def test_every_code_a_response_can_carry_is_in_the_registry():
+    rendered = {type(error).__name__: call(view_raising(error)).data["code"] for error in every_renderable_error()}
+    rendered["server_error"] = json.loads(server_error(factory.get("/")).content)["code"]
+
+    assert {name: code for name, code in rendered.items() if code not in registry()} == {}
+    assert {"APIException", "ParseError", "Http404", "NotBookmarkable", "server_error"} <= set(rendered)
