@@ -1,6 +1,9 @@
 """/healthz/live and /healthz/ready: plain Django views, outside /api/v1/, with no authentication.
 
-Django logs only failed requests, so successful health checks write no log lines.
+Successful checks write no log lines under manage.py runserver: Daphne's runserver logs 2xx
+at INFO to django.channels.server, below the django logger's ERROR level, and django.request
+logs only 4xx and 5xx. Production's daphne CLI still prints every request to its access log
+on stdout, which no logging setting can filter by path (issue 0033 replaces it).
 """
 
 from django.core.cache import caches
