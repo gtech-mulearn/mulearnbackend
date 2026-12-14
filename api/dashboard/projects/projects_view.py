@@ -1,4 +1,4 @@
-from django.db.models import Q
+from django.db.models import Count, Q
 from rest_framework.views import APIView
 from utils.utils import CommonUtils, ImageUploadUtils
 from utils.response import CustomResponse
@@ -187,10 +187,22 @@ class ProjectsAPIView(APIView):
             elif not owner_id_for_visibility:
                 qs = qs.filter(status="published")
 
+        # Votes are counted only when sorting by them; other sorts skip the join.
+        if request.query_params.get("sortBy") in ("upvotes", "-upvotes"):
+            # distinct=True: the ?muid= filter joins project members, which would
+            # otherwise repeat each vote once per member row and inflate the count.
+            qs = qs.annotate(upvotes=Count("votes", filter=Q(votes__vote="upvote"), distinct=True))
+
+        # Explicit default (newest first): Django drops Meta.ordering from
+        # aggregate (GROUP BY) queries. A valid sortBy replaces it.
+        qs = qs.order_by("-created_at", "pk")
+
         paginated = CommonUtils.get_paginated_queryset(
             queryset=qs, request=request,
             search_fields=["title", "description"],
-            sort_fields={"created_at": "created_at"},
+            # "-created_at" is fixed, so ties on upvotes stay newest first in
+            # both directions and pages are stable.
+            sort_fields={"created_at": "created_at", "upvotes": ["upvotes", "-created_at"]},
             is_pagination=True,
         )
         return CustomResponse().paginated_response(
