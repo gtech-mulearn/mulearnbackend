@@ -325,12 +325,12 @@ class InternHistory(models.Model):
     old_data = models.JSONField(null=True, blank=True)
     new_data = models.JSONField(null=True, blank=True)
     reason = models.CharField(max_length=300, null=True, blank=True)
-    # Null for cron events (action_by_role SYSTEM): there is no system-user
-    # convention for crons. The DB column is ON DELETE RESTRICT; deleting the actor
-    # through Django moves their rows to the system admin first, as with the other
-    # audit columns.
+    # NOT NULL, as in db-scripts. Cron events (action_by_role SYSTEM) are recorded as the
+    # system user (utils/intern_permissions.py system_history_row). The DB column is ON DELETE
+    # RESTRICT; deleting the actor through Django moves their rows to the system admin first,
+    # as with the other audit columns.
     action_by = models.ForeignKey(
-        User, on_delete=models.SET(settings.SYSTEM_ADMIN_ID), null=True,
+        User, on_delete=models.SET(settings.SYSTEM_ADMIN_ID),
         related_name='intern_history_actions', db_column='action_by'
     )
     action_by_role = models.CharField(max_length=15)

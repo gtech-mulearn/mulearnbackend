@@ -40,6 +40,7 @@ Scoping:
 """
 from datetime import date
 
+from django.conf import settings
 from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
 
@@ -298,8 +299,12 @@ def record_history(action, link, actor_id, role, **kwargs):
 
 
 def system_history_row(action, link, **kwargs):
-    """A history row for a cron event: no actor (action_by null), role SYSTEM."""
-    return _history_row(action, link, None, InternActorRole.SYSTEM.value, **kwargs)
+    """A history row for a cron event, recorded as the system user with role SYSTEM.
+
+    intern_history.action_by is NOT NULL in db-scripts: a row without an actor fails with error 1048.
+    The system user always exists (db/apps.py refuses to start without it).
+    """
+    return _history_row(action, link, settings.SYSTEM_ADMIN_ID, InternActorRole.SYSTEM.value, **kwargs)
 
 
 def _d(value):

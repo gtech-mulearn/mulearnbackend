@@ -585,13 +585,6 @@ detail = "model null=True, column NOT NULL"
 owner = "contributions"
 
 [[model]]
-table = "intern_history"
-column = "action_by"
-kind = "nullability"
-detail = "model null=True, column NOT NULL"
-owner = "interns"
-
-[[model]]
 table = "intern_leave_request"
 column = "created_by"
 kind = "missing_foreign_key"
