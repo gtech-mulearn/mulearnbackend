@@ -103,9 +103,18 @@ class UserSerializer(serializers.ModelSerializer):
         # Built from one cached {type: access lists} map (invalidated on every
         # dynamic-management write) instead of two queries per call. Covers
         # every type stored in the tables, exactly like the old queries did.
+        #
+        # A grant made to a role counts only through a verified, active link
+        # to that role: the rule has_capability() enforces. Counting every
+        # link listed capabilities the backend then refuses, so clients
+        # showed tools to users who could not use them.
         from utils.permission import get_all_dynamic_access
 
-        roles = set(self.get_roles(obj))
+        roles = {
+            link.role.title
+            for link in obj.user_role_link_user.all()
+            if link.verified and link.is_active
+        }
         return sorted(
             dynamic_type
             for dynamic_type, access in get_all_dynamic_access().items()
