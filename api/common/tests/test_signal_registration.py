@@ -84,9 +84,11 @@ def test_the_receivers_are_registered_in_a_process_that_never_imports_the_routin
 @pytest.mark.parametrize("signal", [post_save, post_delete], ids=["post_save", "post_delete"])
 @pytest.mark.parametrize(("name", "label"), [(name, label) for name, labels in EXPECTED.items() for label in labels])
 def test_each_receiver_is_connected_exactly_once_even_after_the_routing_is_imported(name, label, signal):
+    from django.apps import apps
+
     import api.common.routing  # noqa: F401  the ASGI process imports this
 
-    assert post_save.has_listeners(__import__("django.apps").apps.apps.get_model(label))
+    assert signal.has_listeners(apps.get_model(label))
     assert len(connections(name, signal, label)) == 1
 
 
