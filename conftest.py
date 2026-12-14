@@ -3,13 +3,16 @@
 The db.* models are all `managed = False` and the project ships no migrations,
 so Django has to be set up explicitly before any test module imports a model.
 
-The test-database guard isn't here: pytest.ini loads it as a plugin (tests/db_guard_plugin.py),
-which runs before Django starts and before this file is imported.
+The test-database guard runs twice, both times before Django starts. pytest.ini loads it as a
+plugin (tests/db_guard_plugin.py), which also covers --noconftest. This file checks again before
+django.setup(), for a run that dropped the plugin: -o addopts=, -c with another ini file, or
+-p no:tests.db_guard_plugin.
 
 On the MySQL tier (scripts/test.sh --mysql), tests run against the test database as it
 was loaded from schema/latest.sql, and the system user is kept in place.
 """
 import os
+import sys
 from pathlib import Path
 
 import django
@@ -17,6 +20,17 @@ import pytest
 from django.conf import settings
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "mulearnbackend.settings")
+
+from tests.db_guard import assert_safe_test_database  # noqa: E402  (after the settings module is chosen)
+
+try:
+    # Reading settings runs typed configuration but no app's ready(): nothing has queried yet.
+    assert_safe_test_database(settings.DATABASES["default"])
+except pytest.exit.Exception as refused:
+    # Raised while pytest imports a conftest, it would end in an import-error traceback.
+    print(refused.msg, file=sys.stderr)
+    raise SystemExit(refused.returncode) from None
+
 django.setup()
 
 SEED_SYSTEM_USER = Path(__file__).resolve().parent / "scripts" / "seed-system-user.sql"

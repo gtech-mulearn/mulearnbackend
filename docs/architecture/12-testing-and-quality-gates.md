@@ -35,7 +35,9 @@ PowerShell:
 $env:DATABASE_ENGINE="django.db.backends.sqlite3"; $env:DATABASE_NAME=":memory:"; $env:DATABASE_USER=""; $env:DATABASE_PASSWORD=""; $env:DATABASE_HOST=""; $env:DATABASE_PORT=""; python -m pytest <paths> --import-mode=importlib
 ```
 
-**Never pass `-p no:tests.db_guard_plugin` with a normal `.env`.**
+The root `conftest.py` checks again before Django starts, for a run that dropped the plugin (`-o addopts=`, `-c` with another ini file, `-p no:tests.db_guard_plugin`). Only a run that drops the plugin **and** passes `--noconftest` has no guard.
+
+**Never run `pytest` on `api/dashboard` or on the whole repository with a normal `.env` and the guard switched off.**
 
 ## Test tiers
 

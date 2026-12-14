@@ -94,6 +94,28 @@ def test_a_run_without_the_root_conftest_is_still_refused(settings_from):
     assert "Traceback" not in result.stderr
 
 
+@pytest.mark.parametrize(
+    "dropping_the_plugin",
+    [["-o", "addopts="], ["-p", "no:tests.db_guard_plugin"]],
+    ids=["override-addopts", "disable-plugin"],
+)
+def test_a_run_without_the_plugin_is_still_refused_by_the_root_conftest(dropping_the_plugin):
+    # The root conftest checks again before django.setup(), so the refusal still comes before any
+    # query: in seconds, not a hang on the unroutable host.
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", *dropping_the_plugin, "--collect-only", "-p", "no:cacheprovider", TARGET],
+        cwd=ROOT,
+        env=shared_database_env(PYTHONPATH=str(ROOT)),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert REFUSAL in result.stderr
+    assert "Traceback" not in result.stderr
+
+
 def test_the_pytest_script_without_the_repository_on_the_path_stops_at_the_plugin():
     # The console script doesn't put the repository on sys.path, so the guard plugin can't be
     # imported. The run must then stop there, not go on without the guard.
