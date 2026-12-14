@@ -147,6 +147,12 @@ def _pref_dict(pref, defaults):
     return {f: getattr(pref, f) for f in PREF_FIELDS}
 
 
+def _with_quiet_flag(prefs):
+    """The stored hours plus quiet_hours_enabled. Equal hours mean no quiet
+    hours (policy.in_quiet_hours), so the flag needs no column of its own."""
+    return {**prefs, "quiet_hours_enabled": prefs["quiet_start"] != prefs["quiet_end"]}
+
+
 class PreferenceAPI(APIView):
     permission_classes = [CustomizePermission]
 
@@ -154,18 +160,28 @@ class PreferenceAPI(APIView):
         user_id = JWTUtils.fetch_user_id(request)
         g = push_config.get_config()["global"]
         pref = UserPushPreference.objects.filter(user_id=user_id).first()
-        return _ok(_pref_dict(pref, g))
+        return _ok(_with_quiet_flag(_pref_dict(pref, g)))
 
     def patch(self, request):
         user_id = JWTUtils.fetch_user_id(request)
         g = push_config.get_config()["global"]
         data = request.data
         current = _pref_dict(UserPushPreference.objects.filter(user_id=user_id).first(), g)
+        for flag in ("push_enabled", "engagement_enabled", "quiet_hours_enabled"):
+            if flag in data and not isinstance(data[flag], bool):
+                return _fail(f"{flag} must be true or false.")
         for flag in ("push_enabled", "engagement_enabled"):
             if flag in data:
-                if not isinstance(data[flag], bool):
-                    return _fail(f"{flag} must be true or false.")
                 current[flag] = data[flag]
+        # Turning quiet hours off stores equal hours (keeping the start hour);
+        # turning them back on restores the defaults. Hours sent in the same
+        # request are applied after this and win.
+        quiet = data.get("quiet_hours_enabled")
+        if quiet is False:
+            current["quiet_end"] = current["quiet_start"]
+        elif quiet is True and current["quiet_start"] == current["quiet_end"]:
+            current["quiet_start"] = int(g["default_quiet_start"])
+            current["quiet_end"] = int(g["default_quiet_end"])
         if "muted_categories" in data:
             muted = data["muted_categories"]
             if not isinstance(muted, list) or not all(isinstance(c, str) for c in muted):
@@ -181,8 +197,10 @@ class PreferenceAPI(APIView):
             if not tz:
                 return _fail("timezone must be an IANA name like Asia/Kolkata.")
             current["timezone"] = tz
+        if quiet is True and current["quiet_start"] == current["quiet_end"]:
+            return _fail("Quiet hours need different start and end hours.")
         UserPushPreference.objects.update_or_create(user_id=user_id, defaults=current)
-        return _ok(current, "Notification settings saved.")
+        return _ok(_with_quiet_flag(current), "Notification settings saved.")
 
 
 # ── Admin ────────────────────────────────────────────────────────────────────
