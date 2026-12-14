@@ -13,8 +13,6 @@ https://docs.djangoproject.com/en/4.1/ref/settings/
 import os
 from pathlib import Path
 
-from django.core.exceptions import ImproperlyConfigured
-
 from building_blocks import cache as redis_roles
 from building_blocks import config
 from mulearnbackend import config_settings  # noqa: F401  declares every setting read below
@@ -242,9 +240,8 @@ LOG_LEVEL = config.get("LOG_LEVEL").upper()
 
 # "text" keeps today's log lines; "json" writes one JSON object per line, with the request id
 # and with secrets and personal data redacted (building_blocks/observability/logging.py).
-LOG_FORMAT = config.get("LOG_FORMAT").lower()
-if LOG_FORMAT not in ("text", "json"):
-    raise ImproperlyConfigured(f"LOG_FORMAT must be 'text' or 'json', not {LOG_FORMAT!r}.")
+# Typed configuration refuses any other value (mulearnbackend/config_settings.py).
+LOG_FORMAT = config.get("LOG_FORMAT")
 _log_formatter = "json" if LOG_FORMAT == "json" else "verbose"
 
 # Statements slower than this are logged at WARNING with the request id and without parameter
@@ -414,105 +411,16 @@ import socket
 hostname, _, ips = socket.gethostbyname_ex(socket.gethostname())
 INTERNAL_IPS = [f"{ip[:-1]}1" for ip in ips] + ["127.0.0.1", "10.0.2.2"]
 DEFAULT_CHARSET = "utf-8"
-from celery.schedules import crontab
+from mulearnbackend.celery_schedules import SCHEDULES, select_schedules
 
-from mulearnbackend.celery_schedules import select_schedules
-
-# BEAT_SCHEDULES chooses which of the schedules below this deployment's beat registers:
-# "all" (the default, also when unset or empty), "none", or a comma-separated list of
-# schedule names, for example "push-dispatch-due-campaigns,refresh-leaderboards-cron".
-# Keywords are case-insensitive. An unknown name stops every process at startup, so a
-# typo never silently turns schedules off. This is deployment configuration, not a
-# feature switch (docs/architecture/adr/ADR-042-background-work-celery.md).
+# BEAT_SCHEDULES chooses which of the schedules in SCHEDULES (mulearnbackend/celery_schedules.py)
+# this deployment's beat registers: "all" (the default, also when unset or empty), "none", or a
+# comma-separated list of schedule names, for example
+# "push-dispatch-due-campaigns,refresh-leaderboards-cron". Keywords are case-insensitive. An
+# unknown name stops every process at startup, and config_check reports it, so a typo never
+# silently turns schedules off. This is deployment configuration, not a feature switch
+# (docs/architecture/adr/ADR-042-background-work-celery.md).
 BEAT_SCHEDULES = config.get("BEAT_SCHEDULES")
 
-CELERY_BEAT_SCHEDULE = {
-    'intern-daily-status-cron': {
-        'task': 'mu_celery.intern_cron.intern_daily_status_cron',
-        'schedule': crontab(hour=0, minute=5),
-    },
-    # 18:30 UTC = 00:00 IST: ends tenures whose end_date passed the IST day before.
-    'intern-tenure-end-cron': {
-        'task': 'mu_celery.intern_cron.intern_tenure_end_cron',
-        'schedule': crontab(hour=18, minute=30),
-    },
-    'intern-task-deadline-cron': {
-        'task': 'mu_celery.intern_cron.intern_task_deadline_cron',
-        'schedule': crontab(hour=0, minute=10),
-    },
-    # 18:35 UTC = 00:05 IST the next day, so it fires at the start of the IST
-    # day the monthly review window opens / closes.
-    'intern-monthly-review-window-cron': {
-        'task': 'mu_celery.intern_cron.intern_monthly_review_window_cron',
-        'schedule': crontab(hour=18, minute=35),
-    },
-    'update-alumni-status-cron': {
-        'task': 'mu_celery.alumni_cron.update_alumni_status_cron',
-        'schedule': crontab(hour=0, minute=15),
-    },
-    'transition-mentorship-session-statuses': {
-        'task': 'mu_celery.mentor_tasks.transition_mentorship_session_statuses',
-        'schedule': crontab(minute='*/15'),
-    },
-    'expire-stale-mentor-applications': {
-        'task': 'mu_celery.mentor_tasks.expire_stale_applications',
-        'schedule': crontab(hour=0, minute=20),
-    },
-    'expire-stale-mentor-grants': {
-        'task': 'mu_celery.mentor_tasks.expire_stale_grants',
-        'schedule': crontab(hour=0, minute=25),
-    },
-    'expire-stale-company-jobs': {
-        'task': 'mu_celery.company_tasks.expire_stale_jobs',
-        'schedule': crontab(hour=0, minute=30),
-    },
-    'transition-event-statuses': {
-        'task': 'mu_celery.event_cron.transition_event_statuses_task',
-        'schedule': crontab(hour=0, minute=35),
-    },
-    # Keeps organization.cached_total_karma / .cached_member_count fresh for the
-    # campus search sort. Every 15 minutes: these drive ranking, not correctness,
-    # so some lag is acceptable, but a daily refresh would visibly stale the
-    # leaderboard.
-    'refresh-org-aggregates-cron': {
-        'task': 'mu_celery.org_aggregates_cron.refresh_org_aggregates',
-        'schedule': crontab(minute='*/15'),
-    },
-    # Keeps learning_circle.cached_total_karma / .cached_rank fresh for the
-    # circle detail view's ranking display. Same 15-minute cadence and lag
-    # rationale as refresh-org-aggregates-cron above.
-    'refresh-learning-circle-aggregates-cron': {
-        'task': 'mu_celery.learning_circle_aggregates_cron.refresh_learning_circle_aggregates',
-        'schedule': crontab(minute='*/15'),
-    },
-    'refresh-leaderboards-cron': {
-        'task': 'mu_celery.leaderboard_cron.refresh_leaderboards',
-        'schedule': crontab(hour='0,12', minute=0),  # 00:00 and 12:00 UTC
-    },
-    # Push notifications (docs/push-notifications.md).
-    'push-engagement-hourly': {
-        'task': 'mu_celery.push_tasks.run_engagement',
-        'schedule': crontab(minute=5),
-    },
-    'push-dispatch-due-campaigns': {
-        'task': 'mu_celery.push_tasks.dispatch_due_campaigns',
-        'schedule': crontab(minute='*'),
-    },
-    'push-purge-logs-daily': {
-        'task': 'mu_celery.push_tasks.purge_push_logs',
-        'schedule': crontab(hour=1, minute=40),
-    },
-    # Expire unfinished uploads and delete unused images (via the media worker).
-    'media-cleanup': {
-        'task': 'mu_celery.media_cleanup.media_cleanup',
-        'schedule': crontab(minute='*/30'),
-    },
-    # Temporary: checks that celery beat runs. Count goes up by 1 every 60s.
-    # See mu_celery/beat_test_cron.py. Remove once beat is confirmed.
-    'beat-test-counter': {
-        'task': 'mu_celery.beat_test_cron.beat_test_counter',
-        'schedule': 60.0,
-    },
-}
-CELERY_BEAT_SCHEDULE = select_schedules(CELERY_BEAT_SCHEDULE, BEAT_SCHEDULES)
+CELERY_BEAT_SCHEDULE = select_schedules(SCHEDULES, BEAT_SCHEDULES)
 

@@ -1,7 +1,7 @@
 import pytest
 from django.core.exceptions import ImproperlyConfigured
 
-from mulearnbackend.celery_schedules import parse_selection, select_schedules
+from mulearnbackend.celery_schedules import SCHEDULES, parse_selection, select_schedules, validate
 
 SCHEDULE = {
     "intern-daily-status-cron": {"task": "a"},
@@ -72,3 +72,26 @@ def test_schedule_names_keep_their_case():
 
 def test_the_parsed_selection_drops_spaces_empty_items_and_repeats():
     assert parse_selection(" b , a,,b, ALL, all ,") == ["b", "a", "all"]
+
+
+def test_settings_registers_the_schedules_beat_schedules_chooses_from_the_table():
+    from django.conf import settings
+
+    assert settings.CELERY_BEAT_SCHEDULE == select_schedules(SCHEDULES, settings.BEAT_SCHEDULES)
+    assert "media-cleanup" in SCHEDULES
+
+
+@pytest.mark.parametrize("selection", ["all", "", "none,", "ALL,all", "media-cleanup, push-dispatch-due-campaigns,"])
+def test_validate_accepts_what_select_schedules_accepts(selection):
+    assert validate(selection) is None
+
+
+@pytest.mark.parametrize(
+    ("selection", "message"),
+    [
+        ("nosuch-cron", "BEAT_SCHEDULES names unknown schedules: nosuch-cron."),
+        ("all,media-cleanup", "BEAT_SCHEDULES: all must be used on its own, not with media-cleanup."),
+    ],
+)
+def test_validate_returns_the_error_select_schedules_raises(selection, message):
+    assert validate(selection).startswith(message)

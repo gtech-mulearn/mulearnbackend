@@ -11,6 +11,7 @@ MULEARN_ENV names the environment: local (the default), dev, staging or producti
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 from urllib.parse import urlsplit
 
 from django.core.exceptions import ImproperlyConfigured
@@ -34,6 +35,16 @@ class RedisURL:
     """Setting type: a redis://, rediss:// or unix:// URL. An empty value means not configured."""
 
 
+class Choices(frozenset):
+    """Setting type: one of a fixed set of words, matched without case and parsed to lower case.
+
+    For example ``Setting("LOG_FORMAT", Choices({"text", "json"}), default="text")``.
+    """
+
+    def __new__(cls, words):
+        return super().__new__(cls, (word.lower() for word in words))
+
+
 _REDIS_SCHEMES = ("redis", "rediss", "unix")
 
 
@@ -50,6 +61,10 @@ class Setting:
     secret: bool = False
     # For int settings: the smallest value allowed, or None for no limit.
     minimum: int | None = None
+    # A further check of the parsed value, run by problems() (so at startup and by config_check):
+    # it returns an error message, or None if the value is fine. The message must not contain the
+    # value of a secret setting.
+    check: Callable[[Any], str | None] | None = None
 
 
 _declared: dict[str, Setting] = {}
@@ -93,6 +108,11 @@ def parse(setting: Setting, raw: str):
         return number
     if kind == list[str]:
         return [item.strip() for item in raw.split(",")]
+    if isinstance(kind, Choices):
+        word = raw.strip().lower()
+        if word in kind:
+            return word
+        raise ConfigError(f"{setting.name} must be one of {', '.join(sorted(kind))}{_shown(setting, raw)}")
     if kind is URL:
         if raw == "":
             return raw
@@ -164,9 +184,13 @@ def problems(source: Source | None = None, env: str | None = None) -> list[str]:
                 found.append(f"{name} is required in {env} but isn't set.")
             continue
         try:
-            parse(setting, raw)
+            parsed = parse(setting, raw)
         except ConfigError as error:
             found.append(str(error))
+            continue
+        message = setting.check(parsed) if setting.check is not None else None
+        if message:
+            found.append(message)
     return found
 
 
