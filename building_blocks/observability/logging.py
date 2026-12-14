@@ -7,11 +7,14 @@ Selected with LOG_FORMAT=json. Redaction works in three layers:
   accessToken, refresh_token or user_email. That covers a dict message and every mapping among a
   %-format message's arguments (``log.info("signed up %s", {"email": ...})``), which are redacted
   before the message is formatted. The record itself is never changed: other handlers see it as is.
-- **By key, in exception and stack text.** A sensitive key followed by ``:`` or ``=`` and a value
-  (``{'password': 'x'}``, ``email=a@b.in``) keeps the key and loses the value.
-- **By value, everywhere.** Emails, Indian mobile numbers, bearer tokens and JWTs are replaced in
-  every string of the line (the message, extra values, the exception and the stack), except the
-  fixed fields (time, level, logger, request_id, user_id, trace_id).
+- **By key, in text.** A sensitive key followed by ``:`` or ``=`` and a value (``{'password': 'x'}``,
+  ``email=a@b.in``, ``?token=x&``, ``'otp': ['1234']``) keeps the key and loses the value, in every
+  string of the line: the message, extra values, the exception and the stack.
+- **By value, everywhere.** Emails (also URL-encoded), Indian mobile numbers, bearer tokens and JWTs
+  are replaced in every string of the line.
+
+Neither touches the fixed fields (time, level, logger, request_id, user_id, trace_id). Both scans
+take time linear in the text, so a long string from a request can't stall the worker.
 
 Log ids, never personal data, in messages: the value patterns are a safety net, not a licence.
 """
@@ -33,18 +36,21 @@ _STANDARD = frozenset(vars(logging.LogRecord("", 0, "", 0, "", (), None))) | {"m
 _FIXED = frozenset({"time", "level", "logger", "request_id", "user_id", "trace_id"})
 
 # Values that are personal data or credentials wherever they appear.
+# Each starts only where its lookbehind allows, at most once per run of the characters it scans, so
+# a search takes time linear in the text.
 VALUE_PATTERNS = (
-    re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+"),  # email
-    re.compile(r"(?<!\d)(?:\+91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}(?!\d)"),  # Indian mobile
+    re.compile(r"(?<![\w.+%-])[\w.+%-]+(?:@|%40)[\w-]+(?:\.[\w-]+)+"),  # email, also URL-encoded
+    # Indian mobile: 10 digits from 6-9, maybe after +91, 91 or 0; not inside a longer id such as a hex one.
+    re.compile(r"(?<![0-9A-Za-z])(?:(?:\+?91|0)[\s-]?)?[6-9]\d{4}[\s-]?\d{5}(?![0-9A-Za-z])"),
     re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+"),  # bearer token
     re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"),  # JWT
 )
-# A key, optionally quoted, then ":" or "=", then a quoted value or a bare one. A bare value stops at
-# whitespace, separators and brackets; the value after a key that isn't sensitive is searched again.
-_KEY_VALUE = re.compile(
-    r"""(?P<key>(?P<quote>["']?)(?P<name>[A-Za-z_][\w-]*)(?P=quote)\s*[:=]\s*)"""
-    r"""(?P<value>"[^"]*"|'[^']*'|[^\s,;&(){}\[\]"']+)"""
-)
+# A key, optionally quoted, then ":" or "=". It starts only after a character that can't be part of
+# a name, so a long run of word characters is scanned once, not once per character.
+_KEY = re.compile(r"""(?<![\w-])(?P<quote>["']?)(?P<name>[A-Za-z_][\w-]*)(?P=quote)\s*[:=]\s*""")
+# The value after a sensitive key: quoted (also as bytes), a list, or bare up to whitespace,
+# separators and brackets.
+_VALUE = re.compile(r"""b?"[^"]*"|b?'[^']*'|\[[^\]]*\]|[^\s,;&(){}\[\]"']+""")
 
 
 def is_sensitive(key: str) -> bool:
@@ -68,16 +74,28 @@ def redact_values(text: str) -> str:
 
 
 def _redact_pairs(text: str) -> str:
-    def replace(match: re.Match) -> str:
-        value = match["value"]
-        if not is_sensitive(match["name"]):
-            # The value can hold pairs of its own: "detail='password=x'", "KeyError: password=x".
-            return match["key"] + _redact_pairs(value)
-        if value[:1] in "\"'":
-            return f"{match['key']}{value[0]}{REDACTED}{value[0]}"
-        return match["key"] + REDACTED
+    """``text`` with the value after every sensitive key replaced, in one pass.
 
-    return _KEY_VALUE.sub(replace, text)
+    After a key that isn't sensitive the scan goes on from its value, which can hold pairs of its
+    own: "detail='password=x'", "KeyError: password=x". After a sensitive key its value is skipped.
+    """
+    parts = []
+    position = 0
+    while key := _KEY.search(text, position):
+        if not is_sensitive(key["name"]):
+            parts.append(text[position : key.end()])
+            position = key.end()
+            continue
+        value = _VALUE.match(text, key.end())
+        parts.append(text[position : key.end()])
+        if value is None:
+            position = key.end()
+            continue
+        quote = value[0][-1] if value[0][-1:] in "\"'" and value[0][:1] in "b\"'" else ""
+        parts.append(f"{quote}{REDACTED}{quote}")
+        position = value.end()
+    parts.append(text[position:])
+    return "".join(parts)
 
 
 def redact_key_values(text: str) -> str:
@@ -101,18 +119,22 @@ def _redacted_args(args):
     return tuple(redact(arg) if isinstance(arg, Mapping) else arg for arg in args)
 
 
+def _scrub_text(text: str) -> str:
+    return redact_values(redact_key_values(text))
+
+
 def _scrub(value):
-    """``value`` with the value patterns replaced in every string. Other objects become their str(), as
-    json.dumps(default=str) would show them, so nothing escapes the patterns."""
+    """``value`` with sensitive pairs and the value patterns replaced in every string. Other objects
+    become their str(), as json.dumps(default=str) would show them, so nothing escapes either."""
     if isinstance(value, str):
-        return redact_values(value)
+        return _scrub_text(value)
     if isinstance(value, dict):
         return {key: _scrub(item) for key, item in value.items()}
     if isinstance(value, list):
         return [_scrub(item) for item in value]
     if value is None or isinstance(value, (bool, int, float)):
         return value
-    return redact_values(str(value))
+    return _scrub_text(str(value))
 
 
 class JsonFormatter(logging.Formatter):
@@ -136,8 +158,9 @@ class JsonFormatter(logging.Formatter):
             if key not in _STANDARD and key not in line:
                 line[key] = REDACTED if is_sensitive(key) else redact(value)
         if record.exc_info:
-            line["exception"] = redact_key_values(self.formatException(record.exc_info))
+            line["exception"] = self.formatException(record.exc_info)
         if record.stack_info:
-            line["stack"] = redact_key_values(self.formatStack(record.stack_info))
+            line["stack"] = self.formatStack(record.stack_info)
+        # Every string but the fixed fields loses its sensitive pairs and values here.
         line = {key: value if key in _FIXED else _scrub(value) for key, value in line.items()}
         return json.dumps(line, default=str, ensure_ascii=False)

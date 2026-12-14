@@ -3,13 +3,20 @@ import logging
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
 from django.conf import settings
 
 from building_blocks.observability import context
-from building_blocks.observability.logging import REDACTED, VALUE_PATTERNS, JsonFormatter, redact_key_values
+from building_blocks.observability.logging import (
+    REDACTED,
+    VALUE_PATTERNS,
+    JsonFormatter,
+    redact_key_values,
+    redact_values,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 SECRETS = {
@@ -201,8 +208,77 @@ def test_each_value_pattern_matches_what_it_should_and_nothing_else(kind, matchi
 
 
 def test_ids_match_no_value_pattern():
-    for text in ("3f2a9c0e7b1d4a6f8e5c2b0a9d7f1e3c", "0b5c3f5e-8a2d-4c41-9d0e-2f1a3b4c5d6e", "req_0193a1b2c3d4"):
-        assert not [pattern for pattern in VALUE_PATTERNS if pattern.search(text)]
+    ids = (
+        "3f2a9c0e7b1d4a6f8e5c2b0a9d7f1e3c",
+        "0b5c3f5e-8a2d-4c41-9d0e-2f1a3b4c5d6e",
+        "req_0193a1b2c3d4",
+        "3f2a9876543210bc",  # a hex id with a run of ten digits
+    )
+    for text in ids:
+        assert not [pattern for pattern in VALUE_PATTERNS if pattern.search(text)], text
+
+
+@pytest.mark.parametrize(
+    "number", ["+91 98765 43210", "+919876543210", "919876543210", "09876543210", "98765-43210", "9876543210"]
+)
+def test_mobile_numbers_with_each_prefix_are_redacted(number):
+    assert redact_values(f"call {number} now") == "call [redacted] now"
+
+
+def test_a_url_encoded_email_is_redacted():
+    assert redact_values("GET /verify?to=person%40example.com&x=1") == "GET /verify?to=[redacted]&x=1"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("{'password': ['hunter2']}", "{'password': [redacted]}"),
+        ("{'password': b'hunter2'}", "{'password': '[redacted]'}"),
+        (
+            "<WSGIRequest: GET '/api/reset/?token=abc123&step=2'>",
+            "<WSGIRequest: GET '/api/reset/?token=[redacted]&step=2'>",
+        ),
+        ("a=b=c=password=hunter2", "a=b=c=password=[redacted]"),
+    ],
+)
+def test_more_shapes_of_sensitive_pairs_lose_their_values(text, expected):
+    assert redact_key_values(text) == expected
+
+
+def test_a_sensitive_pair_in_a_message_is_redacted():
+    # As the error middleware logs a request: the body's repr inside the message, no exc_info.
+    body = {"username": "x", "password": "hunter2"}
+    line = json.loads(render(record(msg=f"BODY: {body}\nAUTH: token=abc.def", args=())))
+
+    assert "hunter2" not in line["message"]
+    assert "abc.def" not in line["message"]
+    assert "'username': 'x'" in line["message"]
+
+
+def test_a_sensitive_pair_in_an_extra_string_is_redacted():
+    line = json.loads(render(record(extra={"request": "<WSGIRequest: POST '/login?otp=424242'>"})))
+
+    assert line["request"] == "<WSGIRequest: POST '/login?otp=[redacted]'>"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ValueError: " + "a" * 200_000,  # one long word with no separator
+        "a=" * 100_000,  # a chain of keys, which a recursive scan would follow 100,000 deep
+        "a " * 100_000 + ":",
+        "eyJ" + "a" * 200_000,
+        "x@" + "a" * 200_000,
+        "9" * 200_000,
+    ],
+)
+def test_redaction_takes_linear_time(text):
+    started = time.perf_counter()
+
+    render(record(msg=text, args=(), exc_info=raised(ValueError(text))))
+
+    # Quadratic scans took 18 s on 40,000 characters; linear ones take well under a second on 200,000.
+    assert time.perf_counter() - started < 2
 
 
 def test_the_fixed_fields_are_never_rewritten():
