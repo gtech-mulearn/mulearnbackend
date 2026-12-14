@@ -219,29 +219,36 @@ Base path: `/api/dashboard/user/`
 
 
 ## Endpoint: `info/`
-- Brief: Collection endpoint.
-- Request body example (JSON):
-```json
-{
-  "field1": "value1",
-  "field2": "value2"
-}
-```
+- `GET /api/v1/dashboard/user/info/`: the signed-in user's info.
+- Request body: none.
 - Response example (success):
 ```json
 {
   "hasError": false,
   "statusCode": 200,
-  "message": {
-    "general": [
-      "Success"
-    ]
-  },
+  "message": { "general": [] },
   "response": {
-    "data": "..."
+    "muid": "jane-doe@mulearn",
+    "full_name": "Jane Doe",
+    "email": "jane@example.com",
+    "mobile": null,
+    "gender": null,
+    "dob": null,
+    "exist_in_guild": false,
+    "joined": "2026-12-14 10:00:00+00:00",
+    "roles": ["Mentor"],
+    "profile_pic": null,
+    "dynamic_type": [],
+    "user_domains": [],
+    "user_endgoals": [],
+    "interested_in_work": false,
+    "interested_in_gig_work": false,
+    "company": null,
+    "preferred_mentor_tier": "IG_MENTOR"
   }
 }
 ```
+- `preferred_mentor_tier`: the mentor type picked at signup: `"IG_MENTOR"`, `"COMPANY_MENTOR"` or `null` (not a mentor signup, signed up before this field existed, or no settings row). It is a preference used to pre-fill the mentor application, **not** a tier the user holds; the held tiers come from `GET /api/v1/dashboard/mentor/status/`. Never `"CAMPUS_MENTOR"`.
 
 
 ## Endpoint: `forgot-password/`

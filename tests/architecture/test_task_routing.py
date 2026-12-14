@@ -44,9 +44,17 @@ def worker_tasks():
 
 
 def test_every_mu_celery_module_is_imported_by_the_celery_app():
-    modules = {f"mu_celery.{module.name}" for module in pkgutil.iter_modules(mu_celery.__path__)}
+    modules = {
+        f"mu_celery.{module.name}"
+        for module in pkgutil.iter_modules(mu_celery.__path__)
+        if not module.name.startswith("test")
+    }
 
     assert modules <= set(app.conf.include)
+
+
+def test_no_test_module_is_imported_by_the_celery_app():
+    assert [name for name in app.conf.include if name.rsplit(".", 1)[-1].startswith("test")] == []
 
 
 def own_queues(worker_tasks):

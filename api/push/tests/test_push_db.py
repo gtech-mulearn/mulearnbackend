@@ -7,6 +7,7 @@ environment (see test_push_logic.py); never against a shared database.
 from datetime import datetime, timedelta, timezone as tz
 from unittest import mock
 
+import pytest
 from django.conf import settings
 from django.db import connection
 from django.test import TransactionTestCase, override_settings
@@ -63,7 +64,10 @@ def _clear():
         for model in reversed(MODELS):
             cursor.execute(f'DELETE FROM "{model._meta.db_table}"')
 
-assert "sqlite" in settings.DATABASES["default"]["ENGINE"], "run with the in-memory SQLite env"
+if "sqlite" not in settings.DATABASES["default"]["ENGINE"]:
+    # Never against MySQL: the tables are created and dropped here. Skipping (not asserting)
+    # lets the MySQL tier collect the whole repository and run only its marked tests.
+    pytest.skip("runs with the in-memory SQLite env only", allow_module_level=True)
 
 
 def ok_all(tokens, title, body, data):

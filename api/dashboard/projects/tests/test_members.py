@@ -1,6 +1,9 @@
 import pytest
 from rest_framework.test import APIClient
 
+# These tests write schema tables, so they run on the MySQL tier (tests/README.md).
+pytestmark = [pytest.mark.mysql, pytest.mark.django_db]
+
 
 URL = lambda pid: f"/api/v1/dashboard/projects/{pid}/members/"
 ITEM_URL = lambda pid, mid: f"/api/v1/dashboard/projects/{pid}/members/{mid}/"

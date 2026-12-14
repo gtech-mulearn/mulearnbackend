@@ -31,6 +31,47 @@ from PIL import Image
 MAX_PAGE_SIZE = 1000
 
 
+def ranks_for_users(ranked_qs, order_by, user_ids):
+    """
+    Return {user_id: position} for just `user_ids`, where position is the
+    1-based place of each row of `ranked_qs` when ordered by `order_by`.
+
+    Several list views used to load every row of a campus, district or zone
+    into Python to build a rank dict, then use only the 10-100 entries for the
+    current page. This asks the database for the positions of the page's users
+    only: ROW_NUMBER() over the whole set, filtered outside the window so the
+    filter does not change the numbering.
+
+    ranked_qs must have one row per user (e.g. a Wallet queryset) and a
+    `user_id` column. order_by is a list of field names as for order_by().
+    """
+    from django.db import connection
+    from django.db.models import F, Window
+    from django.db.models.functions import RowNumber
+
+    user_ids = list(dict.fromkeys(user_ids))
+    if not user_ids:
+        return {}
+    ordering = [
+        F(name[1:]).desc() if name.startswith("-") else F(name).asc()
+        for name in order_by
+    ]
+    inner = (
+        ranked_qs.order_by()
+        .annotate(row_position=Window(expression=RowNumber(), order_by=ordering))
+        .values("user_id", "row_position")
+    )
+    sql, params = inner.query.sql_with_params()
+    placeholders = ", ".join(["%s"] * len(user_ids))
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f"SELECT ranked.user_id, ranked.row_position FROM ({sql}) ranked "
+            f"WHERE ranked.user_id IN ({placeholders})",
+            [*params, *user_ids],
+        )
+        return dict(cursor.fetchall())
+
+
 def check_alumni_status(graduation_year):
     """
     Returns True if graduation_year is a valid 4-digit year and is in the past.
@@ -269,7 +310,7 @@ class CommonUtils:
         return compressed_response
 
 
-def cache_view_response(key: str, timeout: int):
+def cache_view_response(key, timeout: int):
     """
     Cache a parameterless GET view's success envelope under one fixed key.
 
@@ -279,6 +320,10 @@ def cache_view_response(key: str, timeout: int):
     Redis). Only 200 responses are cached; the cached value is the rendered
     JSON, so the response bytes are identical to an uncached call. A cache
     outage falls back to running the view.
+
+    `key` may also be a function returning the key, called once per request
+    before the view runs (None skips the cache for that request). This lets a
+    writer move readers to a new key, e.g. a key carrying a generation.
     """
     from functools import wraps
     from rest_framework.renderers import JSONRenderer
@@ -289,8 +334,11 @@ def cache_view_response(key: str, timeout: int):
     def decorator(view_method):
         @wraps(view_method)
         def wrapper(view, request, *args, **kwargs):
+            cache_key = key() if callable(key) else key
+            if cache_key is None:
+                return view_method(view, request, *args, **kwargs)
             try:
-                cached = _cache.get(key)
+                cached = _cache.get(cache_key)
             except Exception:
                 cached = None
             if cached is not None:
@@ -303,7 +351,7 @@ def cache_view_response(key: str, timeout: int):
             response = view_method(view, request, *args, **kwargs)
             if getattr(response, "status_code", None) == 200 and hasattr(response, "data"):
                 try:
-                    _cache.set(key, _json.loads(JSONRenderer().render(response.data)), timeout)
+                    _cache.set(cache_key, _json.loads(JSONRenderer().render(response.data)), timeout)
                 except Exception:
                     pass
             return response
@@ -508,6 +556,18 @@ class DateTimeUtils:
         """
         local_now = datetime.datetime.now(pytz.timezone("UTC"))
         return DateTimeUtils.format_time(local_now)
+
+    @staticmethod
+    def get_ist_today() -> datetime.date:
+        """
+        Returns today's calendar date in IST (Asia/Kolkata).
+
+        The project runs on UTC (settings.TIME_ZONE), so `now().date()` lags
+        the IST date between 00:00 and 05:30 IST. Use this wherever a business
+        rule is defined in terms of the user's local day (e.g. intern daily
+        timesheets). Stored timestamps stay UTC.
+        """
+        return now().astimezone(pytz.timezone("Asia/Kolkata")).date()
 
     @staticmethod
     def format_time(date_time: datetime.datetime) -> datetime.datetime:
@@ -758,3 +818,54 @@ def get_user_mentor_profile(user_id):
     """
     from db.user import UserMentor
     return UserMentor.objects.filter(user_id=user_id).first()
+
+
+def active_skill_ids(skill_ids):
+    """
+    The ids in `skill_ids` that name an active Skill, in the given order,
+    each once. One query instead of one `exists()` per id. The id column
+    compares case-insensitively, so the match and the de-duplication do too
+    (task_skill_link has a unique key on (task_id, skill_id), so a repeated
+    id used to fail the insert with a 500).
+    """
+    from db.skill import Skill
+
+    if not skill_ids:
+        return []
+    active = {
+        str(i).lower()
+        for i in Skill.objects.filter(id__in=skill_ids, is_active=True).values_list("id", flat=True)
+    }
+    result, seen = [], set()
+    for i in skill_ids:
+        key = str(i).lower()
+        if key in active and key not in seen:
+            seen.add(key)
+            result.append(i)
+    return result
+
+
+def task_skill_links_prefetch():
+    """
+    Prefetch for task lists whose serializer calls task_skills(). Ordered by
+    skill id: the per-task query it replaces had no ORDER BY and MySQL
+    returned the skills in that order.
+    """
+    from django.db.models import Prefetch
+    from db.skill import TaskSkillLink
+
+    return Prefetch(
+        "skill_links",
+        queryset=TaskSkillLink.objects.select_related("skill").order_by("skill_id"),
+    )
+
+
+def task_skills(task):
+    """A task's skills as {id, name, code}; uses task_skill_links_prefetch() when present."""
+    from db.skill import TaskSkillLink
+
+    if "skill_links" in getattr(task, "_prefetched_objects_cache", {}):
+        links = task.skill_links.all()
+    else:
+        links = TaskSkillLink.objects.filter(task_id=task.id).select_related("skill").order_by("skill_id")
+    return [{"id": link.skill.id, "name": link.skill.name, "code": link.skill.code} for link in links]

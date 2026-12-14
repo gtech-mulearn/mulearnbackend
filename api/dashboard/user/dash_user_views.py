@@ -4,15 +4,26 @@ from datetime import timedelta
 from decouple import config as decouple_config
 from django.contrib.auth.hashers import make_password
 from django.core.files.storage import FileSystemStorage
+from PIL import Image
+from django.db import transaction
 from django.db.models import Prefetch, Q
 from rest_framework.views import APIView
 
 from db.organization import UserOrganizationLink
 from db.task import UserIgLink
 from db.user import ForgotPassword, User, UserRoleLink
-from utils.permission import CustomizePermission, JWTUtils, role_required
+from utils.intern_permissions import deactivate_members, record_lead_removed
+from utils.permission import (
+    CustomizePermission,
+    JWTUtils,
+    includes_caller,
+    invalidate_verified_roles,
+    refuse_own_role_change,
+    role_required,
+    verified_role_required,
+)
 from utils.response import CustomResponse
-from utils.types import OrganizationType, RoleType, WebHookActions, WebHookCategory
+from utils.types import InternActorRole, OrganizationType, RoleType, WebHookActions, WebHookCategory
 from utils.utils import CommonUtils, DateTimeUtils, DiscordWebhooks, send_template_mail
 from . import dash_user_serializer
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiResponse
@@ -32,7 +43,8 @@ class UserInfoAPI(APIView):
     def get(self, request):
         user_muid = JWTUtils.fetch_muid(request)
         user = (
-            User.objects.prefetch_related(
+            User.objects.select_related("user_settings_user")
+            .prefetch_related(
                 "user_domains", "user_endgoals", "user_role_link_user__role"
             )
             .filter(muid=user_muid)
@@ -241,7 +253,7 @@ class UserManagementCSV(APIView):
 class UserVerificationAPI(APIView):
     authentication_classes = [CustomizePermission]
 
-    @role_required([RoleType.ADMIN.value])
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(
         tags=['Dashboard - User'],
         description="Retrieve User Verification.",
@@ -303,7 +315,7 @@ class UserVerificationAPI(APIView):
             data=serializer.data, pagination=queryset.get("pagination")
         )
 
-    @role_required([RoleType.ADMIN.value])
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(
         tags=['Dashboard - User'],
         description="Partially update User Verification.",
@@ -311,6 +323,8 @@ class UserVerificationAPI(APIView):
     )
     def patch(self, request, link_id):
         user = UserRoleLink.objects.get(id=link_id)
+        if includes_caller(request, [user.user_id]):
+            return refuse_own_role_change()
 
         user_serializer = dash_user_serializer.UserVerificationSerializer(
             user, data=request.data, partial=True
@@ -322,6 +336,7 @@ class UserVerificationAPI(APIView):
             ).get_failure_response()
 
         user_serializer.save()
+        invalidate_verified_roles(user.user_id)
         user_data = user_serializer.data
 
         DiscordWebhooks.general_updates(
@@ -340,14 +355,28 @@ class UserVerificationAPI(APIView):
             response={"user_role_link": user_data}
         ).get_success_response()
 
-    @role_required([RoleType.ADMIN.value])
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(tags=['Dashboard - User'], description="Delete User Verification.",
         responses={200: dash_user_serializer.UserVerificationSerializer},
     )
     def delete(self, request, link_id):
-        link = UserRoleLink.objects.get(id=link_id)
-        link.delete()
+        link = UserRoleLink.objects.select_related("role").get(id=link_id)
+        if includes_caller(request, [link.user_id]):
+            return refuse_own_role_change()
+        title = link.role.title
+        with transaction.atomic():
+            link.delete()
+            # An intern role taken away here must move the team membership too.
+            if title == RoleType.INTERN.value:
+                deactivate_members(
+                    [link.user_id], JWTUtils.fetch_user_id(request), role=InternActorRole.ADMIN.value
+                )
+            elif title == RoleType.INTERN_LEAD.value:
+                record_lead_removed(
+                    [link.user_id], JWTUtils.fetch_user_id(request), role=InternActorRole.ADMIN.value
+                )
 
+        invalidate_verified_roles(link.user_id)
         return CustomResponse(
             general_message="Link deleted successfully"
         ).get_success_response()
@@ -356,7 +385,7 @@ class UserVerificationAPI(APIView):
 class UserVerificationCSV(APIView):
     authentication_classes = [CustomizePermission]
 
-    @role_required([RoleType.ADMIN.value])
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(
         tags=['Dashboard - User'],
         description="Retrieve User Verification C S V.",
@@ -488,7 +517,21 @@ class ResetPasswordConfirmAPI(APIView):
         ).get_success_response()
 
 
+def _is_image(upload) -> bool:
+    """True when Pillow can read the upload as an image. Leaves the file at 0."""
+    try:
+        with Image.open(upload) as img:
+            img.verify()
+        return True
+    except Exception:
+        return False
+    finally:
+        upload.seek(0)
+
+
 class UserProfilePictureView(APIView):
+    permission_classes = [CustomizePermission]
+
     # def get(self, request, user_id):
     #     user = User.objects.filter(id=user_id).first()
 
@@ -522,7 +565,10 @@ class UserProfilePictureView(APIView):
         responses={200: dash_user_serializer.UserSerializer},
     )
     def post(self, request):
-        user_id = request.data.get("user_id")
+        # Security audit (H10): the user always comes from the token. A
+        # `user_id` in the body is ignored, so nobody can replace another
+        # user's picture.
+        user_id = JWTUtils.fetch_user_id(request)
         user = User.objects.filter(id=user_id).first()
 
         if user is None:
@@ -537,7 +583,8 @@ class UserProfilePictureView(APIView):
                 general_message="No profile picture"
             ).get_failure_response()
 
-        if not pic.content_type.startswith("image/"):
+        # The client sets content_type, so also check the bytes are an image.
+        if not pic.content_type.startswith("image/") or not _is_image(pic):
             return CustomResponse(
                 general_message="Expected an image"
             ).get_failure_response()

@@ -24,6 +24,7 @@ from db.task import (
     Wallet,
 )
 from db.user import (
+    MentorApplication,
     Role,
     Socials,
     User,
@@ -33,6 +34,7 @@ from db.user import (
     UserSettings,
 )
 from utils.exception import CustomException
+from utils.ig_members import invalidate_ig_list_cache
 from utils.types import OrganizationType, RoleType
 from utils.utils import DateTimeUtils, check_alumni_status
 from . import register_helper
@@ -97,7 +99,7 @@ class UserDetailSerializer(serializers.ModelSerializer):
     def get_role(self, obj):
         role_link = obj.user_role_link_user.filter(
             role__title__in=[RoleType.MENTOR.value, RoleType.ENABLER.value]
-        ).first()
+        ).select_related("role").first()
         return role_link.role.title if role_link else None
 
     class Meta:
@@ -298,17 +300,103 @@ class UnverifiedOrganizationCreateSerializer(serializers.ModelSerializer):
         fields = ["title", "org_type", "graduation_year", "department"]
 
 
+# Roles a user may pick for themselves at signup (security audit C1). Any other
+# role id (Admin, Fellow, Campus Lead, IG Lead...) is rejected with a 400, so
+# privileged roles can only be granted by an admin. Student and Mulearner are
+# auto-verified below; the others stay unverified until approved.
+SIGNUP_ROLE_TITLES = (
+    RoleType.STUDENT.value,
+    RoleType.MULEARNER.value,
+    RoleType.MENTOR.value,
+    RoleType.ENABLER.value,
+    RoleType.COMPANY.value,
+)
+
+# Mentor types a user may pick for themselves at signup. Campus Mentor is left
+# out on purpose: a Campus Lead nominates campus mentors (or an admin assigns
+# them), nobody self-registers as one.
+SIGNUP_MENTOR_TIERS = (
+    MentorApplication.MentorTier.IG_MENTOR.value,
+    MentorApplication.MentorTier.COMPANY_MENTOR.value,
+)
+CAMPUS_MENTOR_SELF_SERVICE_ERROR = (
+    "Campus Mentor is assigned by your Campus Lead and can't be chosen here."
+)
+
+
+def fill_missing_preferred_mentor_tier(user, tier):
+    """
+    Store a signup mentor type for an existing user who has none yet.
+
+    Used where signup skips the serializer (Google retry for an orphan user).
+    Silently does nothing unless the tier is a self-service tier, the user
+    holds the Mentor role and no tier is stored: a stored value is never
+    overwritten. Returns True when a value was written.
+    """
+    if tier not in SIGNUP_MENTOR_TIERS:
+        return False
+    if not UserRoleLink.objects.filter(
+        user=user, role__title=RoleType.MENTOR.value
+    ).exists():
+        return False
+    return bool(
+        UserSettings.objects.filter(
+            user=user, preferred_mentor_tier__isnull=True
+        ).update(preferred_mentor_tier=tier)
+    )
+
+
 class UserSerializer(serializers.ModelSerializer):
     role = serializers.PrimaryKeyRelatedField(
-        queryset=Role.objects.all(), required=False, write_only=True
+        queryset=Role.objects.filter(title__in=SIGNUP_ROLE_TITLES),
+        required=False,
+        write_only=True,
     )
     area_of_interest = serializers.PrimaryKeyRelatedField(
         queryset=InterestGroup.objects.all(), many=True, required=False
     )
+    # Mentor type picked at signup. Stored on user_settings and returned by
+    # /dashboard/user/info/ so the mentor application can reuse it.
+    preferred_mentor_tier = serializers.CharField(
+        required=False, allow_null=True, allow_blank=True, write_only=True
+    )
+
+    def validate_role(self, role):
+        # Second layer behind the filtered queryset: decide on the role's title,
+        # so a privileged role is refused however it was looked up.
+        if role is not None and role.title not in SIGNUP_ROLE_TITLES:
+            raise serializers.ValidationError("This role can't be chosen at signup.")
+        return role
+
+    def validate_preferred_mentor_tier(self, tier):
+        # Missing, null and "" all mean "not chosen".
+        if not tier:
+            return None
+        if tier == MentorApplication.MentorTier.CAMPUS_MENTOR.value:
+            raise serializers.ValidationError(CAMPUS_MENTOR_SELF_SERVICE_ERROR)
+        if tier not in SIGNUP_MENTOR_TIERS:
+            raise serializers.ValidationError(
+                f'"{tier}" is not a valid choice. Use one of: {", ".join(SIGNUP_MENTOR_TIERS)}.'
+            )
+        return tier
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        # A mentor type only makes sense for a Mentor signup. No role means
+        # the default (Mulearner), so a tier without a role is refused too.
+        role = attrs.get("role")
+        if attrs.get("preferred_mentor_tier") and (
+            role is None or role.title != RoleType.MENTOR.value
+        ):
+            raise serializers.ValidationError(
+                {"preferred_mentor_tier": "Only mentors can choose a mentor type."}
+            )
+        return attrs
 
     def create(self, validated_data):
         role = validated_data.pop("role", None)
         area_of_interest = validated_data.pop("area_of_interest", None)
+        preferred_mentor_tier = validated_data.pop("preferred_mentor_tier", None) or None
 
         validated_data["muid"] = register_helper.generate_muid(
             validated_data["full_name"]
@@ -323,7 +411,9 @@ class UserSerializer(serializers.ModelSerializer):
 
         Wallet.objects.create(**additional_values)
         Socials.objects.create(**additional_values)
-        UserSettings.objects.create(**additional_values)
+        UserSettings.objects.create(
+            preferred_mentor_tier=preferred_mentor_tier, **additional_values
+        )
 
         if level := Level.objects.filter(level_order="1").first():
             UserLvlLink.objects.create(level=level, grit=100, **additional_values)
@@ -355,6 +445,10 @@ class UserSerializer(serializers.ModelSerializer):
                     for ig in area_of_interest
                 }
             )
+            # bulk_create sends no post_save, so refresh the cached IG lists
+            # (their member counts) here. If signup is rolled back later
+            # (user.delete()), the post_delete receiver refreshes them again.
+            invalidate_ig_list_cache()
 
         return user
 
@@ -370,6 +464,7 @@ class UserSerializer(serializers.ModelSerializer):
             "role",
             "district",
             "area_of_interest",
+            "preferred_mentor_tier",
         ]
         extra_kwargs = {
             # Google sign-ups don't supply a password — must be optional here.

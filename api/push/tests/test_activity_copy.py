@@ -12,9 +12,11 @@ from api.notification.tests.helpers import hit
 from api.push.sender import Message
 from api.push.views import AdminStatsAPI
 from db.push import PushConfig, PushDeliveryLog, UserPushDevice
-from db.user import Role, User, UserRoleLink
+from db.user import DynamicRole, DynamicUser, Role, User, UserRoleLink
 from mu_celery import push_tasks
+from utils.permission import invalidate_dynamic_access
 from utils.tests.unmanaged_db import UnmanagedDbTestCase, make_user
+from utils.types import ManagementType
 
 PRODUCER_CONTEXT = {
     "KARMA_AWARDED": {"karma": 20, "reason": "Intro to Git"},
@@ -117,11 +119,19 @@ class TaskTests(UnmanagedDbTestCase):
 
 
 class StatsDb(UnmanagedDbTestCase):
-    MODELS = [User, Role, UserRoleLink, PushDeliveryLog, UserPushDevice]
+    MODELS = [User, Role, UserRoleLink, DynamicRole, DynamicUser, PushDeliveryLog, UserPushDevice]
 
     def setUp(self):
         super().setUp()
         self.fellow = make_user("f1", {"Fellow": True})
+        DynamicUser.objects.create(
+            id="du1",
+            type=ManagementType.PUSH_NOTIFICATIONS.value,
+            user=self.fellow,
+            created_by=self.fellow,
+            updated_by=self.fellow,
+        )
+        invalidate_dynamic_access(ManagementType.PUSH_NOTIFICATIONS.value)
 
     def log(self, variant, status="sent", opened=False):
         from django.utils import timezone

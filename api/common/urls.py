@@ -2,6 +2,7 @@ from django.urls import path
 
 from .common_views import *
 from .external_api_views import ExternalUserDetailsAPI
+from .beat_test_views import BeatTestCountAPI
 from . import common_views
 from .college_details_views import CollegeDetailsAPI
 from api.dashboard.company import job_views
@@ -26,6 +27,8 @@ urlpatterns = [
     path('lc-enrollment/csv/', common_views.LearningCircleEnrollmentCSV.as_view()),
 
     path('global-count/', common_views.GlobalCountAPI.as_view()),
+    # Temporary: celery beat test counter (no auth).
+    path('beat-test-count/', BeatTestCountAPI.as_view()),
 
     path('gta-sandshore/', common_views.GTASANDSHOREAPI.as_view()),
     path('profile-pic/<str:muid>/', common_views.UserProfilePicAPI.as_view()),

@@ -158,7 +158,8 @@ jobs:
       - name: MySQL tier
         run: |
           cp .env.sample .env
-          scripts/test.sh --mysql tests/ building_blocks/ modules/
+          # No paths: every test marked mysql, wherever it lives (api/ and utils/ included).
+          scripts/test.sh --mysql
 
       # The snapshot of the loaded schema (issue 0055). The MySQL tier fails when it differs from the
       # committed schema/latest.json; the artifact is then the refreshed file to commit. Only after a

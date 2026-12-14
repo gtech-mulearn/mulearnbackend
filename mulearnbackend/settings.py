@@ -386,14 +386,24 @@ PUSH_ENABLED = config.get("PUSH_ENABLED")
 
 DEFAULT_FILE_STORAGE = "django.core.files.storage.FileSystemStorage"
 
-# Public base URL of the R2 bucket (custom domain). Images are uploaded by the
-# media worker (mulearn-media-worker), which returns a key; the backend only
-# stores that key and builds the public URL from it (see utils/media_keys.py).
-# Upload modules (module -> R2 folder) are defined in utils/media_modules.py.
-# No R2 credentials are needed here.
-# Required (no default): without it image URLs would silently become relative
-# paths that 404, so a missing value must stop startup instead.
-R2_PUBLIC_BASE_URL = config.get("R2_PUBLIC_BASE_URL")
+# Images (see utils/media_service.py). The backend never handles image bytes
+# and holds no R2 credentials: it signs short-lived upload grants, the media
+# worker (mulearn-media-worker) stores and serves the images.
+# Required (no defaults): a missing value must stop startup, not break uploads later.
+#   MEDIA_GRANT_PRIVATE_KEY  ES256 (P-256) private key, PEM; a one-line value may use a literal backslash-n for newlines.
+#                            The worker has only the public key (GRANT_PUBLIC_KEYS).
+#   MEDIA_GRANT_KEY_ID       "kid" of that key, so keys can be rotated.
+#   MEDIA_WORKER_URL         worker base URL, for upload URLs and cleanup calls.
+#   MEDIA_PUBLIC_BASE_URL    base URL of image links (<base>/v1/media/<media_id>).
+#   MEDIA_SERVICE_SECRET     shared secret for backend <-> worker calls.
+# Declared with their types in mulearnbackend/config_settings.py.
+MEDIA_GRANT_PRIVATE_KEY = config.get("MEDIA_GRANT_PRIVATE_KEY")
+MEDIA_GRANT_KEY_ID = config.get("MEDIA_GRANT_KEY_ID")
+MEDIA_WORKER_URL = config.get("MEDIA_WORKER_URL")
+MEDIA_PUBLIC_BASE_URL = config.get("MEDIA_PUBLIC_BASE_URL")
+MEDIA_SERVICE_SECRET = config.get("MEDIA_SERVICE_SECRET")
+# true = the cleanup task only logs what it would delete (mu_celery/media_cleanup.py).
+MEDIA_CLEANUP_DRY_RUN = config.get("MEDIA_CLEANUP_DRY_RUN")
 
 import socket
 
@@ -417,9 +427,20 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'mu_celery.intern_cron.intern_daily_status_cron',
         'schedule': crontab(hour=0, minute=5),
     },
+    # 18:30 UTC = 00:00 IST: ends tenures whose end_date passed the IST day before.
+    'intern-tenure-end-cron': {
+        'task': 'mu_celery.intern_cron.intern_tenure_end_cron',
+        'schedule': crontab(hour=18, minute=30),
+    },
     'intern-task-deadline-cron': {
         'task': 'mu_celery.intern_cron.intern_task_deadline_cron',
         'schedule': crontab(hour=0, minute=10),
+    },
+    # 18:35 UTC = 00:05 IST the next day, so it fires at the start of the IST
+    # day the monthly review window opens / closes.
+    'intern-monthly-review-window-cron': {
+        'task': 'mu_celery.intern_cron.intern_monthly_review_window_cron',
+        'schedule': crontab(hour=18, minute=35),
     },
     'update-alumni-status-cron': {
         'task': 'mu_celery.alumni_cron.update_alumni_status_cron',
@@ -476,6 +497,17 @@ CELERY_BEAT_SCHEDULE = {
     'push-purge-logs-daily': {
         'task': 'mu_celery.push_tasks.purge_push_logs',
         'schedule': crontab(hour=1, minute=40),
+    },
+    # Expire unfinished uploads and delete unused images (via the media worker).
+    'media-cleanup': {
+        'task': 'mu_celery.media_cleanup.media_cleanup',
+        'schedule': crontab(minute='*/30'),
+    },
+    # Temporary: checks that celery beat runs. Count goes up by 1 every 60s.
+    # See mu_celery/beat_test_cron.py. Remove once beat is confirmed.
+    'beat-test-counter': {
+        'task': 'mu_celery.beat_test_cron.beat_test_counter',
+        'schedule': 60.0,
     },
 }
 CELERY_BEAT_SCHEDULE = select_schedules(CELERY_BEAT_SCHEDULE, BEAT_SCHEDULES)

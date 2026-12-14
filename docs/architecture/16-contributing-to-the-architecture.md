@@ -15,7 +15,7 @@ cp .env.local.example .env.local                     # read by the containers
 pip install -r requirements.txt -r requirements-dev.txt
 docker compose -f docker-compose.local.yml up -d   # MySQL from schema/latest.sql, two Redis, web, worker, beat, relay
 scripts/test.sh tests/                              # the SQLite tier's new tests; must pass on a fresh clone
-scripts/test.sh --mysql tests/                      # the MySQL tier against the local test_mulearn
+scripts/test.sh --mysql                             # the MySQL tier against the local test_mulearn
 ```
 
 - **Local database.** The local MySQL is built from the vendored `schema/latest.sql`. You never need access to `db-scripts`, production or the shared development database.

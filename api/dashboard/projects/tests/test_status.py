@@ -1,5 +1,8 @@
 import pytest
 
+# These tests write schema tables, so they run on the MySQL tier (tests/README.md).
+pytestmark = [pytest.mark.mysql, pytest.mark.django_db]
+
 
 @pytest.mark.django_db
 def test_owner_can_publish_draft(auth_client, project_fixture):

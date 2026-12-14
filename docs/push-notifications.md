@@ -68,13 +68,13 @@ Each rule's on/off switch, thresholds, cooldown and copy can be edited in `push_
 | DELETE | `devices/` | signed in | Unregister on sign-out: `{token}` |
 | POST | `opened/` | signed in | `{dedupe_key}`. Marks the caller's push opened (feeds the fatigue check) |
 | GET/PATCH | `preferences/` | signed in | Push and nudges switches, muted categories, quiet hours |
-| GET/PATCH | `admin/config/` | Admins only (settings changes) | Kill switch, caps, rate, quiet-hour defaults, per-rule settings, push on/off per notification type |
-| GET/POST | `admin/campaigns/` | verified Admin, Fellow, Associate | List / create (draft or scheduled) |
-| POST | `admin/campaigns/<id>/send/`, `.../cancel/` | verified Admin, Fellow, Associate | Send now / cancel |
-| POST | `admin/test/` | verified Admin, Fellow, Associate | Send a test push to the admin's own devices |
-| GET | `admin/stats/` | verified Admin, Fellow, Associate | Last 14 days (`?days=`, up to 90): sent, skipped by reason, opened, per source and rule, plus `variants`: sent and opened per copy version |
+| GET/PATCH | `admin/config/` | read: verified Admin or Push Notifications capability; change: verified Admin | Kill switch, caps, rate, quiet-hour defaults, per-rule settings, push on/off per notification type |
+| GET/POST | `admin/campaigns/` | verified Admin or Push Notifications capability | List / create (draft or scheduled) |
+| POST | `admin/campaigns/<id>/send/`, `.../cancel/` | verified Admin or Push Notifications capability | Send now / cancel |
+| POST | `admin/test/` | verified Admin or Push Notifications capability | Send a test push to the admin's own devices |
+| GET | `admin/stats/` | verified Admin or Push Notifications capability | Last 14 days (`?days=`, up to 90): sent, skipped by reason, opened, per source and rule, plus `variants`: sent and opened per copy version |
 
-Who can use the admin endpoints: everything under `admin/` is for verified Admins, Fellows and Associates, checked against the database (a token that says Fellow but has no verified Fellow link is refused). The one exception is `admin/config/`, where changing settings is Admin-only; reading it is open to the team. Every change an admin makes (campaigns, test sends, settings) is written to the activity log, which the team reads at `GET /api/v1/notification/activity-log/` (filters: `action`, `actor`, `from`, `to`; paginated, newest first, ties broken by id). An announcement edit that re-sends identical values is saved but not logged.
+Who can use the admin endpoints: everything under `admin/`, the announcement admin endpoints and the activity log are for verified Admins and for users granted the `Push Notifications` capability in Dynamic Management (a DynamicUser row, or a DynamicRole whose role the user holds verified). Admin status is checked against the database: a token that says Admins without a verified, active Admins link is refused. Roles alone (Fellow, Associate) grant nothing. The one exception is `admin/config/`, where changing settings is Admin-only. Every change (announcements, campaigns, test sends, settings) is written to the activity log, read at `GET /api/v1/notification/activity-log/` (filters: `action`, `actor`, `from`, `to`; paginated, newest first, ties broken by id). An announcement edit that re-sends identical values is saved but not logged.
 
 ### Activity log items
 
@@ -84,7 +84,7 @@ Each row is a `system_action_log` row. The writer (`api/notification/audit.py`, 
 |---|---|
 | `id`, `action`, `label` | Row id, action type, human label ("Sent push campaign") |
 | `actor` | `{full_name, muid}` |
-| `roles` | The actor's verified team roles at the time |
+| `roles` | The actor's verified Admin/Fellow/Associate roles at the time (a label only, not access) |
 | `title` | `new_data.title`, else `old_data.title`, else `_audit.title`. Delete-all shows "N announcements", settings changes show "Push settings" |
 | `entity_name`, `entity_id` | What the row is about: `broadcast_notification` (an id, or `all`), `notification` (send to everyone written as personal rows), `push_campaign`, `push_test` (the actor's id) or `push_config` (`config`) |
 | `campaign` | For `push_campaign` rows, the campaign's live `{status, target_count, sent_count, skipped_count, failed_count}`, read from `push_campaign` in one query per page, because the counts keep changing after the send is logged. `null` for other rows and for a campaign that no longer exists |

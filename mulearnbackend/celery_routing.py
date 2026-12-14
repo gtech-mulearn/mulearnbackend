@@ -30,6 +30,7 @@ TASK_ROUTES = {
     "mu_celery.leaderboard_cron.*": {"queue": "projections"},
     # bulk: media and other heavy jobs
     "mu_celery.media_content_tasks.*": {"queue": "bulk"},
+    "mu_celery.media_cleanup.*": {"queue": "bulk"},
     "mu_celery.achievement_tasks.bulk_check_and_issue_achievements": {"queue": "bulk"},
     "mu_celery.achievement_cron.backfill_missing_aggregates": {"queue": "bulk"},
     "mu_celery.achievement_cron.integrity_check": {"queue": "bulk"},
@@ -38,6 +39,8 @@ TASK_ROUTES = {
     "mu_celery.achievement_tasks.process_achievement_event": {"queue": "default"},
     "mu_celery.achievement_tasks.issue_vc_async": {"queue": "default"},
     "mu_celery.alumni_cron.*": {"queue": "default"},
+    # Temporary beat check (mu_celery/beat_test_cron.py); remove with it.
+    "mu_celery.beat_test_cron.*": {"queue": "default"},
     "mu_celery.company_tasks.*": {"queue": "default"},
     "mu_celery.event_cron.*": {"queue": "default"},
     "mu_celery.intern_cron.*": {"queue": "default"},

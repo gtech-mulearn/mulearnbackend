@@ -271,13 +271,6 @@ owner = "communities"
 
 [[model]]
 table = "interest_group"
-column = "code"
-kind = "max_length"
-detail = "model 10, column 5"
-owner = "communities"
-
-[[model]]
-table = "interest_group"
 column = "sponsor_company_id"
 kind = "missing_foreign_key"
 detail = "to company.id"
@@ -592,6 +585,13 @@ detail = "model null=True, column NOT NULL"
 owner = "contributions"
 
 [[model]]
+table = "intern_history"
+column = "action_by"
+kind = "nullability"
+detail = "model null=True, column NOT NULL"
+owner = "interns"
+
+[[model]]
 table = "intern_leave_request"
 column = "created_by"
 kind = "missing_foreign_key"
@@ -632,3 +632,17 @@ column = "muted_categories"
 kind = "nullability"
 detail = "model null=False, column NULL"
 owner = "notifications"
+
+[[model]]
+table = "user_intern_team_link"
+column = "is_current"
+kind = "nullability"
+detail = "model null=False, column NULL"
+owner = "interns"
+
+[[model]]
+table = "user_settings"
+column = "preferred_mentor_tier"
+kind = "missing_column"
+detail = "db.UserSettings.preferred_mentor_tier"
+owner = "people"

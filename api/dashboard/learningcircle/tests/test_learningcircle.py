@@ -14,7 +14,8 @@ def get_auth_token(user_id):
     payload = {
         "id": user_id,
         "expiry": expiry_str,
-        "roles": ["Student"]
+        "roles": ["Student"],
+        "tokenType": "access",
     }
     token = jwt.encode(payload, settings.SECRET_KEY, algorithm="HS256")
     return f"Bearer {token}"

@@ -35,7 +35,8 @@ CREATE TABLE wallet
     created_at            DATETIME                NOT NULL,
     CONSTRAINT `fk_total_karma_ref_user_id` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE CASCADE,
     CONSTRAINT `fk_total_karma_ref_updated_by` FOREIGN KEY (`updated_by`) REFERENCES `user` (`id`) ON DELETE CASCADE,
-    CONSTRAINT `fk_total_karma_ref_created_by` FOREIGN KEY (`created_by`) REFERENCES `user` (`id`) ON DELETE CASCADE
+    CONSTRAINT `fk_total_karma_ref_created_by` FOREIGN KEY (`created_by`) REFERENCES `user` (`id`) ON DELETE CASCADE,
+    INDEX `idx_wallet_karma` (`karma`)
 );
 
 CREATE TABLE role
@@ -62,7 +63,8 @@ CREATE TABLE user_role_link
     created_at DATETIME                NOT NULL,
     CONSTRAINT `fk_user_role_link_ref_user_id` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE CASCADE,
     CONSTRAINT `fk_user_role_link_ref_role_id` FOREIGN KEY (`role_id`) REFERENCES `role` (`id`) ON DELETE CASCADE,
-    CONSTRAINT `fk_user_role_link_ref_created_by` FOREIGN KEY (`created_by`) REFERENCES `user` (`id`) ON DELETE CASCADE
+    CONSTRAINT `fk_user_role_link_ref_created_by` FOREIGN KEY (`created_by`) REFERENCES `user` (`id`) ON DELETE CASCADE,
+    INDEX `idx_user_role_link_role_verified` (`role_id`,`verified`)
 );
 
 CREATE TABLE org_affiliation
@@ -187,8 +189,7 @@ CREATE TABLE interest_group
 (
     id         VARCHAR(36) PRIMARY KEY NOT NULL,
     name       VARCHAR(75) UNIQUE KEY  NOT NULL,
-    code       VARCHAR(5) UNIQUE KEY   NOT NULL,
-    icon       VARCHAR(10)             NULL DEFAULT NULL,
+    code       VARCHAR(10) UNIQUE KEY  NOT NULL,
     category   VARCHAR(20)             NOT NULL DEFAULT "others",
     updated_by VARCHAR(36)             NOT NULL,
     updated_at DATETIME                NOT NULL,
@@ -310,7 +311,8 @@ CREATE TABLE task_list
     CONSTRAINT `fk_task_list_ref_updated_by` FOREIGN KEY (`updated_by`) REFERENCES `user` (`id`) ON DELETE CASCADE,
     CONSTRAINT `fk_task_list_ref_created_by` FOREIGN KEY (`created_by`) REFERENCES `user` (`id`) ON DELETE CASCADE,
     CONSTRAINT `fk_task_list_ref_deleted_by` FOREIGN KEY (deleted_by) REFERENCES user (id) ON DELETE SET NULL,
-    INDEX `idx_task_list_is_deleted` (is_deleted)
+    INDEX `idx_task_list_is_deleted` (is_deleted),
+    INDEX `idx_task_list_hashtag` (`hashtag`)
 );
 
 CREATE TABLE karma_activity_log
@@ -333,7 +335,11 @@ CREATE TABLE karma_activity_log
     CONSTRAINT `fk_karma_activity_log_ref_user_id` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE CASCADE,
     CONSTRAINT `fk_karma_activity_log_ref_task_id` FOREIGN KEY (`task_id`) REFERENCES `task_list` (`id`) ON DELETE CASCADE,
     CONSTRAINT `fk_karma_activity_log_ref_updated_by` FOREIGN KEY (`updated_by`) REFERENCES `user` (`id`) ON DELETE CASCADE,
-    CONSTRAINT `fk_karma_activity_log_ref_created_by` FOREIGN KEY (`created_by`) REFERENCES `user` (`id`) ON DELETE CASCADE
+    CONSTRAINT `fk_karma_activity_log_ref_created_by` FOREIGN KEY (`created_by`) REFERENCES `user` (`id`) ON DELETE CASCADE,
+    INDEX `idx_karma_activity_log_user_created` (`user_id`,`created_at`),
+    INDEX `idx_karma_activity_log_created` (`created_at`),
+    INDEX `idx_karma_activity_log_task_message` (`task_message_id`),
+    INDEX `idx_karma_activity_log_task_approved` (`task_id`,`appraiser_approved`)
 );
 
 CREATE TABLE socials
@@ -641,7 +647,8 @@ CREATE TABLE user_circle_link
     accepted_at DATETIME,
     created_at  DATETIME                NOT NULL,
     CONSTRAINT fk_user_circle_link_ref_circle_id FOREIGN KEY (circle_id) REFERENCES learning_circle (id) ON DELETE CASCADE,
-    CONSTRAINT fk_user_circle_link_ref_user_id FOREIGN KEY (user_id) REFERENCES user (id) ON DELETE CASCADE
+    CONSTRAINT fk_user_circle_link_ref_user_id FOREIGN KEY (user_id) REFERENCES user (id) ON DELETE CASCADE,
+    INDEX `idx_user_circle_link_circle_accepted` (`circle_id`,`accepted`)
 );
 
 CREATE TABLE user_referral_link
@@ -685,7 +692,8 @@ CREATE TABLE notification
     expires_at   DATETIME(6)            DEFAULT NULL,
     CONSTRAINT `fk_notification_ref_user_id` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE CASCADE,
     CONSTRAINT `fk_notification_ref_created_by` FOREIGN KEY (`created_by`) REFERENCES `user` (`id`) ON DELETE CASCADE,
-    CONSTRAINT `fk_notification_ref_actor_id` FOREIGN KEY (`actor_id`) REFERENCES `user` (`id`)
+    CONSTRAINT `fk_notification_ref_actor_id` FOREIGN KEY (`actor_id`) REFERENCES `user` (`id`),
+    INDEX `idx_notification_user_created` (`user_id`,`created_at`)
 );
 
 CREATE TABLE `device`
@@ -1997,18 +2005,131 @@ CREATE TABLE `ig_opportunity` (
   CONSTRAINT `fk_opp_ig` FOREIGN KEY (`ig_id`) REFERENCES `interest_group` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
+CREATE TABLE `intern_teams` (
+  `id` varchar(36) NOT NULL,
+  `name` varchar(75) NOT NULL,
+  `code` varchar(10) NOT NULL,
+  `description` text,
+  `is_active` tinyint(1) NOT NULL DEFAULT '1',
+  `deactivated_at` datetime DEFAULT NULL,
+  `deactivated_by` varchar(36) DEFAULT NULL,
+  `created_by` varchar(36) NOT NULL,
+  `created_at` datetime NOT NULL,
+  `updated_by` varchar(36) NOT NULL,
+  `updated_at` datetime NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_intern_teams_code` (`code`),
+  KEY `fk_intern_teams_created_by` (`created_by`),
+  KEY `fk_intern_teams_updated_by` (`updated_by`),
+  KEY `idx_intern_teams_name` (`name`),
+  KEY `fk_intern_teams_deactivated_by` (`deactivated_by`),
+  CONSTRAINT `fk_intern_teams_created_by` FOREIGN KEY (`created_by`) REFERENCES `user` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_intern_teams_deactivated_by` FOREIGN KEY (`deactivated_by`) REFERENCES `user` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_intern_teams_updated_by` FOREIGN KEY (`updated_by`) REFERENCES `user` (`id`) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE `user_intern_team_link` (
+  `id` varchar(36) NOT NULL,
+  `user_id` varchar(36) NOT NULL,
+  `team_id` varchar(36) NOT NULL,
+  `intern_status` varchar(15) NOT NULL DEFAULT 'ACTIVE',
+  `previous_intern_status` varchar(15) DEFAULT NULL,
+  `status_reason` varchar(300) DEFAULT NULL,
+  `exit_reason` varchar(300) DEFAULT NULL,
+  `is_current` tinyint(1) DEFAULT '1',
+  `join_date` date NOT NULL,
+  `end_date` date NOT NULL,
+  `created_by` varchar(36) NOT NULL,
+  `created_at` datetime NOT NULL,
+  `updated_by` varchar(36) NOT NULL,
+  `updated_at` datetime NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_intern_team_link_team` (`team_id`),
+  KEY `idx_intern_team_link_status` (`intern_status`),
+  KEY `fk_intern_team_link_created_by` (`created_by`),
+  KEY `fk_intern_team_link_updated_by` (`updated_by`),
+  KEY `idx_intern_team_link_team_current` (`team_id`,`is_current`),
+  KEY `idx_intern_team_link_user_current` (`user_id`,`is_current`),
+  KEY `idx_intern_team_link_team_dates` (`team_id`,`join_date`,`end_date`),
+  KEY `idx_intern_team_link_end_current` (`is_current`,`end_date`),
+  CONSTRAINT `fk_intern_team_link_created_by` FOREIGN KEY (`created_by`) REFERENCES `user` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_intern_team_link_team` FOREIGN KEY (`team_id`) REFERENCES `intern_teams` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_intern_team_link_updated_by` FOREIGN KEY (`updated_by`) REFERENCES `user` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_intern_team_link_user` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE `intern_history` (
+  `id` varchar(36) NOT NULL,
+  `entity_type` varchar(30) NOT NULL,
+  `entity_id` varchar(36) NOT NULL,
+  `action` varchar(30) NOT NULL,
+  `user_id` varchar(36) DEFAULT NULL,
+  `team_id` varchar(36) DEFAULT NULL,
+  `from_team_id` varchar(36) DEFAULT NULL,
+  `old_data` json DEFAULT NULL,
+  `new_data` json DEFAULT NULL,
+  `reason` varchar(300) DEFAULT NULL,
+  `action_by` varchar(36) NOT NULL,
+  `action_by_role` varchar(15) NOT NULL,
+  `created_at` datetime NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_ih_entity` (`entity_type`,`entity_id`,`created_at`),
+  KEY `idx_ih_user_time` (`user_id`,`created_at`),
+  KEY `idx_ih_team_time` (`team_id`,`created_at`),
+  KEY `idx_ih_from_team_time` (`from_team_id`,`created_at`),
+  KEY `idx_ih_action_by` (`action_by`),
+  CONSTRAINT `fk_ih_action_by` FOREIGN KEY (`action_by`) REFERENCES `user` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_ih_from_team` FOREIGN KEY (`from_team_id`) REFERENCES `intern_teams` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_ih_team` FOREIGN KEY (`team_id`) REFERENCES `intern_teams` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_ih_user` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE `intern_monthly_review` (
+  `id` varchar(36) NOT NULL,
+  `user_id` varchar(36) NOT NULL,
+  `team_id` varchar(36) DEFAULT NULL,
+  `year` smallint NOT NULL,
+  `month` tinyint NOT NULL,
+  `period_start` date NOT NULL,
+  `period_end` date NOT NULL,
+  `tasks_completed` json DEFAULT NULL,
+  `monthly_review` text NOT NULL,
+  `task_remarks` json DEFAULT NULL,
+  `blockers` text,
+  `suggestions` text,
+  `status` varchar(15) NOT NULL DEFAULT 'PENDING',
+  `reviewed_by` varchar(36) DEFAULT NULL,
+  `reviewed_at` datetime DEFAULT NULL,
+  `review_note` varchar(300) DEFAULT NULL,
+  `created_by` varchar(36) NOT NULL,
+  `created_at` datetime NOT NULL,
+  `updated_by` varchar(36) NOT NULL,
+  `updated_at` datetime NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_monthly_review_user_month` (`user_id`,`year`,`month`),
+  KEY `idx_mr_status_period` (`status`,`year`,`month`),
+  KEY `fk_mr_created_by` (`created_by`),
+  KEY `fk_mr_updated_by` (`updated_by`),
+  KEY `fk_mr_reviewed_by` (`reviewed_by`),
+  KEY `idx_mr_team_period` (`team_id`,`year`,`month`),
+  CONSTRAINT `fk_mr_created_by` FOREIGN KEY (`created_by`) REFERENCES `user` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_mr_reviewed_by` FOREIGN KEY (`reviewed_by`) REFERENCES `user` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_mr_team` FOREIGN KEY (`team_id`) REFERENCES `intern_teams` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_mr_updated_by` FOREIGN KEY (`updated_by`) REFERENCES `user` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_mr_user` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
 CREATE TABLE `intern_daily_timesheet` (
   `id` varchar(36) NOT NULL,
   `user_id` varchar(36) NOT NULL,
+  `team_id` varchar(36) DEFAULT NULL,
   `entry_date` date NOT NULL,
-  `category` varchar(50) NOT NULL,
   `description` text NOT NULL,
   `hours` decimal(4,2) NOT NULL,
   `task` json DEFAULT NULL,
   `blockers` text,
   `end_of_day_note` text,
   `edit_reason` varchar(300) DEFAULT NULL,
-  `status` varchar(15) NOT NULL DEFAULT 'PENDING',
   `reviewed_by` varchar(36) DEFAULT NULL,
   `reviewed_at` datetime DEFAULT NULL,
   `review_note` varchar(300) DEFAULT NULL,
@@ -2021,8 +2142,10 @@ CREATE TABLE `intern_daily_timesheet` (
   KEY `fk_ts_created_by` (`created_by`),
   KEY `fk_ts_updated_by` (`updated_by`),
   KEY `fk_ts_reviewed_by` (`reviewed_by`),
+  KEY `idx_ts_team_date` (`team_id`,`entry_date`),
   CONSTRAINT `fk_ts_created_by` FOREIGN KEY (`created_by`) REFERENCES `user` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_ts_reviewed_by` FOREIGN KEY (`reviewed_by`) REFERENCES `user` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_ts_team` FOREIGN KEY (`team_id`) REFERENCES `intern_teams` (`id`) ON DELETE RESTRICT,
   CONSTRAINT `fk_ts_updated_by` FOREIGN KEY (`updated_by`) REFERENCES `user` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_ts_user` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
@@ -2048,6 +2171,7 @@ CREATE TABLE `intern_guild_minute` (
 CREATE TABLE `intern_leave_request` (
   `id` varchar(36) NOT NULL,
   `user_id` varchar(36) NOT NULL,
+  `team_id` varchar(36) DEFAULT NULL,
   `leave_type` varchar(20) NOT NULL,
   `start_date` date NOT NULL,
   `end_date` date NOT NULL,
@@ -2065,7 +2189,9 @@ CREATE TABLE `intern_leave_request` (
   KEY `idx_leave_user_status` (`user_id`,`status`),
   KEY `idx_leave_dates` (`start_date`,`end_date`),
   KEY `fk_leave_reviewed_by` (`reviewed_by`),
+  KEY `idx_leave_team_status` (`team_id`,`status`),
   CONSTRAINT `fk_leave_reviewed_by` FOREIGN KEY (`reviewed_by`) REFERENCES `user` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_leave_team` FOREIGN KEY (`team_id`) REFERENCES `intern_teams` (`id`) ON DELETE RESTRICT,
   CONSTRAINT `fk_leave_user` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
@@ -2074,8 +2200,9 @@ CREATE TABLE `intern_task` (
   `title` varchar(150) NOT NULL,
   `description` text NOT NULL,
   `assigned_to` varchar(36) NOT NULL,
-  `team` varchar(75) NOT NULL,
+  `team_id` varchar(36) DEFAULT NULL,
   `category` varchar(50) NOT NULL,
+  `hashtag` varchar(75) NULL DEFAULT NULL,
   `status` varchar(20) NOT NULL DEFAULT 'NOT_STARTED',
   `complexity` varchar(10) NOT NULL DEFAULT 'LOW',
   `deadline` date NOT NULL,
@@ -2092,12 +2219,14 @@ CREATE TABLE `intern_task` (
   `remark` longtext DEFAULT NULL,
   PRIMARY KEY (`id`),
   KEY `idx_task_assigned` (`assigned_to`,`status`),
-  KEY `idx_task_team_week` (`team`,`iso_week`),
+  KEY `idx_task_team_week` (`team_id`,`iso_week`),
+  KEY `idx_intern_task_hashtag` (`hashtag`),
   KEY `fk_task_created_by` (`created_by`),
   KEY `fk_task_updated_by` (`updated_by`),
   KEY `fk_task_verified_by` (`verified_by_id`),
   CONSTRAINT `fk_task_assigned` FOREIGN KEY (`assigned_to`) REFERENCES `user` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_task_created_by` FOREIGN KEY (`created_by`) REFERENCES `user` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_task_team` FOREIGN KEY (`team_id`) REFERENCES `intern_teams` (`id`) ON DELETE RESTRICT,
   CONSTRAINT `fk_task_updated_by` FOREIGN KEY (`updated_by`) REFERENCES `user` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_task_verified_by` FOREIGN KEY (`verified_by_id`) REFERENCES `user` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
@@ -2203,7 +2332,8 @@ CREATE TABLE `mentorship_session` (
   CONSTRAINT `fk_mentorship_session_created_by` FOREIGN KEY (`created_by`) REFERENCES `user` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_mentorship_session_updated_by` FOREIGN KEY (`updated_by`) REFERENCES `user` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_mentorship_session_requested_by` FOREIGN KEY (`requested_by`) REFERENCES `user` (`id`) ON DELETE SET NULL ON UPDATE CASCADE,
-  CONSTRAINT `chk_session_time` CHECK ((`starts_at` < `ends_at`))
+  CONSTRAINT `chk_session_time` CHECK ((`starts_at` < `ends_at`)),
+  KEY `idx_mentorship_session_status_ends` (`status`,`ends_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE `mentor_karma_award` (
@@ -3257,13 +3387,15 @@ CREATE TABLE IF NOT EXISTS `broadcast_notification_read` (
 CREATE TABLE IF NOT EXISTS `problem_statement` (
   `id` char(36) NOT NULL,
   `company_id` char(36) DEFAULT NULL,
+  `community_id` char(36) DEFAULT NULL,
   `title` varchar(150) NOT NULL,
   `description` text NOT NULL,
   `category` varchar(100) NOT NULL,
   `skills` json NOT NULL,
   `deadline` datetime(6) DEFAULT NULL,
   `status` enum('Draft','Published','Unpublished') NOT NULL DEFAULT 'Draft',
-  `source` enum('company','mulearn') NOT NULL DEFAULT 'company',
+  `source` enum('company','mulearn','community') NOT NULL DEFAULT 'company',
+  `on_behalf_of` char(36) DEFAULT NULL,
   `created_by` char(36) NOT NULL,
   `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
   `updated_by` char(36) NOT NULL,
@@ -3277,10 +3409,14 @@ CREATE TABLE IF NOT EXISTS `problem_statement` (
   KEY `idx_problem_statement_created_by` (`created_by`),
   KEY `idx_problem_statement_updated_by` (`updated_by`),
   KEY `idx_problem_statement_published_by` (`published_by`),
+  KEY `idx_problem_statement_on_behalf_of` (`on_behalf_of`),
+  KEY `idx_problem_statement_community_id` (`community_id`),
   CONSTRAINT `fk_problem_statement_ref_company` FOREIGN KEY (`company_id`) REFERENCES `company` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_problem_statement_ref_community` FOREIGN KEY (`community_id`) REFERENCES `organization` (`id`) ON DELETE SET NULL,
   CONSTRAINT `fk_problem_statement_ref_created_by` FOREIGN KEY (`created_by`) REFERENCES `user` (`id`),
   CONSTRAINT `fk_problem_statement_ref_updated_by` FOREIGN KEY (`updated_by`) REFERENCES `user` (`id`),
   CONSTRAINT `fk_problem_statement_ref_published_by` FOREIGN KEY (`published_by`) REFERENCES `user` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_problem_statement_ref_on_behalf_of` FOREIGN KEY (`on_behalf_of`) REFERENCES `user` (`id`) ON DELETE SET NULL,
   CONSTRAINT `chk_problem_statement_skills` CHECK (json_type(`skills`) = 'ARRAY')
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
@@ -3455,25 +3591,77 @@ PREPARE stmt FROM @sql;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 
-SET @sql = IF(
-  (SELECT COUNT(*) FROM information_schema.COLUMNS
-    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'interest_group' AND COLUMN_NAME = 'cover_image_key') > 0,
-  'SELECT ''[skip] interest_group.cover_image_key already exists'' AS status',
-  'ALTER TABLE `interest_group` ADD COLUMN `cover_image_key` VARCHAR(255) NULL DEFAULT NULL AFTER `code`'
-);
-PREPARE stmt FROM @sql;
-EXECUTE stmt;
-DEALLOCATE PREPARE stmt;
+CREATE TABLE IF NOT EXISTS `intern_karma_activity_log` (
+  `id`          varchar(36) NOT NULL,
+  `user_id`     varchar(36) NOT NULL,
+  `karma`       int NOT NULL DEFAULT '0',
+  `task_id`     varchar(36) DEFAULT NULL,
+  `hashtag`     varchar(75) NOT NULL,
+  `source`      varchar(20) NOT NULL,
+  `team_id`     varchar(36) DEFAULT NULL,
+  `awarded_by`  varchar(36) DEFAULT NULL,
+  `created_by`  varchar(36) NOT NULL,
+  `created_at`  datetime NOT NULL,
+  `updated_by`  varchar(36) NOT NULL,
+  `updated_at`  datetime NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_ikal_user_created` (`user_id`, `created_at`),
+  KEY `idx_ikal_task` (`task_id`),
+  KEY `idx_ikal_team` (`team_id`),
+  KEY `fk_ikal_awarded_by` (`awarded_by`),
+  KEY `fk_ikal_created_by` (`created_by`),
+  KEY `fk_ikal_updated_by` (`updated_by`),
+  CONSTRAINT `fk_ikal_user`       FOREIGN KEY (`user_id`)    REFERENCES `user` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_ikal_task`       FOREIGN KEY (`task_id`)    REFERENCES `intern_task` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_ikal_team`       FOREIGN KEY (`team_id`)    REFERENCES `intern_teams` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_ikal_awarded_by` FOREIGN KEY (`awarded_by`) REFERENCES `user` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_ikal_created_by` FOREIGN KEY (`created_by`) REFERENCES `user` (`id`) ON DELETE RESTRICT,
+  CONSTRAINT `fk_ikal_updated_by` FOREIGN KEY (`updated_by`) REFERENCES `user` (`id`) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
-SET @sql = IF(
-  (SELECT COUNT(*) FROM information_schema.COLUMNS
-    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'interest_group' AND COLUMN_NAME = 'icon_image_key') > 0,
-  'SELECT ''[skip] interest_group.icon_image_key already exists'' AS status',
-  'ALTER TABLE `interest_group` ADD COLUMN `icon_image_key` VARCHAR(255) NULL DEFAULT NULL AFTER `cover_image_key`'
-);
-PREPARE stmt FROM @sql;
-EXECUTE stmt;
-DEALLOCATE PREPARE stmt;
+CREATE TABLE IF NOT EXISTS `media_asset` (
+  `id` varchar(32) NOT NULL,
+  `upload_id` varchar(32) NOT NULL,
+  `owner_id` varchar(36) DEFAULT NULL,
+  `purpose` varchar(64) NOT NULL,
+  `storage_key` varchar(255) NOT NULL,
+  `status` enum('PENDING','READY','ATTACHED','DELETING','FAILED') NOT NULL DEFAULT 'PENDING',
+  `visibility` enum('PUBLIC','PRIVATE') NOT NULL DEFAULT 'PUBLIC',
+  `mime_type` varchar(64) DEFAULT NULL,
+  `size_bytes` int unsigned DEFAULT NULL,
+  `width` smallint unsigned DEFAULT NULL,
+  `height` smallint unsigned DEFAULT NULL,
+  `etag` varchar(128) DEFAULT NULL,
+  `expires_at` datetime(6) DEFAULT NULL,
+  `created_by` varchar(36) NOT NULL,
+  `updated_by` varchar(36) NOT NULL,
+  `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  `updated_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_media_asset_upload_id` (`upload_id`),
+  UNIQUE KEY `uq_media_asset_storage_key` (`storage_key`),
+  KEY `idx_media_asset_status_expires` (`status`,`expires_at`),
+  KEY `idx_media_asset_owner_status` (`owner_id`,`status`),
+  KEY `fk_media_asset_ref_created_by` (`created_by`),
+  KEY `fk_media_asset_ref_updated_by` (`updated_by`),
+  CONSTRAINT `fk_media_asset_ref_owner` FOREIGN KEY (`owner_id`) REFERENCES `user` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `fk_media_asset_ref_created_by` FOREIGN KEY (`created_by`) REFERENCES `user` (`id`),
+  CONSTRAINT `fk_media_asset_ref_updated_by` FOREIGN KEY (`updated_by`) REFERENCES `user` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS `media_attachment` (
+  `id` varchar(36) NOT NULL,
+  `media_id` varchar(32) NOT NULL,
+  `target_type` varchar(64) NOT NULL,
+  `target_id` varchar(64) NOT NULL,
+  `role` varchar(64) NOT NULL,
+  `sort_order` int NOT NULL DEFAULT 0,
+  `created_at` datetime(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_media_attachment_media_target_role` (`media_id`,`target_type`,`target_id`,`role`),
+  KEY `idx_media_attachment_target` (`target_type`,`target_id`,`role`,`sort_order`),
+  CONSTRAINT `fk_media_attachment_ref_media` FOREIGN KEY (`media_id`) REFERENCES `media_asset` (`id`) ON DELETE RESTRICT
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 
 CREATE TABLE IF NOT EXISTS `outbox_event` (
   `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,

@@ -42,7 +42,7 @@ from db.push import (
     UserPushDevice,
     UserPushPreference,
 )
-from db.user import Role, User, UserRoleLink
+from db.user import DynamicRole, DynamicUser, Role, User, UserRoleLink
 from utils.tests.unmanaged_db import UnmanagedDbTestCase, make_user
 
 PATH = "/api/v1/team/"
@@ -106,6 +106,8 @@ class WriteRefusalTests(UnmanagedDbTestCase):
         User,
         Role,
         UserRoleLink,
+        DynamicRole,
+        DynamicUser,
         SystemActionLog,
         BroadcastNotification,
         BroadcastNotificationRead,

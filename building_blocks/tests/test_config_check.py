@@ -35,7 +35,7 @@ def test_every_problem_is_reported_in_one_run(tmp_path, capsys):
         drop=("SECRET_KEY", "BACKEND_API_KEY"),
         MULEARN_ENV="production",
         EMAIL_PORT="five-eight-seven",
-        R2_PUBLIC_BASE_URL="files.example.com",
+        MEDIA_PUBLIC_BASE_URL="files.example.com",
     )
 
     with pytest.raises(SystemExit) as exit_:
@@ -46,7 +46,7 @@ def test_every_problem_is_reported_in_one_run(tmp_path, capsys):
     assert "SECRET_KEY is required in production but isn't set." in err
     assert "BACKEND_API_KEY is required in production but isn't set." in err
     assert "EMAIL_PORT must be a whole number, not 'five-eight-seven'." in err
-    assert "R2_PUBLIC_BASE_URL must be an http or https URL with a host" in err
+    assert "MEDIA_PUBLIC_BASE_URL must be an http or https URL with a host" in err
     assert "4 problem(s) in .env.check for production." in err
 
 
