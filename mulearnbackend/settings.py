@@ -16,9 +16,11 @@ from pathlib import Path
 from building_blocks import cache as redis_roles
 from building_blocks import config
 from mulearnbackend import config_settings  # noqa: F401  declares every setting read below
+from mulearnbackend import http_clients  # noqa: F401  declares each outbound client's settings
 
-# Every setting is declared with its type (mulearnbackend/config_settings.py). A missing or
-# invalid value stops startup here, with every problem in one error.
+# Every setting is declared with its type (mulearnbackend/config_settings.py, and each HTTP
+# client's in mulearnbackend/http_clients.py). A missing or invalid value stops startup here,
+# with every problem in one error.
 config.raise_if_invalid()
 
 import logging
