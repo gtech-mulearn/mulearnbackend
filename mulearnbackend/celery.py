@@ -13,8 +13,13 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "mulearnbackend.settings")
 
 # Every module in mu_celery, so every task (and every beat entry's task) is registered in the
 # worker. A hand-written list left 7 of the 14 beat entries pointing at tasks no worker had
-# (issue 0064); autodiscover_tasks() below only finds tasks.py in installed apps.
-TASK_MODULES = sorted(f"mu_celery.{module.name}" for module in pkgutil.iter_modules(mu_celery.__path__))
+# (issue 0064); autodiscover_tasks() below only finds tasks.py in installed apps. Test modules
+# (test_*.py, tests/) are left out, so workers never import test code.
+TASK_MODULES = sorted(
+    f"mu_celery.{module.name}"
+    for module in pkgutil.iter_modules(mu_celery.__path__)
+    if not module.name.startswith("test")
+)
 
 app = Celery("mulearnbackend", include=TASK_MODULES)
 

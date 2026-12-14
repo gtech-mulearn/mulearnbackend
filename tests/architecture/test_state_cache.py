@@ -145,15 +145,15 @@ def test_no_lock_counter_or_claim_uses_the_evictable_cache():
 
 
 def test_every_generation_key_entry_is_still_needed():
-    unallowed = state_operations_on_the_default_cache(allowed=frozenset())
-    functions = set()
-    for path in {entry.split(":", 1)[0] for entry in GENERATION_KEYS}:
-        tree = ast.parse((ROOT / path).read_text(encoding="utf-8"))
-        functions |= {f"{path}:{name}" for name in set(enclosing_functions(tree).values())}
-    used = {entry for entry in GENERATION_KEYS if entry in functions}
+    # Each entry must allow at least one call of its own: drop it and the scan finds more.
+    allowed_today = len(state_operations_on_the_default_cache())
+    stale = [
+        entry
+        for entry in sorted(GENERATION_KEYS)
+        if len(state_operations_on_the_default_cache(allowed=GENERATION_KEYS - {entry})) == allowed_today
+    ]
 
-    assert used == GENERATION_KEYS, "a GENERATION_KEYS function no longer exists"
-    assert len(unallowed) > len(state_operations_on_the_default_cache()), "GENERATION_KEYS allows nothing"
+    assert stale == [], "these GENERATION_KEYS entries allow nothing any more: delete them"
 
 
 def test_a_generation_key_entry_allows_only_its_own_function(tmp_path, monkeypatch):
