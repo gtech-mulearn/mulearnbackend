@@ -1,4 +1,4 @@
-db-scripts commit: 8b473471efe3b987019234afaad5a29bdbd3df08
-commit date: 2026-12-15T03:21:07+05:30 (dev-architecture: db-scripts #112, user_settings.preferred_mentor_tier)
+db-scripts commit: 61c192092fcd75355dbf1f8087ba966bb628568e
+commit date: 2026-12-15T03:52:04+05:30 (dev-architecture: db-scripts #113, schedule_run and karma_ledger_entry)
 copied: 2026-12-15
-source file: latest.sql (schema version 20261215-0307-user-settings-preferred-mentor-tier)
+source file: latest.sql (schema version 20261215-0352-karma-ledger-entry)

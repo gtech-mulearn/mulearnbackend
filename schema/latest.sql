@@ -3720,3 +3720,84 @@ SET @sql = IF(
 PREPARE stmt FROM @sql;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
+
+CREATE TABLE IF NOT EXISTS `schedule_run` (
+  `schedule` VARCHAR(100) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `slot_start` DATETIME(6) NOT NULL,
+  `claimed_by` VARCHAR(191) NOT NULL,
+  `claimed_at` DATETIME(6) NOT NULL,
+  `finished_at` DATETIME(6) NULL DEFAULT NULL,
+  `status` ENUM('running','succeeded','failed') NOT NULL DEFAULT 'running',
+  PRIMARY KEY (`schedule`, `slot_start`),
+  KEY `idx_schedule_run_schedule_finished` (`schedule`, `finished_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS `karma_ledger_entry` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `entry_uuid` CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `user_id` VARCHAR(36) NOT NULL,
+  `submission_id` VARCHAR(36) NULL DEFAULT NULL,
+  `entry_type` ENUM('award','reversal','penalty','adjustment','opening') NOT NULL,
+  `amount` INT NOT NULL,
+  `source` VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `source_ref` VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `reverses_entry_id` BIGINT UNSIGNED NULL DEFAULT NULL,
+  `period` CHAR(7) NOT NULL,
+  `org_id` VARCHAR(36) NULL DEFAULT NULL,
+  `ig_id` VARCHAR(36) NULL DEFAULT NULL,
+  `reason` VARCHAR(255) NULL DEFAULT NULL,
+  `created_by` VARCHAR(36) NULL DEFAULT NULL,
+  `created_at` DATETIME(6) NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_karma_ledger_entry_source` (`source`, `source_ref`),
+  UNIQUE KEY `uq_karma_ledger_entry_reverses` (`reverses_entry_id`),
+  UNIQUE KEY `uq_karma_ledger_entry_uuid` (`entry_uuid`),
+  KEY `idx_karma_ledger_entry_user_period` (`user_id`, `period`),
+  KEY `idx_karma_ledger_entry_submission` (`submission_id`),
+  CONSTRAINT `fk_karma_ledger_entry_ref_user` FOREIGN KEY (`user_id`) REFERENCES `user` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+SET @sql = IF(
+  (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'karma_activity_log' AND COLUMN_NAME = 'source') = 0,
+  'ALTER TABLE `karma_activity_log` ADD COLUMN `source` VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NULL DEFAULT NULL, ALGORITHM=INSTANT',
+  'SELECT ''karma_activity_log.source already exists'' AS status'
+);
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @sql = IF(
+  (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'karma_activity_log' AND COLUMN_NAME = 'source_ref') = 0,
+  'ALTER TABLE `karma_activity_log` ADD COLUMN `source_ref` VARCHAR(191) CHARACTER SET ascii COLLATE ascii_bin NULL DEFAULT NULL, ALGORITHM=INSTANT',
+  'SELECT ''karma_activity_log.source_ref already exists'' AS status'
+);
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @sql = IF(
+  (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'karma_activity_log' AND COLUMN_NAME = 'status') = 0,
+  'ALTER TABLE `karma_activity_log` ADD COLUMN `status` ENUM(''submitted'',''peer_approved'',''approved'',''rejected'',''reversed'') NULL DEFAULT NULL, ALGORITHM=INSTANT',
+  'SELECT ''karma_activity_log.status already exists'' AS status'
+);
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @sql = IF(
+  (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'karma_activity_log' AND COLUMN_NAME = 'award_generation') = 0,
+  'ALTER TABLE `karma_activity_log` ADD COLUMN `award_generation` INT NOT NULL DEFAULT 0, ALGORITHM=INSTANT',
+  'SELECT ''karma_activity_log.award_generation already exists'' AS status'
+);
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @sql = IF(
+  (SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'karma_activity_log' AND INDEX_NAME = 'uq_karma_activity_log_source') = 0,
+  'ALTER TABLE `karma_activity_log` ADD UNIQUE KEY `uq_karma_activity_log_source` (`source`, `source_ref`), ALGORITHM=INPLACE, LOCK=NONE',
+  'SELECT ''uq_karma_activity_log_source already exists'' AS status'
+);
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
