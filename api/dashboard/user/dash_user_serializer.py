@@ -8,7 +8,7 @@ from rest_framework import serializers
 from db.company import Company
 from db.organization import Department, Organization, UserOrganizationLink
 from db.task import UserIgLink
-from db.user import Role, User, UserDomains, UserMentor, UserRoleLink
+from db.user import Role, User, UserDomains, UserMentor, UserRoleLink, UserSettings
 from utils.ig_limits import DEFAULT_MAX_INTEREST_GROUPS, get_max_interest_groups
 from utils.permission import JWTUtils, invalidate_verified_roles
 from utils.types import OrganizationType, RoleType
@@ -46,6 +46,7 @@ class UserSerializer(serializers.ModelSerializer):
     user_domains = serializers.SerializerMethodField()
     user_endgoals = serializers.SerializerMethodField()
     company = serializers.SerializerMethodField()
+    preferred_mentor_tier = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -66,7 +67,17 @@ class UserSerializer(serializers.ModelSerializer):
             "interested_in_work",
             "interested_in_gig_work",
             "company",
+            "preferred_mentor_tier",
         ]
+
+    def get_preferred_mentor_tier(self, obj):
+        # The mentor type picked at signup (IG_MENTOR / COMPANY_MENTOR), or
+        # None. A preference only: the tiers the user holds are in
+        # mentor_application. Older accounts may have no settings row.
+        try:
+            return obj.user_settings_user.preferred_mentor_tier
+        except UserSettings.DoesNotExist:
+            return None
 
     # def get_interest_selected(self, obj):
     #     if not UserInterests.objects.filter(user=obj).exists():
