@@ -7,7 +7,7 @@ Remove images nothing uses any more (every 30 minutes, see CELERY_BEAT_SCHEDULE)
    batches (POST <MEDIA_WORKER_URL>/internal/media/batch-delete). The worker
    deletes the R2 objects and answers with the keys it handled; only those
    rows are then removed. If the worker cannot be reached nothing is removed,
-   and the next run tries again.
+   the run fails, and the next run tries again.
 
 MEDIA_CLEANUP_DRY_RUN=True (the default) only logs what would happen.
 The backend holds no R2 credentials; only the worker can delete objects.
@@ -128,8 +128,10 @@ def media_cleanup():
     try:
         removed = purge_deleting(dry_run=dry_run)
     except (requests.RequestException, WorkerError) as exc:
-        logger.error("media cleanup stopped: %s", exc)
-        removed = None
+        # Raised, not swallowed: scheduled() records the run as failed, so a media worker that
+        # stays down shows in the schedule heartbeat. The rows stay DELETING for the next run.
+        logger.error("media cleanup stopped after expiring %s: %s", expired, exc)
+        raise
     logger.info(
         "media cleanup %sdone: expired=%s %s=%s",
         "(dry run) " if dry_run else "", expired,
