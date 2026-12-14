@@ -6,6 +6,21 @@ import re
 from db.user import Socials, UserMentor, UserRoleLink, Role, MentorScopeGrant, MentorApplication, UserSettings, User
 from utils.validators import validate_safe_text, enforce_max_length
 
+# Campus Mentor is never self-service: a Campus Lead nominates (or an admin
+# assigns) it. The applicant's own register/update endpoints refuse it.
+CAMPUS_MENTOR_SELF_SERVICE_ERROR = (
+    "Campus Mentor is assigned by your Campus Lead and can't be applied for."
+)
+
+
+def is_nominated_application(application):
+    """
+    True when someone other than the applicant created the application: a
+    Campus Lead nomination or an admin assignment. Self-applied rows have
+    created_by == user.
+    """
+    return str(application.created_by_id) != str(application.user_id)
+
 
 def _existing_ig_ids(ig_ids):
     """
@@ -161,6 +176,11 @@ class MentorRegisterSerializer(serializers.ModelSerializer):
             linkedin_pattern = r'^(https?://)?(www\.)?linkedin\.com/in/[\w\d\-._~:/?#\[\]@!$&\'()*+,;=]+/?$'
             if not re.match(linkedin_pattern, value):
                 raise serializers.ValidationError("Invalid LinkedIn profile URL format. It should be like https://www.linkedin.com/in/your-profile-name.")
+        return value
+
+    def validate_mentor_tier(self, value):
+        if value == MentorApplication.MentorTier.CAMPUS_MENTOR.value:
+            raise serializers.ValidationError(CAMPUS_MENTOR_SELF_SERVICE_ERROR)
         return value
 
     def validate(self, attrs):
@@ -403,6 +423,19 @@ class MentorUpdateSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {"preferred_ig_ids": "You must mentor at least one Interest Group."}
             )
+
+        # Campus Mentor can't be self-applied. An update may leave an
+        # application as CAMPUS_MENTOR only when it was a nomination (created
+        # by a Campus Lead or admin). This refuses switching to Campus and
+        # resubmitting an old self-applied Campus application alike, so it
+        # runs before the early return below (a resubmit may omit the tier).
+        final_tier = attrs.get('mentor_tier', instance.mentor_tier if instance else None)
+        if final_tier == MentorApplication.MentorTier.CAMPUS_MENTOR.value and not (
+            instance
+            and instance.mentor_tier == MentorApplication.MentorTier.CAMPUS_MENTOR.value
+            and is_nominated_application(instance)
+        ):
+            raise serializers.ValidationError({'mentor_tier': CAMPUS_MENTOR_SELF_SERVICE_ERROR})
 
         # If neither is in payload, nothing to validate
         if 'mentor_tier' not in attrs and 'org' not in attrs:

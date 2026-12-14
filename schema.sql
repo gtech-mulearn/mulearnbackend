@@ -3607,3 +3607,6 @@ ALTER TABLE `broadcast_notification_read`
 -- "{code} CampusIGLead" with is_execom_role = 1 and their holders kept;
 -- old session_type / media_content.zone values are upper-cased; upcoming
 -- sessions get their MENTOR participant row.
+
+-- Signup mentor type (db-scripts alter-1.97): IG_MENTOR / COMPANY_MENTOR or NULL.
+ALTER TABLE `user_settings` ADD COLUMN `preferred_mentor_tier` varchar(30) NULL;

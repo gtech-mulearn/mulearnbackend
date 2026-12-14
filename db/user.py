@@ -389,6 +389,20 @@ class UserSettings(models.Model):
         blank=True
     )
 
+    # Mentor type the user picked at signup (IG or Company). Only a
+    # preference used to pre-fill their mentor application: the tiers a user
+    # actually holds live in mentor_application. Campus Mentor is never
+    # self-chosen (a Campus Lead nominates), so it is not a choice here.
+    preferred_mentor_tier = models.CharField(
+        max_length=30,
+        null=True,
+        blank=True,
+        choices=[
+            (MentorApplication.MentorTier.IG_MENTOR.value, MentorApplication.MentorTier.IG_MENTOR.label),
+            (MentorApplication.MentorTier.COMPANY_MENTOR.value, MentorApplication.MentorTier.COMPANY_MENTOR.label),
+        ],
+    )
+
     updated_by = models.ForeignKey(
         User,
         on_delete=models.SET(settings.SYSTEM_ADMIN_ID),

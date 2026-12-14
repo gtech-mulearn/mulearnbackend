@@ -6,7 +6,7 @@ from utils.permission import CustomizePermission, JWTUtils, role_required
 from utils.response import CustomResponse
 from utils.types import RoleType, OrganizationType
 from utils.utils import CommonUtils, DateTimeUtils
-from db.user import UserMentor, Socials, MentorApplication, MentorScopeGrant
+from db.user import UserMentor, Socials, MentorApplication, MentorScopeGrant, UserSettings
 from db.mentor import MentorshipSession
 from db.organization import Organization
 from db.task import KarmaActivityLog
@@ -31,18 +31,37 @@ class MentorRegistrationAPI(APIView):
     def post(self, request):
         user_id = JWTUtils.fetch_user_id(request)
 
-        mentor_tier = request.data.get('mentor_tier')
-        org_id = request.data.get('org')
+        # Copy: a form/multipart body is an immutable QueryDict.
+        data = request.data.copy()
 
-        # Prevent duplicate PENDING or APPROVED applications.
+        # No tier sent (missing, null or ""): use the mentor type the user
+        # picked at signup. An explicitly sent tier always wins and the stored
+        # preference is left as it is.
+        if not data.get('mentor_tier'):
+            preferred = (
+                UserSettings.objects.filter(user_id=user_id)
+                .values_list('preferred_mentor_tier', flat=True)
+                .first()
+            )
+            if preferred in (
+                MentorApplication.MentorTier.IG_MENTOR.value,
+                MentorApplication.MentorTier.COMPANY_MENTOR.value,
+            ):
+                data['mentor_tier'] = preferred
+
+        mentor_tier = data.get('mentor_tier')
+        org_id = data.get('org')
+
+        # Prevent duplicate PENDING or APPROVED applications. CAMPUS_MENTOR is
+        # not checked here: the serializer refuses it (Campus Lead nominates).
         if mentor_tier == MentorApplication.MentorTier.IG_MENTOR.value:
             # A user can only have one active/pending IG_MENTOR application, regardless of org.
             if MentorApplication.objects.filter(user_id=user_id, mentor_tier=mentor_tier, status__in=[MentorApplication.Status.PENDING, MentorApplication.Status.APPROVED]).exists():
                 return CustomResponse(
                     general_message="You already have an active or pending IG mentor application."
                 ).get_failure_response()
-        elif mentor_tier in [MentorApplication.MentorTier.COMPANY_MENTOR.value, MentorApplication.MentorTier.CAMPUS_MENTOR.value]:
-            # For Company/Campus mentors, the org is part of the unique scope.
+        elif mentor_tier == MentorApplication.MentorTier.COMPANY_MENTOR.value:
+            # For Company mentors, the org is part of the unique scope.
             if not org_id:
                 # This will be caught by the serializer, but good to have a check here too.
                 return CustomResponse(general_message="Organization is required for this mentor tier.").get_failure_response()
@@ -54,7 +73,7 @@ class MentorRegistrationAPI(APIView):
                 ).get_failure_response()
 
         serializer = serializers.MentorRegisterSerializer(
-            data=request.data, context={"user_id": user_id}
+            data=data, context={"user_id": user_id}
         )
 
         if serializer.is_valid():

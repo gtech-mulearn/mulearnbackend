@@ -154,6 +154,8 @@ Submit a mentor application for the authenticated user.
 | `reason` | No | Max 1000 chars |
 | `hours` | No | Weekly hours (integer, default 0) |
 | `preferred_ig_ids` | Yes | Non-empty array of valid Interest Group UUIDs |
+| `mentor_tier` | See notes | `"IG_MENTOR"` or `"COMPANY_MENTOR"`. If missing, `null` or `""`, the mentor type picked at signup (`preferred_mentor_tier` on `GET /dashboard/user/info/`) is used. With neither, the response is `400 mentor_tier: This field is required.` A sent value always wins and does not change the stored preference. `"CAMPUS_MENTOR"` gets `400 mentor_tier: Campus Mentor is assigned by your Campus Lead and can't be applied for.` |
+| `org` | For `COMPANY_MENTOR` | Company organization id; also needed when the tier comes from the signup preference |
 
 **Success response:**
 
@@ -184,7 +186,7 @@ Update a pending or rejected application. Rejected applications are resubmitted 
 
 **Success response:** Updated application fields.
 
-**Errors:** No application found; already `APPROVED` (use `profile/`).
+**Errors:** No application found; already `APPROVED` (use `profile/`). An update can't leave an application as `CAMPUS_MENTOR` unless it is a nomination (created by a Campus Lead or an admin). Switching to Campus, or resubmitting an old self-applied Campus application, gets `400 mentor_tier: Campus Mentor is assigned by your Campus Lead and can't be applied for.`
 
 ---
 
