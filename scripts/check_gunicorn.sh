@@ -56,7 +56,7 @@ if ! grep -q "Using worker: gthread" "$log"; then
     exit 1
 fi
 
-# A deploy stops the server with SIGTERM: it must drain and exit 0 within graceful_timeout (25 s).
+# A deploy stops the server with SIGTERM: it must drain and exit 0 within graceful_timeout (35 s).
 trap - EXIT
 kill -TERM "$server"
 status=0

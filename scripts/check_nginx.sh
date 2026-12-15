@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
 # Run deploy/nginx/mulearn.conf in the official nginx image, in front of a stub upstream that takes
-# 12 s to answer, and check what the config promises (issue 0033):
+# 12 s to answer a GET (scripts/nginx_stub_upstream.py), and check what the config promises
+# (issue 0033):
 #   - an app path is cut off with 504 after 10 s;
-#   - a long admin path (ADMIN_PATHS) gets its answer, since it has 30 s;
+#   - a long admin path (ADMIN_PATHS) gets its answer, since it has 30 s, and a POST's body gets
+#     through to it;
+#   - nginx's own 504, 502 (on an admin path too) and 413 are the app's JSON envelope, with the CORS
+#     headers and the request id;
+#   - bodies over 10 MB are refused, except up to 21 MB on the muComics chapter upload;
 #   - /healthz/live answers at once;
-#   - the request id and the client address are forwarded.
+#   - the request id, the client address and nginx's receive time are forwarded, a malformed
+#     request id is replaced, and a caller's X-Forwarded-Ssl and X-Forwarded-Protocol are not.
 #
 #   scripts/check_nginx.sh
 #
@@ -61,10 +67,12 @@ expect() {  # expect NAME STATUS MIN_SECONDS MAX_SECONDS ACTUAL_STATUS ACTUAL_SE
 
 # The two slow calls run side by side, so the check takes about 12 s, not 22.
 app_out="$work/app" admin_out="$work/admin"
-curl -s -o /dev/null -w "%{http_code} %{time_total}\n" --max-time 40 "$base/api/v1/dashboard/task/list/" >"$app_out" &
+curl -s -D "$work/app_headers" -o "$work/app_body" -w "%{http_code} %{time_total}\n" --max-time 40 \
+    -H "X-Request-Id: check-0033-app" "$base/api/v1/dashboard/task/list/" >"$app_out" &
 app=$!
 curl -s -o "$work/admin_body" -w "%{http_code} %{time_total}\n" --max-time 40 \
-    -H "X-Request-Id: check-0033-admin" -H "X-Forwarded-For: 203.0.113.7" \
+    -H "X-Request-Id: check-0033-admin" -H "X-Forwarded-For: 203.0.113.7" -H "X-Request-Start: t=1" \
+    -H "X-Forwarded-Ssl: on" -H "X-Forwarded-Protocol: ssl" \
     "$base/api/v1/dashboard/karma-voucher/import/" >"$admin_out" &
 admin=$!
 wait "$app" "$admin" || true
@@ -76,19 +84,26 @@ expect "admin path (30 s limit)" 200 11.5 14 "$status" "$seconds"
 
 forwarded="$(cat "$work/admin_body")"
 python3 - "$forwarded" <<'EOF' || failed=1
-import json, sys
+import json, re, sys, time
 headers = json.loads(sys.argv[1])
 problems = []
+# nginx's own receive time replaces the caller's "t=1"; the stub answered 12 s after receiving it.
+start = re.fullmatch(r"t=(\d+\.\d{3})", headers.get("X-Request-Start") or "")
+if not start or not 0 <= time.time() - float(start.group(1)) <= 60:
+    problems.append(f"X-Request-Start is {headers.get('X-Request-Start')!r}, not nginx's receive time")
 if headers.get("X-Request-Id") != "check-0033-admin":
     problems.append(f"X-Request-Id is {headers.get('X-Request-Id')!r}, not the caller's")
 if headers.get("X-Forwarded-For") != "203.0.113.7, 127.0.0.1":
     problems.append(f"X-Forwarded-For is {headers.get('X-Forwarded-For')!r}, not the caller's chain plus nginx's peer")
 if headers.get("X-Forwarded-Proto") != "http":
     problems.append(f"X-Forwarded-Proto is {headers.get('X-Forwarded-Proto')!r}")
+for name in ("X-Forwarded-Ssl", "X-Forwarded-Protocol"):
+    if headers.get(name) is not None:
+        problems.append(f"the caller's {name} reached the app: {headers.get(name)!r}")
 for problem in problems:
     print(f"FAILED: {problem}", file=sys.stderr)
 if not problems:
-    print("ok: the request id, the client address chain and the scheme are forwarded")
+    print("ok: the request id, the client address chain, the scheme and nginx's receive time are forwarded; the caller's other scheme headers aren't")
 sys.exit(1 if problems else 0)
 EOF
 
@@ -100,6 +115,94 @@ if python3 -c 'import json, re, sys; sys.exit(not re.fullmatch(r"[0-9a-f]{32}", 
     echo "ok: a request without an id gets nginx's"
 else
     echo "FAILED: a request without an id was forwarded with: $(cat "$work/health_body")" >&2
+    failed=1
+fi
+
+# nginx's own errors: the app's JSON envelope, readable cross-origin, naming the request.
+json_error() {  # json_error NAME STATUS CODE REQUEST_ID HEADERS_FILE BODY_FILE ACTUAL_STATUS
+    python3 - "$@" <<'PY' || failed=1
+import json, sys
+name, status, code, request_id, headers_file, body_file, actual = sys.argv[1:]
+problems = []
+headers = {}
+for line in open(headers_file, encoding="latin-1").read().splitlines()[1:]:
+    key, _, value = line.partition(":")
+    if value:
+        headers[key.strip().lower()] = value.strip()
+try:
+    body = json.load(open(body_file))
+except ValueError:
+    body = None
+    problems.append(f"the body isn't JSON: {open(body_file, errors='replace').read()[:200]!r}")
+if actual != status:
+    problems.append(f"answered {actual}, not {status}")
+if body is not None:
+    expected = {"hasError": True, "statusCode": int(status), "code": code, "response": {}, "requestId": request_id}
+    for key, value in expected.items():
+        if body.get(key) != value:
+            problems.append(f"{key} is {body.get(key)!r}, not {value!r}")
+    message = body.get("message") or {}
+    if message.get("fields") != {} or len(message.get("general") or []) != 1:
+        problems.append(f"message is {message!r}")
+wanted = {
+    "content-type": "application/json",
+    "access-control-allow-origin": "*",
+    "access-control-expose-headers": "X-Request-Id, Retry-After",
+    "x-request-id": request_id,
+    "cache-control": "no-store",
+}
+for key, value in wanted.items():
+    if headers.get(key) != value:
+        problems.append(f"header {key} is {headers.get(key)!r}, not {value!r}")
+for problem in problems:
+    print(f"FAILED: {name}: {problem}", file=sys.stderr)
+if not problems:
+    print(f"ok: {name} is the JSON envelope, with CORS and the request id")
+sys.exit(1 if problems else 0)
+PY
+}
+
+read -r status _ <"$app_out"
+json_error "nginx's 504 on an app path" 504 gateway_timeout check-0033-app "$work/app_headers" "$work/app_body" "$status"
+
+status="$(curl -s -D "$work/h" -o "$work/b" -w "%{http_code}" --max-time 10 -H "X-Request-Id: check-0033-drop" \
+    "$base/api/v1/dashboard/karma-voucher/import/drop/")"
+json_error "nginx's 502 on an admin path" 502 bad_gateway check-0033-drop "$work/h" "$work/b" "$status"
+
+head -c 11000000 /dev/zero >"$work/11mb"
+status="$(curl -s -D "$work/h" -o "$work/b" -w "%{http_code}" --max-time 30 -H "X-Request-Id: check-0033-big1" \
+    --data-binary @"$work/11mb" "$base/api/v1/dashboard/task/list/")"
+json_error "nginx's 413 for 11 MB on an app path" 413 payload_too_large check-0033-big1 "$work/h" "$work/b" "$status"
+
+# Bodies that are let through reach the app whole.
+posted() {  # posted NAME FILE URL
+    local status bytes want
+    want="$(wc -c <"$2" | tr -d ' ')"
+    status="$(curl -s -o "$work/b" -w "%{http_code}" --max-time 30 --data-binary @"$2" "$3")"
+    bytes="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("bodyBytes"))' "$work/b" 2>/dev/null || true)"
+    if [ "$status" = 200 ] && [ "$bytes" = "$want" ]; then
+        echo "ok: $1 reached the app whole ($bytes bytes)"
+    else
+        echo "FAILED: $1 answered $status with $bytes of $want bytes: $(head -c 200 "$work/b")" >&2
+        failed=1
+    fi
+}
+head -c 2000000 /dev/zero >"$work/2mb"
+posted "a 2 MB POST to an admin path" "$work/2mb" "$base/api/v1/dashboard/karma-voucher/import/"
+head -c 15000000 /dev/zero >"$work/15mb"
+posted "a 15 MB muComics chapter upload" "$work/15mb" "$base/api/v1/muComics/chapters/upload-url/"
+head -c 23000000 /dev/zero >"$work/23mb"
+status="$(curl -s -D "$work/h" -o "$work/b" -w "%{http_code}" --max-time 30 -H "X-Request-Id: check-0033-big2" \
+    --data-binary @"$work/23mb" "$base/api/v1/muComics/chapters/upload-url/")"
+json_error "nginx's 413 for 23 MB on the muComics upload" 413 payload_too_large check-0033-big2 "$work/h" "$work/b" "$status"
+
+# A malformed caller id is replaced by nginx's own, as the app would replace it.
+curl -s -o "$work/b" --max-time 5 -H 'X-Request-Id: bad id"' "$base/healthz/live"
+if python3 -c 'import json, re, sys; sys.exit(not re.fullmatch(r"[0-9a-f]{32}", json.load(open(sys.argv[1]))["X-Request-Id"] or ""))' \
+    "$work/b"; then
+    echo "ok: a malformed request id is replaced by nginx's"
+else
+    echo "FAILED: a malformed request id was forwarded as: $(cat "$work/b")" >&2
     failed=1
 fi
 

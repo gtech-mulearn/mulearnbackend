@@ -2,7 +2,7 @@
 
 Status: Accepted (amended on 2026-11-21: threaded workers from day one; supersedes the staging in ADR-025)
 Date: 2026-11-21 (first accepted 2026-11-17)
-Implementation status at dev 7fd66060: not started. `docker-compose.yml` starts `manage.py runserver` and `entrypoint.sh` starts `daphne`; `CONN_MAX_AGE` is 0. Since 2026-12-15 (issue 0033) the configuration is in the repository and checked in CI: `gunicorn.conf.py`, `deploy/nginx/mulearn.conf`, and the in-app deadline (`building_blocks/request_deadline.py`, off until `REQUEST_DEADLINES` is on). No environment runs them yet (issues 0045 and 0047).
+Implementation status at dev 7fd66060: not started. `docker-compose.yml` starts `manage.py runserver` and `entrypoint.sh` starts `daphne`; `CONN_MAX_AGE` is 0. Since 2026-12-15 (issue 0033) the configuration is in the repository and checked in CI: `gunicorn.conf.py`, `deploy/nginx/mulearn.conf`, and the in-app deadline (`building_blocks/request_deadline.py`, off until `REQUEST_DEADLINES` is on). The deadline stops only GET and HEAD requests that haven't changed anything, and refuses any request whose time ran out while it waited for a thread; a request that changes data runs to the end, even after nginx has answered 504, since a stop between two changes would leave half its work behind ([building_blocks module doc](../modules/building_blocks.md#request-deadline)). No environment runs them yet (issues 0045 and 0047).
 
 ## Context
 
@@ -43,10 +43,13 @@ with a timeout.
 | nginx `proxy_read_timeout`, per path | 10 s | 30 s |
 | Load balancer idle timeout (one value for the whole balancer) | 35 s | 35 s |
 | In-app deadline | 9 s | 29 s |
-| gunicorn `timeout` (backstop) | 35 s | 35 s |
+| gunicorn `timeout` (backstop for a stuck worker, not a request limit under `gthread`) | 35 s | 35 s |
 
-**Other settings:** `graceful_timeout` 25 s, `max_requests` 2000 with jitter, a 10 MB body limit
-(media goes direct to object storage), and Django upload memory limits of 5 MB and 2.5 MB.
+**Other settings:** `graceful_timeout` 35 s (25 s until issue 0033's review: shorter than the 30 s
+nginx waits on admin paths, so a stop could cut an admin write nginx still waited for),
+`max_requests` 2000 with jitter, a 10 MB body limit (media goes direct to object storage; 21 MB on
+the muComics chapter upload, which takes 20 MB PDFs), and Django upload memory limits of 5 MB and
+2.5 MB. nginx answers its own 502, 504 and 413 with the JSON error envelope and CORS headers.
 
 **Drain order on deploy:** drain flag → readiness returns 503 → the balancer deregisters the
 node → SIGTERM → graceful exit.

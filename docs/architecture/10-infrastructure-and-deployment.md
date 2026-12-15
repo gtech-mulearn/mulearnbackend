@@ -90,7 +90,7 @@ flowchart LR
 - **`deploy.sh <env> <digest>`:**
   1. Pre-flight: the configuration check, the connection budget, and the required schema ids, all applied ([06-data-and-schema.md](06-data-and-schema.md)).
   2. Node by node, canary first: drain → stop → start → readiness → next node.
-- **Draining.** The drain flag makes readiness return 503. The balancer deregisters the node. gunicorn gets SIGTERM and exits gracefully within 25 s.
+- **Draining.** The drain flag makes readiness return 503. The balancer deregisters the node. gunicorn gets SIGTERM and exits gracefully within 35 s (`graceful_timeout`, longer than the 30 s admin limit).
 - **Rollback** is redeploying the previous digest. The previous digest is kept for at least two weeks after a cut-over.
 - **Hotfixes** land on `dev` first and are promoted by digest like any other change.
 

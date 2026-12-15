@@ -90,7 +90,7 @@ scripts/check_nginx.sh      # deploy/nginx/mulearn.conf in the nginx image, befo
 
 - **`gunicorn.conf.py`:** `gthread` workers with 4 threads each; `WEB_WORKERS` sets the workers (default 2). Run it with `gunicorn -c gunicorn.conf.py mulearnbackend.wsgi`.
 - **`deploy/nginx/mulearn.conf`:** a 10 MB body limit, 10 s to answer (30 s on the admin paths in its map), and the request id and client address forwarded. `scripts/check_nginx.sh` needs docker or podman.
-- **`REQUEST_DEADLINES=on`** stops a request's reads at 9 s (29 s on those admin paths), before nginx gives up. It is off by default.
+- **`REQUEST_DEADLINES=on`** stops a GET or HEAD request that hasn't changed anything at 9 s (29 s on those admin paths), counted from nginx's `X-Request-Start`, before nginx gives up. Requests that change data always run to the end. It is off by default.
 - **`NUM_PROXIES`** is the number of proxies in front that append to `X-Forwarded-For`: 1 behind nginx alone, 2 behind the load balancer and nginx. Rate limits count callers by that address.
 - CI's unit job runs both scripts.
 

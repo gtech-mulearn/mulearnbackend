@@ -20,7 +20,9 @@ CODE_FORMAT = re.compile(r"^[a-z_]+\.[a-z_]+$")
 # - the codes DRF's own exceptions keep in module views when their status has no category code
 #   (building_blocks/api/exceptions.py): parse_error, method_not_allowed, not_acceptable,
 #   unsupported_media_type, and error for a bare APIException;
-# - internal_error, for an unhandled error (server_error, and legacy 500 envelopes).
+# - internal_error, for an unhandled error (server_error, and legacy 500 envelopes);
+# - bad_gateway, gateway_timeout and payload_too_large, on nginx's own 502, 504 and 413 pages
+#   (deploy/nginx/mulearn.conf), which the app never sees.
 # Listed, not imported, because building_blocks.api.exceptions imports this module. None has a dot,
 # so @error_code's "<module>.<code>" format can never register one. "ok" is success, not an error.
 RESERVED_CODES = frozenset(
@@ -40,6 +42,9 @@ RESERVED_CODES = frozenset(
         "unsupported_media_type",
         "error",
         "internal_error",
+        "bad_gateway",
+        "gateway_timeout",
+        "payload_too_large",
     }
 )
 

@@ -48,7 +48,7 @@ Each package exposes a small API, for example:
 | `config` | `get(name)`, `config_check` |
 | `flags` | `declare`, `is_on` |
 | `health` | `live`, `ready`, `drain` |
-| `request_deadline` | `RequestDeadlineMiddleware`, `remaining()`, `deadline_for(path)`, `RequestDeadlineExceeded`, `ADMIN_PATHS` |
+| `request_deadline` | `RequestDeadlineMiddleware`, `read_timeout()`, `pass_through_timeout()`, `raise_if_out_of_time()`, `changed_something()`, `remaining()`, `time_to_stop()`, `deadline_for(path)`, `RequestStopped`, `DeadlineExceeded`, `ADMIN_PATHS` |
 
 ## Events
 
@@ -174,10 +174,29 @@ def on_karma_awarded(envelope: dict) -> None:
 
 Issue 0033, [ADR-006](../adr/ADR-006-gunicorn-gthread-behind-nginx.md): `building_blocks/request_deadline.py`.
 
-- **9 s, or 29 s on the long admin paths.** nginx gives up one second later (10 s, 30 s), so a request never runs on after nginx has answered 504 and the client may have retried. `ADMIN_PATHS` lists the admin routes that may run long (imports, exports, CSV downloads, bulk writes), and `deploy/nginx/mulearn.conf` lists the same ones; `tests/test_serving_config.py` fails when the two lists or the timeouts drift apart, or when a path matches no route.
-- **Only reads are cut short.** For the rest of the request each `SELECT` sent to MySQL carries the time left as a `MAX_EXECUTION_TIME` hint, and one that would start after the deadline isn't sent. Either way the request fails with 503 `platform.deadline_exceeded`. Writes always run: stopping one part way through a request that isn't in a transaction would leave half its work behind.
-- **Off until `REQUEST_DEADLINES` is on.** It goes on with the gunicorn and nginx cut-over (issues 0045 and 0047). Celery tasks have no request deadline; their limits are in `building_blocks/tasks.py`.
-- **`remaining()`** gives the seconds left in the current request, or `None` outside one.
+- **9 s, or 29 s on the long admin paths.** nginx gives up one second later (10 s, 30 s), so a read that nobody will receive the answer to stops holding a thread and the database.
+  - `ADMIN_PATHS` lists the admin routes that may run long: imports, exports, CSV downloads, reports and bulk writes. `deploy/nginx/mulearn.conf` lists the same ones.
+  - `tests/test_serving_config.py` fails when the two lists or the timeouts drift apart, when a path matches no route, or when a route named `csv`, `export`, `import` or `bulk-*` gets 9 s (the one exception, the public `college-wise-lc-report/csv/`, is listed there with its reason).
+- **The deadline counts from when nginx received the request.** nginx sends that time in `X-Request-Start`, so the wait for a free gunicorn thread counts too.
+- **A request whose time ran out before it started is refused, whatever its method.** Nothing has happened yet, and nginx has stopped waiting, so running it would only overlap the client's retry.
+- **Only a GET or HEAD request that hasn't changed anything is stopped.**
+  - Its `SELECT`s carry the time left as a MySQL `MAX_EXECUTION_TIME` hint, and one due after the deadline isn't sent.
+  - The request then answers 503 `platform.deadline_exceeded`.
+- **A request that changes something runs to the end.**
+  - After a change, stopping would leave half the work behind. A change is any SQL statement other than `SELECT`, `SHOW`, `SET`, `EXPLAIN`, `DESCRIBE` or a savepoint, and any `building_blocks.http` call other than GET, HEAD or OPTIONS.
+  - POST, PUT, PATCH and DELETE requests are never stopped once started. Many call another service before their first write here, with `requests` directly where no hook sees the call.
+  - So such a request can outlive nginx: nginx answers 504 at its limit while it runs on, and a client that retries may overlap it. The middleware logs each request that runs past its deadline; each is a write to make faster or move into a Celery task.
+- **Statements Django sends while it sets up a new connection are never stopped,** so a connection is never left half set up, which a persistent connection (issue 0046) would keep.
+- **The stop is `RequestStopped`, a `BaseException`,** so legacy `except Exception` blocks can't catch it and carry on as if a row were missing. The middleware is last in `MIDDLEWARE` and turns the stop into the 503; every other middleware handles that answer, CORS among them.
+- **Outbound HTTP:**
+  - `read_timeout(timeout)` shortens a read-only call to the time left in a request that can be stopped. `building_blocks.http` applies it to GET, HEAD and OPTIONS, and `external_json_request` to its GETs.
+  - `pass_through_timeout(timeout)` shortens a call whose answer goes straight back to the client, such as the auth proxies, in any request that hasn't changed anything, whatever its method: nginx would answer 504 at the same moment, and either way the client can't tell whether the other service acted.
+  - Any other call that may change something in another service, such as `external_json_request`'s POST, is never shortened, because that service may already have acted on it.
+  - `raise_if_out_of_time()` goes where a shortened call failed: when the request's time is up, the client gets the 503 it can retry, not the view's own error, which looks final. `building_blocks.http` does this itself; for any transport error once the time is up it counts no breaker failure, since requests raises `ConnectionError`, not `Timeout`, for a body read that timed out.
+- **Off until `REQUEST_DEADLINES` is on.** It goes on with the gunicorn and nginx cut-over (issues 0045 and 0047). While it is off, SQL and timeouts stay as they were.
+  - Before it goes on, measure the GETs that fill a cache when it is cold, such as `/api/v1/public/landing-stats/` and the leaderboard fallback: one that takes more than 9 s cold would be stopped every time and never fill it.
+  - Streaming responses aren't covered: they send their body after the middleware returns.
+  - Celery tasks have no request deadline; their limits are in `building_blocks/tasks.py`.
 
 ## Cut-over steps
 

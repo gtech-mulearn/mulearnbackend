@@ -27,7 +27,8 @@ declare(
     Setting("SCHEMA_CHECK", Choices({"warn", "enforce"}), default="warn"),
     Setting("ENABLE_SWAGGER", bool, default=False),
     # The per-request deadline (issue 0033, building_blocks/request_deadline.py): 9 s, 29 s on long
-    # admin paths. Turned on with the gunicorn and nginx cut-over (issues 0045, 0047).
+    # admin paths, for GET and HEAD requests that haven't changed anything. Turned on with the
+    # gunicorn and nginx cut-over (issues 0045, 0047).
     Setting("REQUEST_DEADLINES", bool, default=False),
     # How many proxies in front of the app append to X-Forwarded-For (DRF's NUM_PROXIES): 1 behind
     # nginx alone, 2 behind the load balancer and nginx. Unset, DRF counts callers by the whole

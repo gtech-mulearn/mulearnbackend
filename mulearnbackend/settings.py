@@ -88,14 +88,16 @@ MIDDLEWARE = [
     "building_blocks.observability.middleware.RequestContextMiddleware",
     # Right after it, so every slow statement is logged with its request id (issue 0044).
     "building_blocks.observability.slow_queries.SlowQueryMiddleware",
-    # Holds each SELECT to the request's deadline once REQUEST_DEADLINES is on (issue 0033).
-    "building_blocks.request_deadline.RequestDeadlineMiddleware",
     "corsheaders.middleware.CorsMiddleware",  
     "django.middleware.security.SecurityMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "django.middleware.common.CommonMiddleware",
     "mulearnbackend.middlewares.UniversalErrorHandlerMiddleware",
+    # Last, once REQUEST_DEADLINES is on (issue 0033): it stops a slow read-only request and
+    # answers 503, and every middleware above handles that answer (CORS headers among others).
+    # Its deadline counts from nginx's X-Request-Start, not from when the request gets here.
+    "building_blocks.request_deadline.RequestDeadlineMiddleware",
 ]
 
 # The debug toolbar instruments every request (SQL capture, panels, template

@@ -2,11 +2,13 @@
 
     gunicorn -c gunicorn.conf.py mulearnbackend.wsgi
 
-nginx (deploy/nginx/mulearn.conf) proxies to this on each node. The timeouts are aligned so a
-request never outlives the one in front of it: the app's deadline (9 s, 29 s on long admin
-paths, building_blocks/request_deadline.py) < nginx's proxy_read_timeout (10 s, 30 s) < the load
-balancer's idle timeout (35 s) <= gunicorn's timeout (35 s, a backstop for a stuck worker).
-tests/test_serving_config.py checks them.
+nginx (deploy/nginx/mulearn.conf) proxies to this on each node. The timeouts are aligned so each
+layer gives up after the one behind it: the app's deadline (9 s, 29 s on long admin paths,
+building_blocks/request_deadline.py) < nginx's proxy_read_timeout (10 s, 30 s) < the load
+balancer's idle timeout (35 s). tests/test_serving_config.py checks them. The app stops only the
+requests it can stop safely; one that has changed something runs to its end, even after nginx has
+answered 504. gunicorn's timeout doesn't limit a request: in a gthread worker the main thread
+answers the heartbeat while the request threads run.
 
 WEB_WORKERS sets the workers per node; ADR-006 gives the formula from the database connection
 budget. Each worker runs 4 threads, and each thread can hold a database connection.
@@ -33,10 +35,18 @@ worker_class = "gthread"
 threads = 4
 workers = _workers()
 
-# Seconds. timeout restarts a worker that stops answering gunicorn's heartbeat; graceful_timeout
-# is how long a worker may finish its requests after SIGTERM before it's killed.
+# Seconds. timeout restarts a worker whose main thread stops answering gunicorn's heartbeat.
+# graceful_timeout is how long a worker may finish its requests after SIGTERM before it's killed:
+# longer than the 30 s nginx waits on admin paths, so a stop never cuts a request nginx still
+# waits for. ADR-006 had 25 s, shorter than that. The container's stop timeout must be longer still
+# (docker stop -t 40).
 timeout = 35
-graceful_timeout = 25
+graceful_timeout = 35
+
+# The scheme comes from nginx's X-Forwarded-Proto only (deploy/nginx/mulearn.conf clears the
+# others). gunicorn also trusts X-Forwarded-Ssl and X-Forwarded-Protocol by default, and answers 400
+# when a client sends two that disagree.
+secure_scheme_headers = {"X-FORWARDED-PROTO": "https"}
 
 # Restart each worker after about 2000 requests, at staggered times, to contain slow leaks.
 max_requests = 2000

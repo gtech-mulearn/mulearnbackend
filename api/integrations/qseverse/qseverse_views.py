@@ -1,6 +1,7 @@
 
 import requests
 
+from building_blocks import request_deadline
 from utils.utils import EXTERNAL_REQUEST_TIMEOUT
 from django.conf import settings
 from rest_framework.views import APIView
@@ -70,13 +71,15 @@ class GetAllConnectedUsersView(APIView):
             response = requests.get(
                 f"{BASE_URL}api/app/connected-users",
                 headers=HEADERS,
-                timeout=EXTERNAL_REQUEST_TIMEOUT,
+                timeout=request_deadline.read_timeout(EXTERNAL_REQUEST_TIMEOUT),
             )
             response.raise_for_status()
             return CustomResponse(
                 response=response.json()
             ).get_success_response()
         except requests.exceptions.RequestException as e:
+            # When the request's own time ran out, it answers the deadline's 503 instead (issue 0033).
+            request_deadline.raise_if_out_of_time()
             return CustomResponse(
                 response={"error": str(e)}
             ).get_failure_response()
@@ -104,7 +107,7 @@ class GetConnectedUserView(APIView):
             response = requests.get(
                 f"{BASE_URL}api/app/connected-users/search",
                 headers=HEADERS,
-                timeout=EXTERNAL_REQUEST_TIMEOUT,
+                timeout=request_deadline.read_timeout(EXTERNAL_REQUEST_TIMEOUT),
                 params={"key": key, "value": value},
             )
             response.raise_for_status()
@@ -116,6 +119,8 @@ class GetConnectedUserView(APIView):
                 response={"dids": dids}
             ).get_success_response()
         except requests.exceptions.RequestException as e:
+            # When the request's own time ran out, it answers the deadline's 503 instead (issue 0033).
+            request_deadline.raise_if_out_of_time()
             return CustomResponse(
                 response={"error": str(e)}
             ).get_failure_response()
@@ -140,13 +145,15 @@ class GetQSCredentialsView(APIView):
             response = requests.get(
                 f"{BASE_URL}api/user/credentials",
                 headers=HEADERS,
-                timeout=EXTERNAL_REQUEST_TIMEOUT,
+                timeout=request_deadline.read_timeout(EXTERNAL_REQUEST_TIMEOUT),
             )
             response.raise_for_status()
             return CustomResponse(
                 response=response.json()
             ).get_success_response()
         except requests.exceptions.RequestException as e:
+            # When the request's own time ran out, it answers the deadline's 503 instead (issue 0033).
+            request_deadline.raise_if_out_of_time()
             return CustomResponse(
                 response={"error": str(e)}
             ).get_failure_response()

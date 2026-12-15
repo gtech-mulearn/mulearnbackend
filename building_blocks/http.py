@@ -36,6 +36,13 @@ Behaviour:
   once, without touching the network. After BREAKER_RESET seconds one trial call goes through (other
   calls still fail fast); its success closes the breaker and its failure opens it again.
 - The breaker lives in the process: each worker process has its own.
+- Inside a request with a deadline (building_blocks/request_deadline.py, issue 0033):
+  - a GET, HEAD or OPTIONS call in a request that can still be stopped gets no more than the time
+    left, and its backoff sleeps are no longer than the time left either;
+  - when that shortened timeout runs out, the request is stopped (RequestStopped). That doesn't
+    count as a breaker failure, because the request's deadline ran out, not the service;
+  - any other method may make the other service act, so from that call on the request runs to
+    the end and is never stopped.
 
 Only this module may import requests or httpx in new code (an import-linter contract).
 """
@@ -49,11 +56,14 @@ from urllib.parse import unquote, urlsplit
 
 import requests
 
-from building_blocks import config
+from building_blocks import config, request_deadline
 from building_blocks.config import URL, Setting
 from building_blocks.errors import DependencyUnavailable
 
 IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
+# Methods that only read: the request deadline may shorten them. Every other method may change
+# something in the other service.
+READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 # Failures of the connection itself: retried for idempotent methods, and counted by the breaker.
 TRANSPORT_ERRORS = (
     requests.ConnectionError,
@@ -219,7 +229,11 @@ class Client:
     def request(self, method: str, path: str, **kwargs) -> requests.Response:
         method = method.upper()
         url = self._url(path)
-        kwargs["timeout"] = self._timeout(kwargs.get("timeout"))
+        timeout = self._timeout(kwargs.pop("timeout", None))
+        reads_only = method in READ_METHODS
+        if not reads_only:
+            # The other service may act on this call: from here the request runs to the end.
+            request_deadline.changed_something()
         kwargs.setdefault("allow_redirects", False)
         is_trial = self.breaker.acquire()
         attempts = 1 if is_trial or method not in IDEMPOTENT_METHODS else 1 + self.retries
@@ -231,13 +245,25 @@ class Client:
                 # it. Check before and after the backoff.
                 stopped = self._stop_if_open(last_error, last_response)
                 if stopped is None:
-                    _sleep(_random() * min(BACKOFF_CAP, BACKOFF_BASE * 2 ** (attempt - 2)))
+                    delay = _random() * min(BACKOFF_CAP, BACKOFF_BASE * 2 ** (attempt - 2))
+                    left = request_deadline.time_to_stop() if reads_only else None
+                    _sleep(delay if left is None else max(0.0, min(delay, left)))
                     stopped = self._stop_if_open(last_error, last_response)
                 if stopped is not None:
                     return stopped
             try:
-                response = self.session.request(method, url, **kwargs)
+                # Raises RequestStopped, before anything is sent, when a stoppable request has no time left.
+                attempt_timeout = request_deadline.read_timeout(timeout) if reads_only else timeout
+                response = self.session.request(method, url, timeout=attempt_timeout, **kwargs)
             except TRANSPORT_ERRORS as error:
+                left = request_deadline.time_to_stop()
+                if attempt_timeout != timeout and left is not None and left <= 0:
+                    # The call ran out of the time this request had left. Any transport error then
+                    # counts as the deadline's, not the service's: requests raises ConnectionError,
+                    # not Timeout, when a read of the body times out. Stop, and count no failure.
+                    if is_trial:
+                        self.breaker.abandoned()
+                    raise request_deadline.RequestStopped() from error
                 self.breaker.failed()
                 last_error, last_response = error, None
                 if attempt == attempts:

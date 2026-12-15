@@ -39,6 +39,7 @@ from utils.types import (
     TFPTasksHashtags,
 )
 from utils.utils import DiscordWebhooks
+from building_blocks import request_deadline
 from django.contrib.auth.hashers import check_password
 
 from . import profile_serializer
@@ -467,8 +468,11 @@ class ShareUserProfileAPI(APIView):
                 f"{settings.FR_DOMAIN_NAME}/favicon.ico/"  # Replace with your logo URL
             )
             try:
-                logo_response = requests.get(logo_url, timeout=(3, 10))
+                # A read: in a request that can be stopped, no longer than the time left (issue 0033).
+                logo_response = requests.get(logo_url, timeout=request_deadline.read_timeout((3, 10)))
             except requests.exceptions.RequestException:
+                # When the request's own time ran out, it answers the deadline's 503 instead.
+                request_deadline.raise_if_out_of_time()
                 logo_response = None
 
             if logo_response is not None and logo_response.status_code == 200:

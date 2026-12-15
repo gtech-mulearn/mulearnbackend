@@ -1,46 +1,82 @@
 """The per-request deadline (issue 0033, building_blocks/request_deadline.py).
 
-SQLite tier: the deadline and the wrapper's choices. MAX_EXECUTION_TIME itself is MySQL's, so
+SQLite tier: which requests are stopped and when, the wrapper's choices, the outbound timeouts, and
+the 503 through the whole middleware stack. MAX_EXECUTION_TIME itself is MySQL's, so
 building_blocks/tests/mysql/test_request_deadline_mysql.py checks that MySQL stops a slow SELECT.
 """
+
+import json
+from contextlib import contextmanager
 
 import pytest
 from django.core.exceptions import MiddlewareNotUsed
 from django.db import OperationalError, connection
+from django.db.backends.signals import connection_created
 from django.http import HttpResponse
-from django.test import RequestFactory, override_settings
+from django.test import Client, RequestFactory, override_settings
+from django.urls import path
+from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from building_blocks import errors, request_deadline
 from building_blocks.request_deadline import (
     ADMIN_DEADLINE_SECONDS,
     DEADLINE_SECONDS,
+    DeadlineExceeded,
     DeadlineWrapper,
-    RequestDeadlineExceeded,
     RequestDeadlineMiddleware,
+    RequestStopped,
     deadline_for,
+    pass_through_timeout,
+    queued_seconds,
+    raise_if_out_of_time,
+    read_timeout,
     remaining,
+    time_to_stop,
     with_execution_time,
 )
 
 # No outer transaction; nothing to flush: building_blocks has no tables.
 db = pytest.mark.django_db(transaction=True, available_apps=["building_blocks"])
 
+WALL = 1_765_800_000.0
 
-class Clock:
-    """time.monotonic for the deadline module, moved by hand."""
+
+class FakeTime:
+    """The deadline module's clocks, moved by hand: ``now`` is monotonic, ``wall`` the epoch time."""
 
     def __init__(self):
         self.now = 1000.0
+        self.wall = WALL
 
-    def __call__(self):
+    def monotonic(self):
         return self.now
+
+    def time(self):
+        return self.wall
+
+    def advance(self, seconds):
+        self.now += seconds
+        self.wall += seconds
 
 
 @pytest.fixture
 def clock(monkeypatch):
-    clock = Clock()
-    monkeypatch.setattr(request_deadline.time, "monotonic", clock)
+    clock = FakeTime()
+    monkeypatch.setattr(request_deadline, "time", clock)
     return clock
+
+
+@contextmanager
+def budget(clock, left, *, stoppable=True, changed=False):
+    """This context as inside a request with ``left`` seconds to go."""
+    token = request_deadline._budget.set(
+        request_deadline._Budget(ends_at=clock.now + left, stoppable=stoppable, changed=changed)
+    )
+    try:
+        yield request_deadline._budget.get()
+    finally:
+        request_deadline._budget.reset(token)
 
 
 def middleware(view):
@@ -48,14 +84,22 @@ def middleware(view):
         return RequestDeadlineMiddleware(view)
 
 
-def get(path="/api/v1/dashboard/task/list/"):
-    return RequestFactory().get(path)
+def make(method="get", path="/api/v1/dashboard/task/list/", **headers):
+    return getattr(RequestFactory(), method)(path, **headers)
 
 
 def run_sql(sql):
     with connection.cursor() as cursor:
         cursor.execute(sql)
         return cursor.fetchall() if cursor.description else None
+
+
+def body(response):
+    return json.loads(response.content)
+
+
+def stopped(response):
+    return response.status_code == 503 and body(response)["code"] == "platform.deadline_exceeded"
 
 
 # Which deadline a path gets.
@@ -73,6 +117,8 @@ def run_sql(sql):
         "/x/api/v1/dashboard/user/csv/",
         "/api/v1/dashboard/learningcircle/meeting/report/0b6e4c1e/",
         "/api/v1/dashboard/organisation/institutes/college/",
+        "/api/v1/public/college-wise-lc-report/csv/",
+        "/api/v1/public/lc-report/",
     ],
 )
 def test_an_app_path_has_9_seconds(path):
@@ -111,6 +157,8 @@ def test_an_app_path_has_9_seconds(path):
         "/api/v1/dashboard/company/impact-report/",
         "/api/v1/dashboard/company/impact-report/publish/",
         "/api/v1/dashboard/enabler/reports/",
+        "/api/v1/public/lc-report/csv/",
+        "/api/v1/public/lc-enrollment/csv/",
     ],
 )
 def test_a_long_admin_path_has_29_seconds(path):
@@ -147,6 +195,23 @@ def test_other_statements_and_hinted_selects_are_left_alone(sql):
     assert with_execution_time(sql, 2500) == sql
 
 
+# The wrapper.
+
+
+class FakeConnection:
+    """A database connection with a DB-API connection of its own, as Django's wrappers have."""
+
+    def __init__(self):
+        self.connection = object()
+
+
+def ready():
+    """An execute wrapper's context, on a connection Django has finished setting up."""
+    fake = FakeConnection()
+    connection_created.send(sender=type(fake), connection=fake)
+    return {"connection": fake}
+
+
 def recording_execute(sent):
     def execute(sql, params, many, context):
         sent.append(sql)
@@ -157,76 +222,287 @@ def recording_execute(sent):
 
 def test_on_mysql_the_wrapper_sends_the_milliseconds_left(clock):
     sent = []
-    token = request_deadline._deadline.set(clock.now + 2.25)
-    try:
-        assert DeadlineWrapper("mysql")(recording_execute(sent), "SELECT 1", None, False, {}) == "result"
-    finally:
-        request_deadline._deadline.reset(token)
+    with budget(clock, 2.25):
+        assert DeadlineWrapper("mysql")(recording_execute(sent), "SELECT 1", None, False, ready()) == "result"
 
     assert sent == ["SELECT /*+ MAX_EXECUTION_TIME(2250) */ 1"]
 
 
 def test_with_under_a_millisecond_left_the_hint_still_asks_for_one(clock):
     sent = []
-    token = request_deadline._deadline.set(clock.now + 0.0004)
-    try:
-        DeadlineWrapper("mysql")(recording_execute(sent), "SELECT 1", None, False, {})
-    finally:
-        request_deadline._deadline.reset(token)
+    with budget(clock, 0.0004):
+        DeadlineWrapper("mysql")(recording_execute(sent), "SELECT 1", None, False, ready())
 
     assert sent == ["SELECT /*+ MAX_EXECUTION_TIME(1) */ 1"]
 
 
+def test_sqlite_has_no_hint(clock):
+    sent = []
+    with budget(clock, 5):
+        DeadlineWrapper("sqlite")(recording_execute(sent), "SELECT 1", None, False, ready())
+
+    assert sent == ["SELECT 1"]
+
+
+def test_outside_a_request_nothing_is_changed_or_stopped(clock):
+    sent = []
+    DeadlineWrapper("mysql")(recording_execute(sent), "SELECT 1", None, False, ready())
+
+    assert sent == ["SELECT 1"]
+
+
 @pytest.mark.parametrize(
-    ("vendor", "sql", "many"),
+    "sql",
     [
-        ("sqlite", "SELECT 1", False),
-        ("mysql", "UPDATE t SET a = 1", False),
-        ("mysql", "SELECT 1", True),
+        "SELECT 1",
+        "  select 1",
+        "SHOW TABLES",
+        "SET NAMES utf8mb4",
+        "SAVEPOINT s1",
+        "RELEASE SAVEPOINT s1",
+        "ROLLBACK TO SAVEPOINT s1",
+        "EXPLAIN SELECT 1",
+        "DESCRIBE t",
     ],
 )
-def test_the_wrapper_sends_other_statements_unchanged(clock, vendor, sql, many):
-    sent = []
-    token = request_deadline._deadline.set(clock.now + 5)
-    try:
-        DeadlineWrapper(vendor)(recording_execute(sent), sql, None, many, {})
-    finally:
-        request_deadline._deadline.reset(token)
+def test_statements_that_change_nothing_leave_the_request_stoppable(clock, sql):
+    with budget(clock, 5) as state:
+        DeadlineWrapper("mysql")(recording_execute([]), sql, None, False, ready())
 
+    assert state.changed is False
+
+
+@pytest.mark.parametrize(
+    ("sql", "many"),
+    [
+        ("INSERT INTO t (a) VALUES (1)", False),
+        ("UPDATE t SET a = 1", False),
+        ("DELETE FROM t", False),
+        ("REPLACE INTO t (a) VALUES (1)", False),
+        ("CALL refresh_stats()", False),
+        ("WITH c AS (SELECT 1) UPDATE t SET a = 1", False),
+        ("CREATE TEMPORARY TABLE t (a INT)", False),
+        ("LOCK TABLES t WRITE", False),
+        ("/* a comment first */ SELECT 1", False),
+        ("SELECT 1", True),
+    ],
+)
+def test_any_other_statement_is_a_change_and_runs_even_past_the_deadline(clock, sql, many):
+    sent = []
+    with budget(clock, -5) as state:
+        DeadlineWrapper("mysql")(recording_execute(sent), sql, None, many, ready())
+
+    assert state.changed is True
     assert sent == [sql]
 
 
-def test_mysqls_timeout_error_becomes_the_deadline_error(clock):
-    def stopped(sql, params, many, context):
+def test_after_a_change_a_select_past_the_deadline_runs_without_a_hint(clock):
+    sent = []
+    with budget(clock, -5, changed=True):
+        DeadlineWrapper("mysql")(recording_execute(sent), "SELECT 1", None, False, ready())
+
+    assert sent == ["SELECT 1"]
+
+
+def test_a_request_that_cant_be_stopped_sends_its_selects_without_a_hint(clock):
+    sent = []
+    with budget(clock, -5, stoppable=False):
+        DeadlineWrapper("mysql")(recording_execute(sent), "SELECT 1", None, False, ready())
+
+    assert sent == ["SELECT 1"]
+
+
+def test_a_select_due_after_the_deadline_isnt_sent(clock):
+    sent = []
+    with budget(clock, 0), pytest.raises(RequestStopped):
+        DeadlineWrapper("mysql")(recording_execute(sent), "SELECT 1", None, False, ready())
+
+    assert sent == []
+
+
+def test_a_select_while_django_sets_up_a_connection_is_never_stopped(clock):
+    """connect() asks MySQL for its version and settings; a stop there would leave it half set up."""
+    sent = []
+    setting_up = {"connection": FakeConnection()}
+    with budget(clock, 0) as state:
+        DeadlineWrapper("mysql")(recording_execute(sent), "SELECT VERSION(), @@sql_mode", None, False, setting_up)
+
+    assert sent == ["SELECT VERSION(), @@sql_mode"]
+    assert state.changed is False
+
+
+def test_once_set_up_the_same_connection_is_held_to_the_deadline_again(clock):
+    fake = FakeConnection()
+    context = {"connection": fake}
+    connection_created.send(sender=FakeConnection, connection=fake)
+
+    with budget(clock, 0), pytest.raises(RequestStopped):
+        DeadlineWrapper("mysql")(recording_execute([]), "SELECT 1", None, False, context)
+
+
+def test_a_reconnected_connection_is_setting_up_until_django_says_it_is_done(clock):
+    context = ready()
+    context["connection"].connection = object()  # closed, then connect() began again
+    sent = []
+
+    with budget(clock, 0):
+        DeadlineWrapper("mysql")(recording_execute(sent), "SELECT 1", None, False, context)
+
+    assert sent == ["SELECT 1"]
+
+
+@db
+def test_djangos_own_connections_count_as_set_up_once_connected():
+    connection.close()
+    connection.ensure_connection()
+
+    assert request_deadline._is_set_up(connection)
+
+
+def test_mysql_stopping_our_hint_stops_the_request(clock):
+    def interrupted(sql, params, many, context):
         raise OperationalError(3024, "Query execution was interrupted, maximum statement execution time exceeded")
 
-    token = request_deadline._deadline.set(clock.now + 5)
-    try:
-        with pytest.raises(RequestDeadlineExceeded) as raised:
-            DeadlineWrapper("mysql")(stopped, "SELECT 1", None, False, {})
-    finally:
-        request_deadline._deadline.reset(token)
+    with budget(clock, 5), pytest.raises(RequestStopped) as raised:
+        DeadlineWrapper("mysql")(interrupted, "SELECT 1", None, False, ready())
 
     assert raised.value.__cause__.args[0] == 3024
+
+
+def test_a_select_with_its_own_hint_keeps_its_timeout_error(clock):
+    def interrupted(sql, params, many, context):
+        raise OperationalError(3024, "Query execution was interrupted, maximum statement execution time exceeded")
+
+    with budget(clock, 5), pytest.raises(OperationalError) as raised:
+        DeadlineWrapper("mysql")(interrupted, "SELECT /*+ MAX_EXECUTION_TIME(50) */ 1", None, False, ready())
+
+    assert raised.value.args[0] == 3024
 
 
 def test_other_database_errors_pass_through(clock):
     def gone(sql, params, many, context):
         raise OperationalError(2006, "MySQL server has gone away")
 
-    token = request_deadline._deadline.set(clock.now + 5)
-    try:
-        with pytest.raises(OperationalError) as raised:
-            DeadlineWrapper("mysql")(gone, "SELECT 1", None, False, {})
-    finally:
-        request_deadline._deadline.reset(token)
+    with budget(clock, 5), pytest.raises(OperationalError) as raised:
+        DeadlineWrapper("mysql")(gone, "SELECT 1", None, False, ready())
 
-    assert not isinstance(raised.value, RequestDeadlineExceeded) and raised.value.args[0] == 2006
+    assert raised.value.args[0] == 2006
 
 
-def test_the_error_is_a_registered_503():
-    assert errors.registry()["platform.deadline_exceeded"] is RequestDeadlineExceeded
-    assert RequestDeadlineExceeded.http_status == 503
+def test_the_stop_is_not_an_exception_so_except_exception_cant_catch_it():
+    assert issubclass(RequestStopped, BaseException)
+    assert not issubclass(RequestStopped, Exception)
+
+
+def test_the_answer_is_a_registered_503():
+    assert errors.registry()["platform.deadline_exceeded"] is DeadlineExceeded
+    assert DeadlineExceeded.http_status == 503
+
+
+# Outbound timeouts.
+
+
+def test_outside_a_request_outbound_timeouts_are_unchanged(clock):
+    timeout = (5, 30)
+
+    assert read_timeout(timeout) is timeout
+    assert pass_through_timeout(timeout) is timeout
+
+
+@pytest.mark.parametrize(
+    ("timeout", "shortened"),
+    [((5, 30), (3, 3)), ((2, 5), (2, 3)), (7, 3), (2, 2), (None, 3)],
+)
+def test_a_read_gets_no_more_than_the_time_left(clock, timeout, shortened):
+    with budget(clock, 3):
+        assert read_timeout(timeout) == shortened
+
+
+def test_a_read_with_no_time_left_stops_the_request(clock):
+    with budget(clock, 0), pytest.raises(RequestStopped):
+        read_timeout((5, 30))
+
+
+@pytest.mark.parametrize(("stoppable", "changed"), [(False, False), (True, True)])
+def test_a_read_in_a_request_that_cant_be_stopped_keeps_its_timeout(clock, stoppable, changed):
+    timeout = (5, 30)
+    with budget(clock, -1, stoppable=stoppable, changed=changed):
+        assert read_timeout(timeout) is timeout
+        assert time_to_stop() is None
+
+
+def test_a_pass_through_call_gets_no_more_than_the_time_left_in_any_method(clock):
+    with budget(clock, 4, stoppable=False):
+        assert pass_through_timeout((5, 30)) == (4, 4)
+
+
+def test_a_pass_through_call_with_no_time_left_isnt_made(clock):
+    with budget(clock, -1, stoppable=False), pytest.raises(RequestStopped):
+        pass_through_timeout((5, 30))
+
+
+def test_after_a_change_a_pass_through_call_keeps_its_timeout(clock):
+    timeout = (5, 30)
+    with budget(clock, -1, stoppable=False, changed=True):
+        assert pass_through_timeout(timeout) is timeout
+
+
+# After a shortened call fails.
+
+
+@pytest.mark.parametrize("pass_through", [False, True])
+def test_a_failed_call_in_a_stoppable_request_out_of_time_stops_it(clock, pass_through):
+    with budget(clock, 0), pytest.raises(RequestStopped):
+        raise_if_out_of_time(pass_through=pass_through)
+
+
+def test_a_failed_pass_through_call_out_of_time_stops_any_method(clock):
+    with budget(clock, -0.5, stoppable=False), pytest.raises(RequestStopped):
+        raise_if_out_of_time(pass_through=True)
+
+
+@pytest.mark.parametrize(
+    ("left", "stoppable", "changed", "pass_through"),
+    [
+        (0.5, True, False, False),  # time left: the call failed on its own
+        (0.5, False, False, True),
+        (-1, False, False, False),  # a read in a POST isn't shortened, so its failure is its own
+        (-1, True, True, False),  # after a change the request runs to the end
+        (-1, False, True, True),
+    ],
+)
+def test_otherwise_the_view_handles_the_failure_itself(clock, left, stoppable, changed, pass_through):
+    with budget(clock, left, stoppable=stoppable, changed=changed):
+        raise_if_out_of_time(pass_through=pass_through)
+
+
+def test_outside_a_request_a_failed_call_is_the_views_to_handle(clock):
+    raise_if_out_of_time()
+    raise_if_out_of_time(pass_through=True)
+
+
+# The time a request waited before Django saw it.
+
+
+@pytest.mark.parametrize(
+    ("header", "queued"),
+    [
+        (f"t={WALL - 5:.3f}", 5),
+        (f"{WALL - 5:.3f}", 5),
+        (f"t={WALL:.3f}", 0),
+        (None, 0),
+        ("", 0),
+        ("t=soon", 0),
+        ("t=nan", 0),
+        ("t=inf", 0),
+        (f"t={WALL + 30:.3f}", 0),
+        (f"t={WALL - 61:.3f}", 0),
+    ],
+)
+def test_queued_seconds_come_from_nginxs_header(clock, header, queued):
+    request = make(**({"HTTP_X_REQUEST_START": header} if header is not None else {}))
+
+    assert queued_seconds(request) == pytest.approx(queued)
 
 
 # The middleware.
@@ -240,54 +516,178 @@ def test_it_is_off_unless_request_deadlines_is_on():
 @db
 def test_a_select_within_the_deadline_runs(clock):
     def view(request):
-        clock.now += DEADLINE_SECONDS - 0.5
+        clock.advance(DEADLINE_SECONDS - 0.5)
         return HttpResponse(str(run_sql("SELECT 41 + 1")[0][0]))
 
-    assert middleware(view)(get()).content == b"42"
+    assert middleware(view)(make()).content == b"42"
 
 
 @db
-def test_a_select_after_the_deadline_isnt_sent(clock):
+@pytest.mark.parametrize("method", ["get", "head"])
+def test_a_read_only_request_is_stopped_at_its_deadline_with_a_503(clock, method):
     def view(request):
-        clock.now += DEADLINE_SECONDS
+        clock.advance(DEADLINE_SECONDS)
         run_sql("SELECT 1")
+        return HttpResponse("finished")
 
-    with pytest.raises(RequestDeadlineExceeded):
-        middleware(view)(get())
+    response = middleware(view)(make(method))
+
+    assert stopped(response)
+    assert response["Cache-Control"] == "no-store"
+    assert body(response)["hasError"] is True
+    assert remaining() is None
+
+
+@db
+def test_except_exception_cant_swallow_the_stop_and_take_the_other_branch(clock):
+    """Legacy code like `try: row = get() except Exception: create()` must not create on a stop."""
+    caught = []
+
+    def view(request):
+        clock.advance(DEADLINE_SECONDS)
+        try:
+            run_sql("SELECT 1")
+        except Exception as error:  # noqa: BLE001 - the legacy pattern under test
+            caught.append(error)
+            run_sql("CREATE TEMP TABLE deadline_wrong_branch (a INTEGER)")
+        return HttpResponse("finished")
+
+    response = middleware(view)(make())
+
+    assert stopped(response)
+    assert caught == []
+    assert run_sql("SELECT name FROM sqlite_temp_master WHERE name = 'deadline_wrong_branch'") == []
+
+
+@db
+def test_a_drf_view_with_a_broad_except_still_answers_503(clock):
+    class Legacy(APIView):
+        authentication_classes = []
+        permission_classes = []
+
+        def get(self, request):
+            clock.advance(DEADLINE_SECONDS)
+            try:
+                run_sql("SELECT 1")
+            except Exception:  # noqa: BLE001 - the legacy pattern under test
+                return Response({"swallowed": True})
+            return Response({"finished": True})
+
+    assert stopped(middleware(Legacy.as_view())(make()))
+
+
+@db
+def test_a_read_only_request_that_has_written_runs_to_the_end(clock):
+    def view(request):
+        run_sql("CREATE TEMP TABLE deadline_probe (a INTEGER)")
+        run_sql("INSERT INTO deadline_probe (a) VALUES (7)")
+        clock.advance(DEADLINE_SECONDS + 5)
+        run_sql("UPDATE deadline_probe SET a = 8")
+        return HttpResponse(str(run_sql("SELECT a FROM deadline_probe")[0][0]))
+
+    response = middleware(view)(make())
+
+    assert response.content == b"8"
+    run_sql("DROP TABLE deadline_probe")
+
+
+@db
+@pytest.mark.parametrize("method", ["post", "put", "patch", "delete"])
+def test_a_request_that_may_change_data_is_never_stopped(clock, method):
+    """A step-by-step write (like the Intern bulk assign) must never stop between two users."""
+
+    def view(request):
+        clock.advance(DEADLINE_SECONDS + 5)
+        return HttpResponse(str(run_sql("SELECT 41 + 1")[0][0]))
+
+    assert middleware(view)(make(method)).content == b"42"
 
 
 @db
 def test_an_admin_path_has_until_29_seconds(clock):
     def view(request):
-        clock.now += 20
+        clock.advance(20)
         return HttpResponse(str(run_sql("SELECT 1")[0][0]))
 
-    assert middleware(view)(get("/api/v1/dashboard/karma-voucher/import/")).content == b"1"
+    assert middleware(view)(make(path="/api/v1/dashboard/karma-voucher/export/")).content == b"1"
 
 
 @db
-def test_writes_after_the_deadline_still_run(clock):
+def test_time_spent_waiting_before_django_counts(clock):
     def view(request):
-        run_sql("CREATE TEMP TABLE deadline_probe (a INTEGER)")
-        clock.now += DEADLINE_SECONDS + 1
-        run_sql("INSERT INTO deadline_probe (a) VALUES (7)")
-        run_sql("UPDATE deadline_probe SET a = 8")
-        return HttpResponse()
+        clock.advance(DEADLINE_SECONDS - 5 + 0.5)
+        run_sql("SELECT 1")
+        return HttpResponse("finished")
 
-    middleware(view)(get())
+    response = middleware(view)(make(HTTP_X_REQUEST_START=f"t={clock.wall - 5:.3f}"))
 
-    assert run_sql("SELECT a FROM deadline_probe") == [(8,)]
-    run_sql("DROP TABLE deadline_probe")
+    assert stopped(response)
+
+
+@db
+@pytest.mark.parametrize("method", ["get", "post", "delete"])
+@pytest.mark.parametrize("waited", [DEADLINE_SECONDS, 12])
+def test_a_request_that_waited_past_its_deadline_is_refused_before_it_starts(clock, caplog, method, waited):
+    """nginx has given up on it, so running even a write now would only overlap the client's retry."""
+    ran = []
+
+    def view(request):
+        ran.append(True)
+        return HttpResponse("finished")
+
+    response = middleware(view)(make(method, HTTP_X_REQUEST_START=f"t={clock.wall - waited:.3f}"))
+
+    assert ran == []
+    assert stopped(response)
+    assert response["Cache-Control"] == "no-store"
+    assert remaining() is None
+    assert f"waited {waited:.1f} s for a thread" in caplog.text
+
+
+@db
+def test_a_post_with_time_left_when_it_starts_runs_to_the_end(clock):
+    def view(request):
+        clock.advance(5)
+        return HttpResponse(str(run_sql("SELECT 41 + 1")[0][0]))
+
+    response = middleware(view)(make("post", HTTP_X_REQUEST_START=f"t={clock.wall - 8.5:.3f}"))
+
+    assert response.content == b"42"
+
+
+@db
+def test_a_write_that_runs_past_its_deadline_is_logged(clock, caplog):
+    def view(request):
+        run_sql("CREATE TEMP TABLE deadline_overrun (a INTEGER)")
+        clock.advance(DEADLINE_SECONDS + 3)
+        return HttpResponse("written")
+
+    response = middleware(view)(make("post"))
+
+    assert response.content == b"written"
+    assert "POST /api/v1/dashboard/task/list/ ran 3.0 s past its 9 s deadline after changing something" in caplog.text
+    run_sql("DROP TABLE deadline_overrun")
+
+
+@db
+def test_a_request_within_its_deadline_logs_nothing(clock, caplog):
+    def view(request):
+        clock.advance(DEADLINE_SECONDS - 0.5)
+        return HttpResponse(str(run_sql("SELECT 1")[0][0]))
+
+    middleware(view)(make())
+
+    assert "deadline" not in caplog.text
 
 
 @db
 def test_outside_a_request_there_is_no_deadline(clock):
     def view(request):
-        clock.now += DEADLINE_SECONDS + 1
+        clock.advance(DEADLINE_SECONDS + 1)
         return HttpResponse()
 
-    middleware(view)(get())
-    clock.now += 3600
+    middleware(view)(make())
+    clock.advance(3600)
 
     assert remaining() is None
     assert run_sql("SELECT 1") == [(1,)]
@@ -299,23 +699,43 @@ def test_the_deadline_ends_with_a_request_that_fails(clock):
         raise ValueError("boom")
 
     with pytest.raises(ValueError):
-        middleware(view)(get())
+        middleware(view)(make())
 
     assert remaining() is None
 
 
-def test_a_module_view_answers_503_with_the_code(clock):
+@db
+def test_a_module_view_whose_select_is_due_after_the_deadline_answers_503(clock):
     from building_blocks.api import PublicAPIView
 
     class Slow(PublicAPIView):
         public_reason = "A test view."
 
         def get(self, request):
-            clock.now += DEADLINE_SECONDS
-            raise RequestDeadlineExceeded()
+            clock.advance(DEADLINE_SECONDS)
+            run_sql("SELECT 1")
+            return self.ok({})
 
-    response = middleware(Slow.as_view())(get())
+    assert stopped(middleware(Slow.as_view())(make()))
 
-    assert response.status_code == 503
-    assert response.data["code"] == "platform.deadline_exceeded"
-    assert remaining() is None
+
+# The whole middleware stack: every middleware above this one handles its 503.
+
+
+def slow_view(request):
+    request_deadline.time.advance(DEADLINE_SECONDS)
+    run_sql("SELECT 1")
+    return HttpResponse("finished")
+
+
+urlpatterns = [path("api/v1/dashboard/task/list/", slow_view)]
+
+
+@db
+def test_through_the_whole_stack_the_503_carries_cors_and_the_request_id(clock):
+    with override_settings(REQUEST_DEADLINES=True, ROOT_URLCONF=__name__):
+        response = Client().get("/api/v1/dashboard/task/list/", HTTP_ORIGIN="https://app.mulearn.org")
+
+    assert stopped(response)
+    assert response["Access-Control-Allow-Origin"] in ("*", "https://app.mulearn.org")
+    assert body(response)["requestId"] == response["X-Request-Id"]

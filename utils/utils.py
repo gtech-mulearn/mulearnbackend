@@ -25,6 +25,8 @@ import string, random
 from django.utils.timezone import now
 from PIL import Image
 
+from building_blocks import request_deadline
+
 # Upper bound for the client-supplied `perPage` query parameter. Applies to
 # every paginated endpoint; callers that genuinely need the full set pass
 # is_pagination=False and are unaffected.
@@ -646,14 +648,23 @@ def external_json_request(method, url, service_name, **kwargs):
     from utils.response import CustomResponse
 
     kwargs.setdefault("timeout", EXTERNAL_REQUEST_TIMEOUT)
+    reads_only = method.upper() in ("GET", "HEAD")
+    if reads_only:
+        # A read: in a request that can be stopped, no longer than the time left (issue 0033).
+        kwargs["timeout"] = request_deadline.read_timeout(kwargs["timeout"])
     try:
         response = requests.request(method, url, **kwargs)
         payload = response.json()
     except requests.exceptions.Timeout:
+        if reads_only:
+            # When the request's own time ran out, it answers the deadline's 503 instead.
+            request_deadline.raise_if_out_of_time()
         return None, CustomResponse(
             general_message=f"{service_name} did not respond in time. Please try again."
         ).get_failure_response()
     except (requests.exceptions.RequestException, ValueError):
+        if reads_only:
+            request_deadline.raise_if_out_of_time()
         return None, CustomResponse(
             general_message=f"Could not get a valid response from {service_name}."
         ).get_failure_response()
