@@ -1,5 +1,5 @@
 {
- "source": {"file": "schema/latest.sql", "sha256": "54a2f2208599995e87c49c6e969dc23b6e05154b4f9c6699e3eb4de3f8bbc95f"},
+ "source": {"file": "schema/latest.sql", "sha256": "f9620cf1313cdd485a2941ed6562abed75d81581a9ff3411b5f9ae02a5d23609"},
  "tables": {
   "achievement": {
    "columns": {
@@ -3679,6 +3679,26 @@
    "indexes": {
     "PRIMARY": {"columns": ["schedule", "slot_start"], "type": "BTREE", "unique": true},
     "idx_schedule_run_schedule_finished": {"columns": ["schedule", "finished_at"], "type": "BTREE", "unique": false}
+   }
+  },
+  "service_client": {
+   "columns": {
+    "act_as": {"collation": null, "data_type": "json", "default": null, "max_length": null, "nullable": false, "type": "json"},
+    "active": {"collation": null, "data_type": "tinyint", "default": "1", "max_length": null, "nullable": false, "type": "tinyint(1)"},
+    "created_at": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": false, "type": "datetime(6)"},
+    "id": {"collation": "ascii_bin", "data_type": "varchar", "default": null, "max_length": 36, "nullable": false, "type": "varchar(36)"},
+    "name": {"collation": "ascii_bin", "data_type": "varchar", "default": null, "max_length": 64, "nullable": false, "type": "varchar(64)"},
+    "previous_secret_hash": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 255, "nullable": true, "type": "varchar(255)"},
+    "previous_valid_until": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": true, "type": "datetime(6)"},
+    "quota_per_minute": {"collation": null, "data_type": "int", "default": "600", "max_length": null, "nullable": false, "type": "int"},
+    "scopes": {"collation": null, "data_type": "json", "default": null, "max_length": null, "nullable": false, "type": "json"},
+    "secret_hash": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 255, "nullable": false, "type": "varchar(255)"},
+    "updated_at": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": false, "type": "datetime(6)"}
+   },
+   "foreign_keys": {},
+   "indexes": {
+    "PRIMARY": {"columns": ["id"], "type": "BTREE", "unique": true},
+    "uq_service_client_name": {"columns": ["name"], "type": "BTREE", "unique": true}
    }
   },
   "skill": {

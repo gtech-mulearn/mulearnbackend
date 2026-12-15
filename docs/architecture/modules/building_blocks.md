@@ -18,7 +18,7 @@ Plumbing. Not a business module: it has no `public.py`; modules import its packa
 | `idempotency_record` | `api` | new, issue 0058 |
 | `schedule_run` | `tasks` | new, issue 0066 |
 | `feature_flag`, `feature_flag_change` | `flags` | new, issue 0073 (db-scripts #117) |
-| `service_client` | `auth` | new, issue 0089 |
+| `service_client` | `auth` | new, issue 0089 (db-scripts #118) |
 | `audit_event` | `audit` | new; replaces `system_action_log` |
 
 ## Who writes these tables today
@@ -75,6 +75,20 @@ Django, DRF, Celery and the standard library. It **never imports `modules` or th
 - **CI** (`tests/architecture/test_flags.py`) fails once a release flag's expiry, or a shadow flag's `flip_by` date, has passed.
 - **Not built yet:** two people for a kill switch during a freeze (ADR-031), and schedule flags' environment defaults (the 2026-11-21 refinement). Each arrives with its first flag.
 
+## Service clients
+
+Machine callers of the internal API, such as the Discord bot ([ADR-046](../adr/ADR-046-tokens-keys-service-clients.md), issue 0090). The code is `building_blocks/auth/service_clients.py` and `building_blocks/api/service_authentication.py`; rotating a secret is in [the runbook](../../runbooks/service-clients.md).
+
+- **An internal endpoint** subclasses `InternalAPIView`, sets `required_scope = "<module>.<action>"`, and is routed in `modules/internal_urls.py`, mounted at `/api/v1/internal/`. A fitness test (`tests/architecture/test_internal_views.py`) keeps internal views and internal routes together.
+- **A client signs in** with `Authorization: Service <name>:<secret>`. The secret is 32 random bytes, shown once, stored only as a `pbkdf2_sha256` hash. A wrong secret, an unknown or disabled client, or no service credentials at all (a member's token included) get 401.
+- **In order, each call** needs the view's scope (403 `identity_access.scope_missing`), then fits in the client's quota this minute (429, with `Retry-After`).
+- **Acting for a member.** A client with the `discord_member` capability may send `X-Act-As-Discord-Id`. `request.principal` is then that active member, with their grants, stamped with the client's id. Without the capability the header gets 403 `identity_access.act_as_refused`; a value that isn't a Discord id gets 400; no active member with it gets 404 `identity_access.member_not_linked`. Without the header the principal is the client alone, with no grants.
+- **Failed sign-ins** are limited to 10 a minute per caller address, before any hashing. A secret the process has already verified skips the limit, so wrong secrets sent for a client's name can't lock out the client itself.
+- **Hashing once per process.** A pbkdf2 check costs about 0.1 s, so a verified secret is remembered as an HMAC under a key that exists only in the process. The row is read on every call: disabling a client, or the end of a rotation's grace period, takes effect at once.
+- **The counters** (quota and failed sign-ins) are one-minute windows on the `state` alias. When it is down they count in each process instead: coarser, never open.
+- **Changes** go through `manage.py service_client create|rotate|disable` (and `list`), each logged with `--by` and `--reason`.
+- **Not built yet:** the `audit_event` row ADR-032 asks for on each client change and each act_as use. Until `building_blocks.audit` exists, the log line is the record. The caller's address comes from DRF's `get_ident`, which trusts `X-Forwarded-For` until `NUM_PROXIES` is set to the measured proxy hop count ([08-auth-and-permissions.md](../08-auth-and-permissions.md#abuse-controls-on-authentication)); until then a caller that varies the header escapes the failed sign-in limit.
+
 ## Cut-over steps
 
 The foundation issues, in order:
@@ -118,6 +132,7 @@ The foundation issues, in order:
 - The `@command` guard raises when one module's command runs inside another's transaction.
 - The payload test rejects personal-looking event keys.
 - Flags: bucketing, the snapshot and the defaults with the store down (SQLite tier, store faked); audit rows, the transaction and two changes at once (`building_blocks/tests/mysql/test_flags_store.py`).
+- Service clients: the internal views' access rule, refusals, counters and their fallback (`building_blocks/tests/test_service_clients.py`); hashed secrets, rotation, acting for a member, the limits through a real route and the command (`building_blocks/tests/mysql/test_service_clients.py`).
 
 ## Open questions
 

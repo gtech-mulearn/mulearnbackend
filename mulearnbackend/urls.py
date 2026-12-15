@@ -28,6 +28,9 @@ urlpatterns = [
     # Load balancer health checks, outside /api/v1/ and without authentication (building_blocks/health).
     path("healthz/", include("building_blocks.health.urls")),
     # path('admin/', admin.site.urls),
+    # Service-to-service routes, for service clients only (InternalAPIView, issue 0090). Before api/v1/,
+    # so no legacy route can answer for them.
+    path("api/v1/internal/", include("modules.internal_urls")),
     path("api/v1/", include("api.urls")),
     re_path(
         r"^muback-media/(?P<path>.*)$", serve_media, {"document_root": settings.MEDIA_ROOT}
