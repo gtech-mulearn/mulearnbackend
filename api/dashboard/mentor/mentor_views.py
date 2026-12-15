@@ -685,6 +685,34 @@ def _is_ig_lead_of(actor_id, application):
     return held == {t.lower() for t in lead_role_titles}
 
 
+def _can_verify(actor_id, application, is_admin):
+    """
+    True if `actor_id` may approve or reject `application`. Call it on the
+    row locked for the decision, so the tier, company and IGs checked here
+    are the ones the approval grants.
+    """
+    tier = application.mentor_tier
+    if tier == MentorApplication.MentorTier.COMPANY_MENTOR:
+        # The company owner (or delegate) is normally the sole verifier. If
+        # the company has no verified owner to act (deactivated, rejected or
+        # never existed), the application would be unverifiable, so a
+        # platform admin may step in.
+        if _is_company_owner_of(actor_id, application):
+            return True
+        if not is_admin:
+            return False
+        from db.company import Company
+        has_verified_company = bool(
+            application.org_id
+            and Company.objects.filter(org_id=application.org_id, status="verified").exists()
+        )
+        return not has_verified_company
+    if tier == MentorApplication.MentorTier.IG_MENTOR:
+        # The lead of every one of its IGs, or a platform admin.
+        return is_admin or _is_ig_lead_of(actor_id, application)
+    return is_admin
+
+
 class MentorVerifyAPI(APIView):
     authentication_classes = [CustomizePermission]
 
@@ -701,57 +729,34 @@ class MentorVerifyAPI(APIView):
     )
     def patch(self, request, mentor_id):
         user_id = JWTUtils.fetch_user_id(request)
-        application = MentorApplication.objects.select_related('verified_by', 'updated_by', 'org').filter(id=mentor_id).first()
+        is_admin = RoleType.ADMIN.value in JWTUtils.fetch_role(request)
 
-        if not application:
-            return CustomResponse(
-                general_message="Mentor application not found."
-            ).get_failure_response(status_code=404)
-
-        if application.user_id == user_id:
-            return CustomResponse(
-                general_message="You cannot verify your own mentor application."
-            ).get_failure_response(status_code=403)
-
-        roles = JWTUtils.fetch_role(request)
-        is_admin = RoleType.ADMIN.value in roles
-        is_owner = _is_company_owner_of(user_id, application)
-        is_ig_lead = _is_ig_lead_of(user_id, application)
-
-        # Authorization check
-        can_verify = False
-        if application.mentor_tier == MentorApplication.MentorTier.COMPANY_MENTOR:
-            # For company mentors, the company owner is normally the sole
-            # verifier. But if the target company has no verified owner to
-            # act (deactivated, rejected, or never existed), the application
-            # would otherwise be permanently unverifiable — fall back to
-            # platform admin authority in that case.
-            if is_owner:
-                can_verify = True
-            elif is_admin:
-                from db.company import Company
-                has_verified_company = bool(
-                    application.org_id and Company.objects.filter(org_id=application.org_id, status="verified").exists()
-                )
-                can_verify = not has_verified_company
-        elif application.mentor_tier == MentorApplication.MentorTier.IG_MENTOR:
-            # Either the IG's own lead, or a platform admin, can verify.
-            can_verify = is_admin or is_ig_lead
-        else:
-            can_verify = is_admin
-
-        if not can_verify:
-            return CustomResponse(
-                general_message="You are not authorized to verify this mentor application."
-            ).get_failure_response(status_code=403)
-
-        # Lock the row and re-check status under the lock so two concurrent
-        # verifiers (e.g. an admin and an IG lead) can't both approve/reject
-        # the same application.
+        # Every check runs on the locked row. The applicant can edit a pending
+        # application (tier, company, IGs) through PATCH /mentor/register/,
+        # which takes the same lock. Checking who may verify before the lock
+        # would let an edit commit in between, and the approval would then
+        # grant the new company or IGs, which this verifier was never checked
+        # against. The lock also stops two verifiers (e.g. an admin and an IG
+        # lead) from both deciding the same application.
         with transaction.atomic():
             application = MentorApplication.objects.select_for_update().select_related(
                 'verified_by', 'updated_by', 'org'
-            ).get(id=mentor_id)
+            ).filter(id=mentor_id).first()
+
+            if not application:
+                return CustomResponse(
+                    general_message="Mentor application not found."
+                ).get_failure_response(status_code=404)
+
+            if application.user_id == user_id:
+                return CustomResponse(
+                    general_message="You cannot verify your own mentor application."
+                ).get_failure_response(status_code=403)
+
+            if not _can_verify(user_id, application, is_admin):
+                return CustomResponse(
+                    general_message="You are not authorized to verify this mentor application."
+                ).get_failure_response(status_code=403)
 
             if application.status in [MentorApplication.Status.APPROVED, MentorApplication.Status.REJECTED]:
                 actor = application.verified_by or application.updated_by
