@@ -46,6 +46,7 @@ LIMIT 20;
 | `attempts` 0 | A producer publishes a version this consumer doesn't take | Make the consumer take it (`@subscribe(Event, accepts={1, 2})`), deploy, replay. |
 | Scattered errors, different consumers | The database or the broker was away for minutes | Check they're back. Replay. |
 | `The retry couldn't be sent`, or `Dispatch couldn't send the event` | The broker refused messages | Fix the broker. Replay. |
+| Consumer `internal.task_enqueue` | A legacy task the broker refused at commit (`safe_enqueue`), which dispatch couldn't send either. `envelope.data` names the task and holds its arguments. | Fix the broker, or deploy the task if `NotRegistered`. Replay: it sends the task and resolves the letter. |
 
 - **Never delete a dead letter** or set `resolved_at` by hand to clear the alert: the consumer would never see that event. Replay resolves it. The daily purge never touches `dead_letter`.
 - **Replaying is safe.** A consumer that already handled the event finds it in its inbox and does nothing.
@@ -68,6 +69,7 @@ It sends each open letter to its consumer's queue, oldest first, and prints one 
 | `sent` | On the consumer's queue, taken like any delivery | Resolved by the worker once handled, or found handled already. If it fails again (8 attempts), it stays open with the new error and the alert fires again. |
 | `would send` | `--dry-run`: nothing sent | Open |
 | `skipped: there is no consumer called …` | The consumer was renamed or removed | Open. Rename it back, or leave it as the record of what that consumer never saw. |
+| `skipped: there is no task called …` | An `internal.task_enqueue` letter for a task this code doesn't have | Open. Deploy the task, or run its work by hand from `envelope.data`. |
 | `skipped: … doesn't subscribe to …` / `skipped: … takes … v1, not v2` | The consumer can't take the event yet | Open. Change the consumer, deploy, replay. |
 | `not sent: …` | The broker refused it; the command fails at the end | Open. Fix the broker, replay. |
 

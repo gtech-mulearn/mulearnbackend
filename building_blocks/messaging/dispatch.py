@@ -15,6 +15,9 @@ another's (issue 0062):
   it: the relay has marked the event published and won't send it again.
 - **Repeated safely.** A consumer sent an event twice handles it once (its inbox), and a repeated
   dead letter finds the open one.
+- **A task the broker refused** (internal.task_enqueue, issue 0069) has no consumer: dispatch sends
+  the task it names itself (enqueue.py). A send that fails is retried and parked the same way, under
+  the consumer name TASK_ENQUEUE.
 
 The relay sends each event on the queue QUEUE_BY_TYPE names for its short type, or on
 DEFAULT_QUEUE. The worker registers this module through the Celery app's include list
@@ -25,7 +28,7 @@ import logging
 
 from celery.exceptions import Retry
 
-from building_blocks.messaging import registry
+from building_blocks.messaging import enqueue, registry
 from building_blocks.messaging.consumer import backoff, consumer_task, describe, park, park_or_log
 from building_blocks.messaging.events import parse_type
 from building_blocks.messaging.outbox import is_canonical_uuid
@@ -57,6 +60,12 @@ def dispatch(self, envelope: dict, consumers: list[str] | None = None) -> None:
     event_type, version = parse_type(envelope["type"])
     if not is_canonical_uuid(envelope.get("id")):
         raise ValueError(f"the envelope's id must be a lowercase, hyphenated UUID, not {envelope.get('id')!r}")
+    if event_type == enqueue.TASK_ENQUEUE:
+        try:
+            enqueue.send(self.app, envelope)
+        except Exception as error:
+            _retry_or_park(self, envelope, {enqueue.TASK_ENQUEUE: error})
+        return
     subscribed = registry.subscriptions(event_type)
     unsent = {}
     if consumers is not None:
