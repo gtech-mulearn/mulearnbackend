@@ -51,6 +51,11 @@ declare(
     Setting("DATABASE_PASSWORD", str, required_in=ALL, secret=True),
     Setting("DATABASE_HOST", str, required_in=ALL),
     Setting("DATABASE_PORT", str, required_in=ALL),
+    # Seconds a thread keeps its database connection between requests (issue 0046, ADR-019); 0 closes
+    # it after every request. Raise it to 60 only once gunicorn gthread has served one clean week in
+    # that environment (deploy/README.md). An ASGI server refuses to start with anything but 0
+    # (building_blocks/db_connections.py).
+    Setting("CONN_MAX_AGE", int, default=0, minimum=0),
     # Logging
     Setting("LOGGER_DIR_PATH", str, required_in=ALL),
     Setting("LOG_LEVEL", str, default="WARNING"),

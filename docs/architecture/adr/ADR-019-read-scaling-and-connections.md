@@ -2,7 +2,7 @@
 
 Status: Accepted (amended on 2026-11-21)
 Date: 2026-11-21 (first accepted 2026-11-17)
-Implementation status at dev 7fd66060: not started. `CONN_MAX_AGE` is 0, so every request opens a new MySQL connection; there is no pooler and no replica.
+Implementation status at dev 7fd66060: not started. `CONN_MAX_AGE` is 0, so every request opens a new MySQL connection; there is no pooler and no replica. Since 2026-12-16 (issue 0046) `CONN_MAX_AGE` is configurable, default 0, with `CONN_HEALTH_CHECKS` on, and an ASGI server refuses to start with it above 0 (`building_blocks/db_connections.py`). No environment has raised it: [`deploy/README.md`](../../../deploy/README.md) gives the conditions.
 
 ## Context
 

@@ -211,13 +211,14 @@ DATABASES = {
         "PASSWORD": config.get("DATABASE_PASSWORD"),
         "HOST": config.get("DATABASE_HOST"),
         "PORT": config.get("DATABASE_PORT"),
-        # Must stay 0 under ASGI. Django's ASGIHandler wraps every request in a
-        # ThreadSensitiveContext, so asgiref gives each request its own thread,
-        # and DB connections are thread-local. A non-zero CONN_MAX_AGE tells
-        # close_old_connections() to keep the connection "for reuse" by a thread
-        # that is about to be destroyed, so it leaks until GC finalises it.
-        # With unbounded request concurrency that exhausts max_connections.
-        "CONN_MAX_AGE": 0,
+        # 0 unless set (issue 0046). Under ASGI it must stay 0: Django's ASGIHandler gives each
+        # request its own thread, DB connections are thread-local, and a kept connection leaks
+        # until GC finalises it. mulearnbackend/asgi.py refuses to start otherwise
+        # (building_blocks/db_connections.py).
+        "CONN_MAX_AGE": config.get("CONN_MAX_AGE"),
+        # Ping a kept connection before a request first uses it, and reconnect if MySQL dropped it.
+        # A new connection isn't pinged, so with CONN_MAX_AGE 0 this changes nothing.
+        "CONN_HEALTH_CHECKS": True,
     }
 }
 

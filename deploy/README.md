@@ -94,3 +94,44 @@ app answers on.
 
 Docker only reports the status: `restart: always` doesn't restart an unhealthy container.
 
+## Persistent database connections (issue 0046)
+
+`CONN_MAX_AGE` in `.env` is how many seconds, counted from when it was opened, a thread's database
+connection may be reused. Django checks it at the start and end of each request, so a connection
+older than that is closed when its thread's next request starts or ends; an idle thread keeps its
+connection until then, or until MySQL's `wait_timeout` drops it. It defaults to 0, which closes the
+connection at the end of every request, as before.
+`CONN_HEALTH_CHECKS` is on, so a kept connection is pinged before a request first uses it, and
+reopened if MySQL dropped it.
+
+Under ASGI, `CONN_MAX_AGE` above 0 stops the app: `mulearnbackend/asgi.py` raises before it
+serves anything (`building_blocks/db_connections.py`). That includes `manage.py runserver` with
+daphne installed, which is how the compose files serve the web today; there the error is logged
+and the autoreloader keeps the container running, but nothing answers. Under ASGI every request
+runs on a thread of its own, so a kept connection would leak with each request.
+
+Raise it only when all three hold for that environment:
+
+1. The web service runs gunicorn (`gunicorn -c gunicorn.conf.py mulearnbackend.wsgi`) and has run
+   it for one clean week. That means no `WORKER TIMEOUT` in gunicorn's log, no 502 from nginx for
+   the app, and a steady `Threads_connected` in MySQL.
+2. The connections fit. Each of these can hold one connection at a time:
+   - every gunicorn thread: `WEB_WORKERS` × 4 per node;
+   - every Celery worker process (its `--concurrency`, by default the number of CPUs);
+   - beat, and the outbox relay on each node;
+   - any management command running at the time.
+
+   Each of those processes (every gunicorn worker, not every thread) also keeps the connection
+   its start-up check opens (`db/apps.py`) until MySQL's `wait_timeout` closes it, whatever
+   `CONN_MAX_AGE` says. Count one more per process.
+
+   Their sum must stay under 80% of MySQL's `max_connections`
+   (`SHOW VARIABLES LIKE 'max_connections'`).
+3. MySQL's `wait_timeout` is longer than `CONN_MAX_AGE`, so MySQL seldom drops a connection the
+   app still counts as open. It can still drop one an idle thread kept; the health check reopens
+   it, at the cost of a ping.
+
+Then set `CONN_MAX_AGE=60` in that environment's `.env` and restart the services. After the
+change, `SHOW GLOBAL STATUS LIKE 'Connections'` should grow much more slowly than requests do,
+and `Threads_connected` should settle near the sum from step 2. To go back, set
+`CONN_MAX_AGE=0` and restart.

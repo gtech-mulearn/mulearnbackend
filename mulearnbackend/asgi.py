@@ -18,6 +18,10 @@ django.setup()
 
 from .routing import urlpatterns
 from building_blocks import cache as redis_roles
+from building_blocks import db_connections
+
+# Before anything serves a request: refuse persistent connections, which leak under ASGI (issue 0046).
+db_connections.refuse_persistent_connections_under_asgi()
 
 application = ProtocolTypeRouter({
     'http': get_asgi_application(),
