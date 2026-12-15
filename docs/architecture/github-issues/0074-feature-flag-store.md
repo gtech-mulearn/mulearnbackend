@@ -26,7 +26,7 @@ Behaviour changes in the migration ship behind flags, each with an owner and an 
 2. Create `building_blocks/flags.py`:
    - `declare(key, *, kind, owner, expires, default, flip_by=None)`, called from each module's `flags.py`;
    - `is_on(key, *, user_id=None) -> bool`. Percent rollouts bucket by a stable hash of `key:user_id`. It reads a snapshot cached on the `state` alias for 30 s. If the store is unavailable, it returns the declared default; a flag guarding a write must declare a fail-closed default.
-3. Create `building_blocks/management/commands/flag.py` (`manage.py flag set <key> on|off|<percent> --reason "..."`). It writes the change row in the same transaction.
+3. Create `building_blocks/management/commands/flag.py` (`manage.py flag set <key> on|off|<percent> --reason "..." --by <who>`). It writes the change row in the same transaction; `--by` fills the audit row's `actor`.
 4. Create `tests/architecture/test_flags.py`. It fails when a release flag has expired, or a shadow flag's `flip_by` date has passed.
 5. Add tests: bucketing stability and defaults when the store is down on the SQLite tier, with the store faked; audit rows in `building_blocks/tests/mysql/test_flags_store.py`, on the MySQL tier.
 

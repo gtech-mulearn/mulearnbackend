@@ -17,7 +17,7 @@ Plumbing. Not a business module: it has no `public.py`; modules import its packa
 | `outbox_event`, `inbox_record`, `dead_letter` | `messaging` | new, issue 0058 |
 | `idempotency_record` | `api` | new, issue 0058 |
 | `schedule_run` | `tasks` | new, issue 0066 |
-| `feature_flag`, `feature_flag_change` | `flags` | new, issue 0073 |
+| `feature_flag`, `feature_flag_change` | `flags` | new, issue 0073 (db-scripts #117) |
 | `service_client` | `auth` | new, issue 0089 |
 | `audit_event` | `audit` | new; replaces `system_action_log` |
 
@@ -64,6 +64,17 @@ Django, DRF, Celery and the standard library. It **never imports `modules` or th
 - the paginator in `utils/utils.py` → `building_blocks.api` (keyset pagination next to the legacy paging)
 - `system_action_log` writes → `building_blocks.audit` `audit_event`
 
+## Feature flags
+
+`building_blocks/flags.py` is the only flag mechanism ([ADR-031](../adr/ADR-031-feature-flags.md), issue 0074).
+
+- **Declare** a flag in the module's own `flags.py`, with `declare(key, kind=..., owner=..., expires=date(...), default=...)`. A shadow flag also takes `flip_by`. Each app's `flags.py` is imported at startup, and `is_on()` raises for a key nobody declared.
+- **A flag that guards a write declares the default that doesn't write (fail closed).** `is_on()` returns the default when the store can't be read, and for a flag that has never been set.
+- **Read** it with `is_on(key, user_id=...)`. It reads a snapshot of every row, cached for 30 s on the `state` alias. At N percent a flag is on for the users whose bucket (a SHA-256 of `key:user_id`, 0 to 99) is below N. Raising the percentage keeps the users it already had. A partial rollout reads off without a user id.
+- **Set** it with `manage.py flag set <key> on|off|<percent> --reason "..." --by <who>`. The `feature_flag` row and its `feature_flag_change` audit row (state before and after, who, why) are written in one transaction; the row is locked first, so two changes at once can't record the same state before. The snapshot is cleared on commit. `manage.py flag list` shows every declared flag and its state.
+- **CI** (`tests/architecture/test_flags.py`) fails once a release flag's expiry, or a shadow flag's `flip_by` date, has passed.
+- **Not built yet:** two people for a kill switch during a freeze (ADR-031), and schedule flags' environment defaults (the 2026-11-21 refinement). Each arrives with its first flag.
+
 ## Cut-over steps
 
 The foundation issues, in order:
@@ -106,6 +117,7 @@ The foundation issues, in order:
 - The relay and consumers on the MySQL tier: two relays at once, redelivery, unknown versions, dead letters, replay.
 - The `@command` guard raises when one module's command runs inside another's transaction.
 - The payload test rejects personal-looking event keys.
+- Flags: bucketing, the snapshot and the defaults with the store down (SQLite tier, store faked); audit rows, the transaction and two changes at once (`building_blocks/tests/mysql/test_flags_store.py`).
 
 ## Open questions
 
