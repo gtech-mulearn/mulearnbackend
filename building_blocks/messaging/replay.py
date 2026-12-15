@@ -19,14 +19,18 @@ A letter isn't sent, and stays open, while its consumer can't take it (why_not):
 - no consumer of that name is registered now (renamed or removed);
 - its consumer doesn't subscribe to the event's type;
 - its consumer doesn't take the event's version.
+
+A letter for TASK_ENQUEUE (a task the broker refused that dispatch couldn't send, enqueue.py) is
+sent to the task it names, and resolved as soon as the broker takes it: sending is all its
+handling. It is skipped while no task of that name is registered.
 """
 
 import logging
 
 from celery import current_app
 
-from building_blocks.messaging import registry
-from building_blocks.messaging.consumer import consumer_task
+from building_blocks.messaging import enqueue, registry
+from building_blocks.messaging.consumer import consumer_task, resolve
 from building_blocks.messaging.events import parse_type
 from building_blocks.messaging.models import DeadLetter
 
@@ -46,6 +50,12 @@ def why_not(letter: DeadLetter) -> str | None:
         event_type, version = parse_type(letter.envelope["type"])
     except (KeyError, TypeError, ValueError) as error:
         return f"its envelope has no event type to read ({error})"
+    if letter.consumer == enqueue.TASK_ENQUEUE:
+        try:
+            name = enqueue.task_name(letter.envelope)
+        except (KeyError, TypeError) as error:
+            return f"its envelope names no task ({error!r})"
+        return None if name in current_app.tasks else f"there is no task called {name}"
     try:
         consumer_task(letter.consumer)
     except KeyError:
@@ -60,7 +70,11 @@ def why_not(letter: DeadLetter) -> str | None:
 
 def send(letter: DeadLetter) -> None:
     """Send the letter's envelope to its consumer as a replay. Check why_not first."""
-    consumer_task(letter.consumer).apply_async(args=[letter.envelope], kwargs={"replay": True})
+    if letter.consumer == enqueue.TASK_ENQUEUE:
+        enqueue.send(current_app, letter.envelope)
+        resolve(letter.consumer, letter.event_id)
+    else:
+        consumer_task(letter.consumer).apply_async(args=[letter.envelope], kwargs={"replay": True})
     logger.info(
         "dead letter %s replayed: %s, event %s",
         letter.id,

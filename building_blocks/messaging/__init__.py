@@ -7,5 +7,6 @@
   sends the event on to each consumer of its type (issue 0062).
 - registry.py: subscribe(), which records the event types and versions a consumer takes (issue 0062).
 - consumer.py: @consumer, a consumer's task: the inbox, retries and dead letters (issue 0062).
+- enqueue.py: tasks the broker refused, kept in the outbox for dispatch to send (safe_enqueue, issue 0069).
 - models.py: the outbox, inbox, dead-letter and idempotency tables.
 """

@@ -31,15 +31,26 @@ What a MuTask gets:
 The visibility timeout is CELERY_VISIBILITY_TIMEOUT (mulearnbackend/config_settings.py), which
 settings.py passes to the broker. The guard reads it from the Celery app's configuration.
 
+Legacy tasks are sent with safe_enqueue(task, *args, **kwargs), never .delay() (issue 0069,
+ADR-041): it sends once the transaction commits, and keeps the task in the outbox if the broker is
+down, so a committed request never turns into an error.
+
 Workers running MuTasks should use worker_prefetch_multiplier=1 (Celery's advice with acks_late):
 prefetched messages are delivered, so they count against the visibility timeout while they wait
 behind a long task. The worker groups set this (issue 0064's deployment work).
 """
 
+import json
+import logging
+import math
+
 from celery import Task, shared_task
 from dateutil.parser import isoparse
+from django.db import transaction
 
 from building_blocks import clock
+
+logger = logging.getLogger(__name__)
 
 # Soft and hard time limits in seconds, per queue. The soft limit raises SoftTimeLimitExceeded in
 # the task so it can clean up; the hard limit kills the worker process.
@@ -192,4 +203,84 @@ def mu_task(queue: str, *, idempotent: bool, **opts):
         max_retries=max_retries,
         autoretry_for=autoretry_for,
         **opts,
+    )
+
+
+def safe_enqueue(task, *args, **kwargs) -> None:
+    """Send a task once the current transaction commits, or at once outside one (issue 0069).
+
+    - **Commit, then send.** A task sent inside a transaction could run before the data it reads
+      commits, or for a change that rolls back. A rollback sends nothing.
+    - **The broker refused it:** the task goes in the outbox (messaging/enqueue.py) and is sent
+      later, so the request still succeeds. If the outbox insert fails too, this raises: after a
+      commit, from the block that committed, and Django then skips that transaction's later
+      on_commit callbacks.
+    - **Plain JSON arguments only:** str, int, float, bool, None, and lists and dicts of them with
+      string keys. The outbox keeps them as JSON, so a UUID or datetime that the broker would carry
+      would reach the task as a string. Anything else raises TypeError here, at the call. The
+      arguments are copied at the call, so changing them before the commit changes nothing.
+    """
+    for where, value in (("args", args), ("kwargs", kwargs)):
+        problem = _not_plain_json(value, where)
+        if problem is not None:
+            raise TypeError(
+                f"safe_enqueue({task.name}): {problem}, which isn't plain JSON. Pass str(...) for an id, "
+                ".isoformat() for a time."
+            )
+    args, kwargs = json.loads(json.dumps([list(args), kwargs]))
+    if transaction.get_connection().in_atomic_block:
+        transaction.on_commit(lambda: _send_or_store(task, args, kwargs))
+    else:
+        _send_or_store(task, args, kwargs)
+
+
+def _not_plain_json(value, where: str) -> str | None:
+    """What isn't plain JSON in value (where names it), or None."""
+    if value is None or isinstance(value, (str, bool, int)):
+        return None
+    if isinstance(value, float):
+        return None if math.isfinite(value) else f"{where} is {value!r}"
+    if isinstance(value, (list, tuple)):
+        for index, item in enumerate(value):
+            problem = _not_plain_json(item, f"{where}[{index}]")
+            if problem is not None:
+                return problem
+        return None
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                return f"{where} has the key {key!r}"
+            problem = _not_plain_json(item, f"{where}[{key!r}]")
+            if problem is not None:
+                return problem
+        return None
+    return f"{where} is a {type(value).__name__}"
+
+
+def _send_or_store(task, args: list, kwargs: dict) -> None:
+    try:
+        task.apply_async(args=args, kwargs=kwargs)
+        return
+    except Exception as error:
+        refused = error
+    # Imported here: settings import this module before the apps, and so the outbox's models, load.
+    from building_blocks.messaging import enqueue
+
+    try:
+        event_id = enqueue.store(task.name, args, kwargs)
+    except Exception:
+        logger.critical(
+            "task %s lost: the broker refused it (%r) and the outbox insert failed",
+            task.name,
+            refused,
+            exc_info=True,
+            extra={"alert": "task_lost", "task": task.name},
+        )
+        raise
+    logger.warning(
+        "the broker refused task %s (%r): it is in the outbox as event %s and is sent later",
+        task.name,
+        refused,
+        event_id,
+        extra={"task": task.name, "event_id": event_id},
     )
