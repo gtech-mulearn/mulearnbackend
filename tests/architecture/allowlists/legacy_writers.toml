@@ -1,4 +1,5 @@
-# Tables a module touches before the module that owns them exists (docs/architecture/04-module-rules.md).
+# Tables a module, or building_blocks, touches before the module that owns them exists
+# (docs/architecture/04-module-rules.md).
 # One "path/from/repo/root.py::Model" string each, so every exception is named and reviewed.
 #
 # [reads]: read-only mappings of another module's table. Each must refuse save() and delete(),
@@ -12,4 +13,7 @@
 models = [
     # task_list, owned by learning: a task's karma, interest group and organization (issue 0081).
     "modules/contributions/data/task_snapshot.py::TaskRow",
+    # user_role_link and role, owned by identity_access: the grants principal_of() loads (issue 0027).
+    "building_blocks/authz/models.py::RoleLinkRow",
+    "building_blocks/authz/models.py::RoleRow",
 ]

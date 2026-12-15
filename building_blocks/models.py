@@ -6,10 +6,19 @@ checks each model against the vendored schema.
 
 from django.db import models
 
+from building_blocks.authz.models import RoleLinkRow, RoleRow
 from building_blocks.messaging.models import DeadLetter, IdempotencyRecord, InboxRecord, OutboxEvent
 from building_blocks.persistence.partial_key import PartialKeyModel
 
-__all__ = ["DeadLetter", "IdempotencyRecord", "InboxRecord", "OutboxEvent", "ScheduleRun"]
+__all__ = [
+    "DeadLetter",
+    "IdempotencyRecord",
+    "InboxRecord",
+    "OutboxEvent",
+    "RoleLinkRow",
+    "RoleRow",
+    "ScheduleRun",
+]
 
 
 class ScheduleRun(PartialKeyModel):

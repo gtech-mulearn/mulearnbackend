@@ -20,11 +20,13 @@ import inspect
 
 from django.core.exceptions import ImproperlyConfigured
 from django.utils.cache import patch_cache_control, patch_vary_headers
+from django.utils.functional import SimpleLazyObject
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from building_blocks.api.authentication import RequireToken, TokenAuthentication
+from building_blocks.authz.core import principal_of
 from building_blocks.observability.context import current_request_id
 
 # Methods a subclass may not redefine, itself or through a mixin: together they decide who gets in.
@@ -99,7 +101,8 @@ def check_access_rule(cls) -> None:
 
 
 class MuLearnAPIView(APIView):
-    """An endpoint for token callers. ``request.user`` is a TokenUser with the caller's ``user_id``.
+    """An endpoint for token callers. ``request.user`` is a TokenUser with the caller's ``user_id``, and
+    ``request.principal`` the caller with their verified grants (building_blocks/authz/core.py).
 
     On every request the token is read by TokenAuthentication alone, whatever ``authentication_classes``
     says, and RequireToken runs before the view's own permission classes, whatever those are. Only a
@@ -128,6 +131,13 @@ class MuLearnAPIView(APIView):
 
     def get_authenticators(self):
         return [TokenAuthentication()]
+
+    def initial(self, request, *args, **kwargs):
+        # request.principal is set before DRF authenticates and runs the permission classes, so a
+        # permission class can read grants (ADR-007). It is lazy: the grants load on first use, after
+        # the token is read, and a view that never decides loads none.
+        request.principal = SimpleLazyObject(lambda: principal_of(request))
+        super().initial(request, *args, **kwargs)
 
     def check_permissions(self, request):
         if not isinstance(self, PublicAPIView) and not RequireToken().has_permission(request, self):
