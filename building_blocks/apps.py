@@ -8,6 +8,7 @@ class BuildingBlocksConfig(AppConfig):
     def ready(self):
         from django.core import checks
 
+        from building_blocks import flags
         from building_blocks.api.checks import check_token_validator
         from building_blocks.observability.slow_queries import connect_celery_signals
 
@@ -16,3 +17,6 @@ class BuildingBlocksConfig(AppConfig):
 
         # Celery tasks log their slow queries too; requests get SlowQueryMiddleware (issue 0044).
         connect_celery_signals()
+
+        # Every module's flags.py declares its flags before the first request or task (issue 0074).
+        flags.discover()
