@@ -34,6 +34,10 @@ refs = st.sampled_from(REFS)
 amounts = st.integers(min_value=1, max_value=300)
 
 
+def nonzero(balances: Counter) -> dict[str, int]:
+    return {user_id: amount for user_id, amount in balances.items() if amount != 0}
+
+
 @dataclass
 class Entry:
     id: int
@@ -67,7 +71,7 @@ class Ledger:
     def snapshot(self):
         # Entries are only ever appended, so their count stands for them.
         subs = {ref: (sub.owner, sub.karma, sub.status, sub.generation) for ref, sub in self.submissions.items()}
-        return len(self.entries), subs, +self.balances
+        return len(self.entries), subs, dict(self.balances)  # every balance, negative ones too
 
     def _has(self, source: str, key: str) -> bool:
         return any((entry.source, entry.key) == (source, key) for entry in self.entries)
@@ -241,7 +245,8 @@ class LedgerRules(RuleBasedStateMachine):
         sums = Counter()
         for entry in self.ledger.entries:
             sums[entry.user_id] += entry.amount
-        assert +sums == +self.ledger.balances  # unary + drops zero counts
+        # Not Counter's unary +, which drops negative balances as well as zeros.
+        assert nonzero(sums) == nonzero(self.ledger.balances)
 
     @invariant()
     def no_two_entries_share_a_key(self):
