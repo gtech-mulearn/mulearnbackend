@@ -5,14 +5,17 @@ A run reads every wallet, so these tests own the wallet and ledger tables: both 
 
 import datetime
 import io
+import json
 import logging
 import uuid
 
 import pytest
+from django.conf import settings
 from django.core.management import CommandError, call_command
 from django.db.models import F
 
 from building_blocks.models import ScheduleRun
+from building_blocks.observability.logging import JsonFormatter
 from building_blocks.scheduling import SLOT_HEADER
 from modules.contributions import public
 from modules.contributions.data.models import LedgerEntryRow, WalletRow
@@ -125,6 +128,22 @@ def test_seeded_drift_is_reported_with_its_users_amounts_and_sources(world, capl
         learner: (logging.WARNING, 107, {"legacy": 30, "unattributed": 20, "discord": 50, "unexplained": 7}),
         ahead: (logging.WARNING, -40, {"unexplained": -40}),
     }
+    # Both formats a deployment can choose show who drifts and why: LOG_FORMAT=text writes only the message.
+    verbose = settings.LOGGING["formatters"]["verbose"]
+    text = logging.Formatter(verbose["format"], style=verbose["style"])
+    [line] = [r for r in caplog.records if getattr(r, "drift_user_id", None) == learner]
+    assert text.format(line).endswith(
+        f"WARNING karma drift: user {learner}, wallet 206, ledger 99, drift 107"
+        " (discord 50, legacy 30, unattributed 20, unexplained 7)"
+    )
+    assert text.format(record).endswith("WARNING karma reconciliation: 2 of 3 users drift")
+    fields = json.loads(JsonFormatter().format(line))
+    assert (fields["drift_user_id"], fields["drift"], fields["drift_by_source"]) == (
+        learner,
+        107,
+        {"legacy": 30, "unattributed": 20, "discord": 50, "unexplained": 7},
+    )
+    assert json.loads(JsonFormatter().format(record))["karma_drift_users"] == 2
 
 
 def test_a_row_with_an_entry_is_no_drift(world):

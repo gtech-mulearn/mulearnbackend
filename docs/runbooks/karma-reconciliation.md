@@ -10,7 +10,7 @@
 
 ## The alert
 
-The job ends with one summary log line, `karma reconciliation: N of M users drift`, with these fields:
+The job ends with one summary log line, `karma reconciliation: N of M users drift`: N users drift out of M wallets checked. With `LOG_FORMAT=json` the line also carries these fields:
 
 | Field | Meaning |
 |---|---|
@@ -18,20 +18,26 @@ The job ends with one summary log line, `karma reconciliation: N of M users drif
 | `users_checked` | wallets read |
 | `alert` | `ticket` now; `page` after the cut-over |
 
-Until OpenTelemetry is wired (issue 0043), the alert reads this field from the logs. Issue 0048 sets the rules up:
+Until OpenTelemetry is wired (issue 0043), the alert reads the summary line from the logs. `LOG_FORMAT=text`, the default, writes only the message, so a rule there matches N in the message text; with `json` it reads `karma_drift_users`. Issue 0048 sets the rules up:
 
-- **Drift:** open a ticket when the latest summary line has `karma_drift_users` above 0.
+- **Drift:** open a ticket when the latest summary line has N (`karma_drift_users`) above 0.
 - **No run:** open a ticket when no summary line arrives for 26 hours. `manage.py schedule_heartbeats` also shows the job's last success.
 
 ## Reading a drifting user
 
-Each drifting user gets a `karma drift` warning line with `drift_user_id`, `wallet_karma`, `ledger_karma`, `drift` (wallet minus ledger) and `drift_by_source`. To check one user again:
+Each drifting user gets a warning line such as:
+
+```text
+karma drift: user <user id>, wallet 206, ledger 99, drift 107 (discord 50, legacy 30, unattributed 20, unexplained 7)
+```
+
+The drift is wallet minus ledger; the sources follow in brackets. With `LOG_FORMAT=json` the same values are also the fields `drift_user_id`, `wallet_karma`, `ledger_karma`, `drift` and `drift_by_source`. To check one user again:
 
 ```sh
 python manage.py contributions_reconcile --user <user id>
 ```
 
-`drift_by_source` adds up the karma of the user's rows that moved the wallet but have no ledger entry. It counts only rows changed since the user's opening entry.
+The sources add up the karma of the user's rows that moved the wallet but have no ledger entry. It counts only rows changed since the user's opening entry.
 
 | Source | What it means | During the migration |
 |---|---|---|

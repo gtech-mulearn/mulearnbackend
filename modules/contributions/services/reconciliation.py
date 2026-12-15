@@ -158,10 +158,14 @@ def _explained(user_id: str, wallet: int, ledger: int) -> Drift:
 
 
 def _log_drift(drift: Drift) -> None:
+    # The message carries everything too: LOG_FORMAT=text writes only the message, not the fields.
     logger.warning(
-        "karma drift: wallet %s, ledger %s",
+        "karma drift: user %s, wallet %s, ledger %s, drift %s (%s)",
+        drift.user_id,
         drift.wallet,
         drift.ledger,
+        drift.drift,
+        ", ".join(f"{source} {karma}" for source, karma in sorted(drift.by_source.items())),
         extra={
             "drift_user_id": drift.user_id,
             "wallet_karma": drift.wallet,
