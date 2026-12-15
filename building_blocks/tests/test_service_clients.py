@@ -6,7 +6,9 @@ acting for a member are tested against MySQL (building_blocks/tests/mysql/test_s
 """
 
 import logging
+import time
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from django.core.exceptions import ImproperlyConfigured
@@ -227,7 +229,7 @@ def test_a_call_without_credentials_gets_401_and_the_service_challenge():
     assert response["WWW-Authenticate"] == 'Service realm="internal"'
 
 
-@pytest.mark.parametrize("authorization", ["Bearer eyJhbGciOiJIUzI1NiJ9.e30.x", "Basic dXNlcjpwYXNz", "Token abc"])
+@pytest.mark.parametrize("authorization", ["Bearer probe-not-a-token", "Basic probe-not-a-password", "Token probe"])
 def test_a_token_or_any_other_scheme_gets_401(authorization):
     response = call(Probe, authorization=authorization)
 
@@ -425,6 +427,36 @@ def test_failed_sign_ins_are_still_limited_when_the_state_alias_is_down(hashes, 
 
     warnings = [record for record in caplog.records if "state alias is down" in record.getMessage()]
     assert len(warnings) == 1  # once a minute, not once a call
+
+
+@pytest.fixture
+def state_read_only(monkeypatch):
+    """A state alias that answers reads but refuses writes, as a full noeviction Redis does."""
+
+    def full(*args, **kwargs):
+        raise ConnectionError("OOM command not allowed when used memory > 'maxmemory'")
+
+    for method in ("add", "incr"):
+        monkeypatch.setattr(state, method, full)
+
+
+def test_failed_sign_ins_are_still_limited_when_the_state_alias_refuses_writes(hashes, state_read_only):
+    for _ in range(service_clients.MAX_FAILURES):
+        with pytest.raises(service_clients.InvalidCredentials):
+            service_clients.authenticate("Not-A-Name", "wrong", ident="203.0.113.7")
+    checked = len(hashes)
+
+    with pytest.raises(service_clients.TooManyAttempts):
+        service_clients.authenticate("Not-A-Name", "wrong", ident="203.0.113.7")
+    assert len(hashes) == checked
+
+
+def test_a_counter_adds_what_it_could_not_write_to_what_the_state_alias_holds(state_read_only, monkeypatch):
+    monkeypatch.setattr(service_clients, "time", SimpleNamespace(time=lambda: 600.0, monotonic=time.monotonic))
+    state.set("svc:probe:10", 5, 120)  # minute 10: 600 s
+
+    assert service_clients._count("probe", 2) == 7
+    assert service_clients._count("probe", 0) == 7
 
 
 def test_the_failure_limit_answers_429_through_the_view(hashes):

@@ -129,17 +129,26 @@ def _warn_state_down() -> None:
 
 
 def _count(key: str, amount: int) -> int:
-    """Add ``amount`` (0 to only read) to this minute's counter ``key``; return its total."""
+    """Add ``amount`` (0 to only read) to this minute's counter ``key``; return its total.
+
+    The total is the shared count plus what this process counted when it couldn't write to the
+    state alias. So a state alias that answers reads but refuses writes (a full noeviction Redis)
+    still sees every failure this process counted."""
     window = int(time.time() // WINDOW_SECONDS)
     full = f"svc:{key}:{window}"
+    if amount:
+        try:
+            state.add(full, 0, WINDOW_SECONDS * 2)
+            return int(state.incr(full, amount)) + _local.add(full, 0, window)
+        except Exception:
+            _warn_state_down()
+            _local.add(full, amount, window)
     try:
-        if not amount:
-            return int(state.get(full) or 0)
-        state.add(full, 0, WINDOW_SECONDS * 2)
-        return int(state.incr(full, amount))
+        shared = int(state.get(full) or 0)
     except Exception:
         _warn_state_down()
-        return _local.add(full, amount, window)
+        shared = 0
+    return shared + _local.add(full, 0, window)
 
 
 def _wait() -> int:
