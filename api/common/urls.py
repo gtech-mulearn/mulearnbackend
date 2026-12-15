@@ -27,6 +27,8 @@ urlpatterns = [
     path('lc-enrollment/csv/', common_views.LearningCircleEnrollmentCSV.as_view()),
 
     path('global-count/', common_views.GlobalCountAPI.as_view()),
+    # The landing-page counters over cached HTTP, replacing the WebSocket (issue 0031).
+    path('landing-stats/', common_views.LandingStatsAPI.as_view()),
     # Temporary: celery beat test counter (no auth).
     path('beat-test-count/', BeatTestCountAPI.as_view()),
 

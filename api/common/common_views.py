@@ -20,8 +20,12 @@ from .serializer import StudentInfoSerializer, CollegeInfoSerializer, LearningCi
     UserLeaderboardSerializer,OrgSerializer,DistrictSerializer,StateSerializer,CountrySerializer, LcDetailsSerializer, \
     LcListSerializer
 from api.dashboard.ig.dash_ig_serializer import InterestGroupSerializer
+from django.utils.cache import patch_cache_control
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiResponse
 from rest_framework import serializers as s
+
+from api.common.landing_stats import landing_stats
+from building_blocks.api import PublicAPIView
 
 class LcDetailsAPI(APIView):
     @extend_schema(
@@ -628,9 +632,8 @@ class GlobalCountAPI(APIView):
     def get(self, request):
         # Same five counts as the landing-stats websocket, served from the same
         # short-lived cache (see LandingStats in api/common/landing_stats.py) instead of
-        # five full-table aggregates per anonymous request.
-        from api.common.landing_stats import landing_stats
-
+        # five full-table aggregates per anonymous request. The mobile app calls it;
+        # LandingStatsAPI serves all six counts.
         data = landing_stats.snapshot(
             [
                 "members",
@@ -641,6 +644,52 @@ class GlobalCountAPI(APIView):
             ]
         )
         return CustomResponse(response=data).get_success_response()
+
+
+class LandingStatsAPI(PublicAPIView):
+    """The landing-page counters over HTTP (issue 0031).
+
+    The same payload the landing-stats WebSocket sends (api/common/common_consumer.py), read from
+    the same per-part cache (LandingStats in api/common/landing_stats.py). A write to a counted
+    model refreshes its part when it commits (api/common/signals.py), so the next response has
+    it; browsers and shared caches may keep a response for HTTP_MAX_AGE seconds.
+    """
+
+    public_reason = "The landing page shows these platform totals to every visitor; none of them is personal."
+
+    # Only the data: utils/spectacular.py wraps every 200 answer in the envelope.
+    @extend_schema(
+        tags=["Public"],
+        description="The landing-page counters: members, organizations, mentors and enablers, interest groups, "
+        "learning circles and karma. Browsers and shared caches may keep a response for 60 seconds.",
+        responses={200: inline_serializer("CommonLandingStatsData", fields={
+            "members": s.IntegerField(help_text="Total registered user count"),
+            "org_type_counts": s.ListField(
+                child=inline_serializer("CommonLandingOrgTypeCount", fields={
+                    "org_type": s.CharField(),
+                    "org_count": s.IntegerField(),
+                }),
+                help_text="Count of organisations per type (college, company, community)",
+            ),
+            "enablers_mentors_count": s.ListField(
+                child=inline_serializer("CommonLandingRoleCount", fields={
+                    "role__title": s.CharField(),
+                    "role_count": s.IntegerField(),
+                }),
+                help_text="Count of users with enabler / mentor roles",
+            ),
+            "ig_count": s.IntegerField(help_text="Total interest group count"),
+            "learning_circle_count": s.IntegerField(help_text="Total learning circle count"),
+            "karma_pow_count": inline_serializer("CommonLandingKarmaCount", fields={
+                "karma_count": s.IntegerField(help_text="Total karma awarded"),
+                "pow_count": s.IntegerField(help_text="Number of karma activity entries"),
+            }),
+        })},
+    )
+    def get(self, request):
+        response = self.ok(landing_stats.snapshot())
+        patch_cache_control(response, public=True, max_age=landing_stats.HTTP_MAX_AGE)
+        return response
 
 
 class GTASANDSHOREAPI(APIView):
