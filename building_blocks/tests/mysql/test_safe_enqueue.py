@@ -170,9 +170,7 @@ def test_a_task_the_broker_refuses_at_commit_goes_in_the_outbox_and_the_relay_se
 
 
 @COMMITTED
-def test_send_on_commit_raises_a_refusal_at_commit_from_the_committing_block_and_stores_nothing(
-    broker, empty_outbox
-):
+def test_send_on_commit_raises_a_refusal_at_commit_from_the_committing_block_and_stores_nothing(broker, empty_outbox):
     broker.refuse = 1
     with pytest.raises(BrokerError, match="the broker is down"), transaction.atomic():
         send_on_commit(record, "a-token", "u-1")
