@@ -138,6 +138,81 @@ DTOs and events are defined in `contracts.py`. The queries exist (issue 0087, `s
 - **`get_balance`** reads `wallet.karma`; a user with no wallet has 0. **`ledger_balance`** sums the ledger, for reconciliation.
 - **`task_id_for_hashtag`** matches like the Discord bot does, regardless of case, among active tasks; an exact-case match wins, then the lowest id.
 
+## Internal API (for the Discord bot)
+
+Routes under `/api/v1/internal/contributions/`, in `api/internal_views.py` (issue 0091). The bot moves its karma writes onto them one command at a time (issue 0103), so its karma rules end up here.
+
+- **Who may call.** A service client holding the scope `contributions.write`, acting for the member it names in `X-Act-As-Discord-Id`, which needs the client's `discord_member` capability ([building_blocks](building_blocks.md#service-clients)). Every route needs a member: without the header a call gets 400 `identity_access.act_as_required`. That member's grants decide, as in the app: any member submits and peer-approves, an appraisal needs an Appraiser, a reversal an admin, a penalty a Discord Moderator or an admin (*Commands* above).
+- **Dry runs.** With `X-Dry-Run: true` a call runs in a transaction that is always rolled back: no row, no outbox event, no wallet change. It answers as the real call would, with `X-Dry-Run: true` in the response; the ids in it name rows that don't exist. The bot's shadow mode uses this.
+- **Retries.** Every call can be repeated. A command repeated after it took effect writes nothing and answers `"created": false`, with 200 where the first call answered 201. A reversal repeated answers 409 `contributions.already_reversed`. A submission repeated after its task closed answers 422 `contributions.task_not_available`, because the task is found by hashtag among live tasks.
+- **Bodies** are JSON with camelCase keys. An unknown key is ignored and logged. Discord ids are strings of digits (a JSON number above 2^53 loses digits in JavaScript). Answers are in the standard envelope; only its `response` is shown below. The OpenAPI schema documents every route under the Internal tag (`@extend_schema`, with the `*Response` serializers in `api/serializers.py`); `tests/api/test_internal_api_schema.py` checks it against the bodies the views build.
+
+| Route | Body | Calls | Answer |
+|---|---|---|---|
+| `POST submissions/` | `hashtag`, `discordMessageId`, `proof` (a link; optional) | `record_submission`, source `discord`, reference `discord:<message id>:<task id>` | 201, or 200 on a retry: the submission |
+| `POST submissions/<submission id>/peer-approve/` | none | `peer_approve` | 200: the submission |
+| `POST submissions/<submission id>/appraise/` | `decision` (`approve` or `reject`), `expectedGeneration`, `amount` (a variable-karma task's only) | `appraise` | 200: the submission and its award |
+| `POST entries/<entry id>/reverse/` | `reason` | `reverse_award` | 200: the reversal |
+| `POST penalties/` | `discordUserId`, `amount`, `reason`, `discordMessageId` | `penalize`, reference `discord:<message id>:<member's user id>` | 201, or 200 on a retry: the entry |
+| `GET tasks/by-hashtag/<hashtag>/` | none | `task_by_hashtag` | 200: the task |
+
+- **`POST submissions/`** records one submission per task a message submits: a skip-level message calls once per task, each with its own hashtag. The hashtag matches as `task_id_for_hashtag` does (*Public API* above), among live tasks; none matching is 422 `contributions.task_not_available`. A blank proof is none: a Discord message is its own proof.
+
+  ```http
+  POST /api/v1/internal/contributions/submissions/
+  Authorization: Service discord-bot:<secret>
+  X-Act-As-Discord-Id: 1012345678901234567
+  Content-Type: application/json
+
+  {"hashtag": "#cyber-1", "discordMessageId": "1187654321098765432"}
+  ```
+
+  ```json
+  {"submissionId": "0193b4c6-5e2a-7c1d-9f30-2a4b6c8d0e1f", "status": "submitted", "awardGeneration": 0, "created": true}
+  ```
+
+- **`POST submissions/<submission id>/peer-approve/`**, as another member: `{"submissionId": "…", "status": "peer_approved", "awardGeneration": 0, "created": true}`.
+- **`POST submissions/<submission id>/appraise/`**, as an appraiser. `expectedGeneration` is the generation being decided: 1 for a first award, one more after each reversal. A stale one is 409 `contributions.stale_generation`.
+
+  ```json
+  {"decision": "approve", "expectedGeneration": 1}
+  ```
+
+  ```json
+  {"submissionId": "0193b4c6-…", "status": "approved", "awardGeneration": 1, "entryId": "0193b4d0-…", "amount": 200, "created": true}
+  ```
+
+  A rejection answers `"status": "rejected"`, `"entryId": null` and `"amount": 0`.
+- **`POST entries/<entry id>/reverse/`**, as an admin, with `{"reason": "Awarded twice"}`. The entry id is an award's or an adjustment's `entryId`. Answer: `{"entryId": "0193b4e2-…", "reversedEntryId": "0193b4d0-…", "amount": -200}`.
+- **`POST penalties/`**, as a Discord Moderator or an admin. `amount` is the karma taken, above zero; the entry is negative. A message that penalises several members calls once per member. A target with no active member is 404 `identity_access.member_not_linked`.
+
+  ```json
+  {"discordUserId": "1023456789012345678", "amount": 50, "reason": "Spam", "discordMessageId": "1187654321098765433"}
+  ```
+
+  ```json
+  {"entryId": "0193b4f1-…", "amount": -50, "created": true}
+  ```
+
+- **`GET tasks/by-hashtag/<hashtag>/`**, the hashtag percent-encoded (`%23cyber-1`). It matches as `POST submissions/` does; none matching is 404 `contributions.task_not_found`. `bonusTime` is RFC 3339 UTC or null.
+
+  ```json
+  {"taskId": "6f0c…", "hashtag": "#cyber-1", "karma": 200, "bonusKarma": 0, "bonusTime": null, "variableKarma": false, "igId": "1d2e…", "orgId": null}
+  ```
+
+| Status | Code | When |
+|---|---|---|
+| 400 | `identity_access.act_as_required` | no member named |
+| 400 | `platform.invalid_dry_run` | `X-Dry-Run` is neither `true` nor `false` (nothing is written either way) |
+| 400 | `validation_error` | a field is missing or malformed: `message.fields` names it |
+| 400 | `contributions.invalid_decision`, `invalid_amount`, `invalid_reason`, `invalid_proof` | the command refuses a value |
+| 403 | `identity_access.scope_missing`, `identity_access.act_as_refused` | the client may not make the call |
+| 403 | `identity_access.forbidden`, `contributions.self_approval_not_allowed`, `contributions.self_adjustment_not_allowed` | the member may not |
+| 404 | `identity_access.member_not_linked` | no active member has the Discord id: the caller's, or a penalty's target |
+| 404 | `contributions.submission_not_found`, `entry_not_found`, `task_not_found` | nothing to act on |
+| 409 | `contributions.stale_generation`, `invalid_transition`, `already_reversed`, `source_ref_taken`, `wallet_missing` | the state doesn't allow it |
+| 422 | `contributions.task_not_available`, `not_reversible` | the task takes no submission, or the entry can't be reversed |
+
 ## Events
 
 | Publishes (v1) | Consumes (v1) |
@@ -187,6 +262,7 @@ DTOs and events are defined in `contracts.py`. The queries exist (issue 0087, `s
 - MySQL-tier concurrency tests (issue 0088, `tests/mysql/test_concurrency.py`): two appraisers at once, one Discord message recorded twice at once, an approval racing a reversal, a reversal before its award commits, two awards to one member at once, and one system award key for two members at once. Each runs 20 times; a barrier inside the commands proves each race overlaps. An award during its member's backfill (issue 0094) must wait on the wallet lock, which the test sees in `performance_schema.data_lock_waits`.
 - Backfill tests (issue 0094, `tests/mysql/test_backfill.py`): every wallet equals its ledger after a run, a second run writes nothing, and the dry run writes nothing.
 - Reconciliation tests (issue 0100, `tests/mysql/test_reconciliation.py`): seeded drift is reported with its users, amounts and sources; no drift reports nothing; two beats run the nightly job once.
+- Internal API tests (issue 0091, `tests/api/test_internal_api.py`): every route refuses a client without the scope or the capability and a call that names no member; each command's effect, a retry that changes nothing, and a dry run that leaves no row, no event and no wallet change.
 - Characterization tests for every legacy writer before it moves (issues 0095–0099).
 - The reconciliation report is empty for backend sources for 14 days before ledger writes go to 100%.
 

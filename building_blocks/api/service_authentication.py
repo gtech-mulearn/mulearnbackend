@@ -16,6 +16,8 @@
   with the client's id; without the header it is the client alone, with no user and no grants.
   Every act_as use is logged with the client, the member's user id and the route. audit_event
   (ADR-032) doesn't exist yet: the log line stands in for it.
+- **A view made for a member** lists ActsForMember after RequireService: a request that names no
+  member in ``X-Act-As-Discord-Id`` gets 400 ``identity_access.act_as_required``.
 
 Changes to this file need two reviewers (scripts/two_reviewers.py).
 """
@@ -58,6 +60,11 @@ class InvalidActAs(ValidationFailed):
 @error_code("identity_access.member_not_linked", "No member has this Discord id")
 class MemberNotLinked(NotFound):
     public_message = "No active member has this Discord id."
+
+
+@error_code("identity_access.act_as_required", "Name the member")
+class ActAsRequired(ValidationFailed):
+    public_message = f"This call is made for a member: name them in {ACT_AS_HEADER}."
 
 
 @dataclass(frozen=True)
@@ -121,6 +128,16 @@ class RequireService(BasePermission):
 
     def has_permission(self, request, view):
         return isinstance(request.user, ServiceUser)
+
+
+class ActsForMember(BasePermission):
+    """For an internal view made for a member, listed after RequireService: the request names the
+    member in X-Act-As-Discord-Id (ActAsRequired otherwise)."""
+
+    def has_permission(self, request, view):
+        if getattr(request.principal, "user_id", None) is None:
+            raise ActAsRequired()
+        return True
 
 
 def require_service(request, view) -> Principal:

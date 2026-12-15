@@ -5,4 +5,8 @@ Every view routed here is an InternalAPIView, and no InternalAPIView is routed a
 (tests/architecture/test_internal_views.py).
 """
 
-urlpatterns = []
+from django.urls import include, path
+
+urlpatterns = [
+    path("contributions/", include("modules.contributions.api.internal_urls")),
+]

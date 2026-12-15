@@ -9,6 +9,7 @@ class BuildingBlocksConfig(AppConfig):
         from django.core import checks
 
         from building_blocks import flags
+        from building_blocks.api import schema  # noqa: F401  registers the service-client auth scheme
         from building_blocks.api.checks import check_token_validator
         from building_blocks.observability.slow_queries import connect_celery_signals
 

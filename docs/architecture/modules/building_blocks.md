@@ -38,9 +38,9 @@ Each package exposes a small API, for example:
 | `errors` | `DomainError`, `error_code`, `NotFound`, `Conflict`, `Forbidden` |
 | `ids` | `uuid7_str()` |
 | `clock` | `now()`, `BUSINESS_TZ`, `period_bounds(kind, at)` |
-| `api` | `MuLearnAPIView`, `PublicAPIView`, `InternalAPIView`, `idempotent`, `parse_query`, `parse_body`, `public_cache` |
+| `api` | `MuLearnAPIView`, `PublicAPIView`, `InternalAPIView`, `RequestSerializer`, `schema` (the OpenAPI service-client scheme and headers), `idempotent`, `parse_query`, `parse_body`, `public_cache` |
 | `authz` | `Principal`, `Grant`, `policy`, `require`, `principal_of` |
-| `persistence` | `command` |
+| `persistence` | `command`, `dry_run` |
 | `messaging` | `outbox.publish`, `IntegrationEvent`, `consumer`, `subscribe` |
 | `http` | `get_client(name)` |
 | `tasks` | `mu_task(queue, *, idempotent)`, `MuTask`, `EtaTooFar` |
@@ -86,6 +86,10 @@ Machine callers of the internal API, such as the Discord bot ([ADR-046](../adr/A
 - **Failed sign-ins** are limited to 10 a minute per caller address, before any hashing. A secret the process has already verified skips the limit, so wrong secrets sent for a client's name can't lock out the client itself.
 - **Hashing once per process.** A pbkdf2 check costs about 0.1 s, so a verified secret is remembered as an HMAC under a key that exists only in the process. The row is read on every call: disabling a client, or the end of a rotation's grace period, takes effect at once.
 - **The counters** (quota and failed sign-ins) are one-minute windows on the `state` alias. When it is down they count in each process instead: coarser, never open. A count adds what the process couldn't write to what the alias holds, so an alias that answers reads but refuses writes still sees every failure.
+- **A view made for a member** lists `ActsForMember` after `RequireService`: a call that names no member gets 400 `identity_access.act_as_required`. The contributions routes are all made for a member.
+- **Dry runs** (issue 0091). A call to an internal view with `X-Dry-Run: true` runs inside `persistence.dry_run()`, a transaction that is always rolled back, and answers as the real call would, with `X-Dry-Run: true` in the response (`building_blocks/api/dry_run.py`, branching in `MuLearnAPIView.dispatch`). Any value but `false` is a dry run, so a mistyped header never writes; a value that is neither `true` nor `false` is then refused, 400 `platform.invalid_dry_run`. The command guard accepts the dry run's transaction as it accepts a test case's. What isn't in the database isn't rolled back: the call counts against the quota, and its log lines are written. Token views ignore the header.
+- **The OpenAPI schema** shows an internal view under the service-client scheme alone (`serviceAuth`, `Authorization: Service <name>:<secret>`), since the project's default token scheme gets 401 there. Its `@extend_schema` lists the headers `ACT_AS_PARAMETER` and `DRY_RUN_PARAMETER` (`building_blocks/api/schema.py`).
+- **Request bodies** of module views are `RequestSerializer`s (`building_blocks/api/serializers.py`): an unknown key is ignored and logged, where a legacy serializer refuses it ([07-api-standards.md](../07-api-standards.md#the-compatibility-promise)).
 - **Changes** go through `manage.py service_client create|rotate|disable` (and `list`), each logged with `--by` and `--reason`.
 - **Not built yet:** the `audit_event` row ADR-032 asks for on each client change and each act_as use. Until `building_blocks.audit` exists, the log line is the record. The caller's address comes from DRF's `get_ident`, which trusts `X-Forwarded-For` until `NUM_PROXIES` is set to the measured proxy hop count ([08-auth-and-permissions.md](../08-auth-and-permissions.md#abuse-controls-on-authentication)); until then a caller that varies the header escapes the failed sign-in limit.
 
@@ -152,6 +156,8 @@ The foundation issues, in order:
 - Unit tests for every package, with no database where possible.
 - The relay and consumers on the MySQL tier: two relays at once, redelivery, unknown versions, dead letters, replay.
 - The `@command` guard raises when one module's command runs inside another's transaction.
+- Dry runs: on-commit callbacks dropped, the guard, no deadlock retry, refused inside a command (`building_blocks/tests/test_dry_run.py`); rows and outbox events never committed, locks held until the rollback (`building_blocks/tests/mysql/test_dry_run.py`); `X-Dry-Run` through a real internal route (`building_blocks/tests/mysql/test_service_clients.py`).
+- `RequestSerializer` ignores and logs unknown keys (`building_blocks/tests/test_request_serializer.py`).
 - The payload test rejects personal-looking event keys.
 - Flags: bucketing, the snapshot and the defaults with the store down (SQLite tier, store faked); audit rows, the transaction and two changes at once (`building_blocks/tests/mysql/test_flags_store.py`).
 - Outbox relay: the loop, backoff, lag and SIGTERM, the dispatch task, and a send to a broker that never answers (`building_blocks/tests/test_outbox_relay.py`); claim, send and mark, failures, stopping mid-pass or on a slow claim, a relay skipping another's claim, two relays at once and no lock held while sending (`building_blocks/tests/mysql/test_outbox_relay.py`).
