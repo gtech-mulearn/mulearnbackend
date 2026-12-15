@@ -94,13 +94,13 @@ def test_each_row_gets_its_reference_status_and_generation(tasks):
 
     report = classify_karma_log(dry_run=False)
 
-    assert written(awarded) == ("discord", "discord:1187423351283728434", "approved", 1)
-    assert written(waiting) == ("discord", "discord:1187423351283728435", "peer_approved", 0)
-    assert written(red_flagged) == ("discord", "discord:1187423351283728436", "submitted", 0)
+    assert written(awarded) == ("discord", f"discord:1187423351283728434:{first}", "approved", 1)
+    assert written(waiting) == ("discord", f"discord:1187423351283728435:{first}", "peer_approved", 0)
+    assert written(red_flagged) == ("discord", f"discord:1187423351283728436:{first}", "submitted", 0)
     assert written(dashboard) == ("legacy", f"kal:{dashboard.id}", "approved", 1)
     assert written(circle) == ("legacy", f"kal:{circle.id}", "approved", 1)
     assert written(imported) == ("legacy", f"kal:{imported.id}", "approved", 1)
-    assert written(penalty) == ("discord", "discord:1187423351283728437", "rejected", 0)
+    assert written(penalty) == ("discord", f"discord:1187423351283728437:{first}", "rejected", 0)
     assert report.classified == {
         ("discord", "approved"): 1,
         ("discord", "peer_approved"): 1,
@@ -126,8 +126,8 @@ def test_a_second_run_changes_nothing(tasks):
     first, second = tasks
     a_row(first, message="1187423351283728434", appraiser=True, karma=200)
     a_row(first, message="1187423351283728435")
-    a_row(second, message="1187423351283728435")  # a collision, left alone both times
-    a_row(first, peer=True)
+    a_row(first, message="1187423351283728435")  # a collision, left alone both times
+    a_row(second, peer=True)
     classify_karma_log(dry_run=False)
     before = sorted(KarmaActivityLogRow.objects.values_list("id", *WRITTEN, "updated_at"))
 
@@ -138,27 +138,38 @@ def test_a_second_run_changes_nothing(tasks):
     assert (again.already_classified, len(again.collided)) == (2, 2)
 
 
-def test_rows_of_one_message_collide_and_are_left_unclassified(tasks):
+def test_a_skip_level_submission_is_a_submission_per_task(tasks):
     first, second = tasks
-    skip_level = [a_row(first, message="1187423351283728434"), a_row(second, message="1187423351283728434")]
-    twice = [a_row(first, message="1187423351283728435"), a_row(first, message="1187423351283728435")]
-    flagger = a_user()
-    flagged = [
-        a_row(first, message="1187423351283728436"),
-        a_row(second, message="1187423351283728436", user_id=flagger),
+    rows = [
+        a_row(first, message="1187423351283728434", appraiser=True, karma=200),
+        a_row(second, message="1187423351283728434"),
     ]
 
     report = classify_karma_log(dry_run=False)
 
-    for row in skip_level + twice + flagged:
+    assert written(rows[0]) == ("discord", f"discord:1187423351283728434:{first}", "approved", 1)
+    assert written(rows[1]) == ("discord", f"discord:1187423351283728434:{second}", "submitted", 0)
+    assert report.collisions == {}
+
+
+def test_rows_of_one_message_and_task_collide_and_are_left_unclassified(tasks):
+    first, second = tasks
+    twice = [a_row(first, message="1187423351283728435"), a_row(first, message="1187423351283728435")]
+    flagged = [
+        a_row(second, message="1187423351283728436"),
+        a_row(second, message="1187423351283728436", user_id=a_user()),
+    ]
+
+    report = classify_karma_log(dry_run=False)
+
+    for row in twice + flagged:
         assert written(row) == UNCLASSIFIED
     kinds = {collision.source_ref: collision.kind for collision in report.collisions.values()}
     assert kinds == {
-        "discord:1187423351283728434": "one user, different tasks",
-        "discord:1187423351283728435": "duplicate rows",
-        "discord:1187423351283728436": "different users",
+        f"discord:1187423351283728435:{first}": "duplicate rows",
+        f"discord:1187423351283728436:{second}": "different users",
     }
-    assert report.collided == {row.id for row in skip_level + twice + flagged}
+    assert report.collided == {row.id for row in twice + flagged}
     assert report.classified == {}
 
 
@@ -168,7 +179,7 @@ def test_a_reference_another_row_holds_is_never_taken(tasks):
         first,
         message=None,
         source="discord",
-        source_ref="discord:1187423351283728434",
+        source_ref=f"discord:1187423351283728434:{second}",
         status="approved",
         award_generation=1,
     )
@@ -176,16 +187,16 @@ def test_a_reference_another_row_holds_is_never_taken(tasks):
 
     report = classify_karma_log(dry_run=False)
 
-    assert written(holder) == ("discord", "discord:1187423351283728434", "approved", 1)
+    assert written(holder) == ("discord", f"discord:1187423351283728434:{second}", "approved", 1)
     assert written(newcomer) == UNCLASSIFIED
-    collision = report.collisions[("discord", "discord:1187423351283728434")]
+    collision = report.collisions[("discord", f"discord:1187423351283728434:{second}")]
     assert collision.row_ids == {holder.id, newcomer.id}
     assert report.already_classified == 1
 
 
 def test_a_collision_across_batches_is_one_reference(tasks):
-    first, second = tasks
-    rows = [a_row(first, message="1187423351283728434"), a_row(second, message="1187423351283728434")]
+    first, _ = tasks
+    rows = [a_row(first, message="1187423351283728434"), a_row(first, message="1187423351283728434")]
 
     report = classify_karma_log(batch_size=1, dry_run=False)
 
@@ -257,16 +268,16 @@ def test_the_command_is_a_dry_run_unless_told_otherwise(tasks):
     out = io.StringIO()
     call_command("contributions_classify", "--no-dry-run", "--batch", "100", stdout=out)
 
-    assert written(row) == ("discord", "discord:1187423351283728434", "approved", 1)
+    assert written(row) == ("discord", f"discord:1187423351283728434:{first}", "approved", 1)
     assert f"Batch 1 committed: 1 rows, up to id {row.id}" in out.getvalue()
     assert "Classified: 1" in out.getvalue()
 
 
 def test_the_command_reports_collisions_and_where_to_resume(tasks):
-    first, second = tasks
+    first, _ = tasks
     ids = sorted(str(uuid.uuid4()) for _ in range(3))
     a_row(first, row_id=ids[0], message="1187423351283728434")
-    a_row(second, row_id=ids[1], message="1187423351283728434")
+    a_row(first, row_id=ids[1], message="1187423351283728434")
     a_row(first, row_id=ids[2])
     out = io.StringIO()
 
@@ -274,7 +285,7 @@ def test_the_command_reports_collisions_and_where_to_resume(tasks):
 
     text = out.getvalue()
     assert "Collisions, left unclassified: 2 rows, 1 references" in text
-    assert f"discord:1187423351283728434 (one user, different tasks): {ids[0]}, {ids[1]}" in text
+    assert f"discord:1187423351283728434:{first} (duplicate rows): {ids[0]}, {ids[1]}" in text
     assert f"Resume with --after-id {ids[1]}" in text
 
 

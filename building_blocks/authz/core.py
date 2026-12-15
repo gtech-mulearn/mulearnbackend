@@ -19,6 +19,12 @@ before it changes anything, and a view's permission classes are at most an early
 principal_of() loads grants from user_role_link: active, verified, unrevoked links only. A link with
 an interest group is a grant scoped to it ("ig"); one without is global. The other scope types
 arrive with identity_access (Phase 5), which will also cache grants between requests.
+
+**Every member holds MEMBER.** An active user also holds a global, verified MEMBER grant, whether or
+not a link gives it to them: "Mulearner", the role signup gives a member who picks no other
+(decision of 2026-12-15). So a policy for what any member may do, such as recording their own
+submission, checks for MEMBER. A suspended or deleted user holds no grant at all, not even one a
+verified link gives them.
 """
 
 import re
@@ -33,6 +39,8 @@ IG_SCOPE = "ig"
 CHAPTER_SCOPE = "chapter_path"
 SCOPE_TYPES = frozenset({GLOBAL_SCOPE, "state", "district", "campus", IG_SCOPE, "lc", CHAPTER_SCOPE})
 VERIFIED = "verified"
+# utils.types.RoleType.MULEARNER: "Default role for a registered member of the community".
+MEMBER = "Mulearner"
 ACTION_FORMAT = re.compile(r"[a-z_]+\.[a-z_]+")
 
 Policy = Callable[["Grant", Any], bool]
@@ -141,19 +149,27 @@ def scope_covers(grant: Grant, scope_type: str, scope_id: str | None) -> bool:
 
 
 def load_grants(user_id: str) -> tuple[Grant, ...]:
-    """``user_id``'s grants: one per active, verified, unrevoked role link, in a stable order."""
-    from building_blocks.authz.models import RoleLinkRow  # a model: import once apps are ready
+    """``user_id``'s grants: MEMBER first, then one per active, verified, unrevoked role link, in a
+    stable order. None at all unless the user is active: not suspended, not deleted."""
+    from building_blocks.authz.models import RoleLinkRow, UserRow  # models: import once apps are ready
 
+    active = UserRow.objects.filter(
+        id=user_id, suspended_at__isnull=True, suspended_by__isnull=True, deleted_at__isnull=True
+    ).exists()
+    if not active:
+        return ()
     links = (
         RoleLinkRow.objects.filter(user_id=user_id, verified=True, is_active=True, revoked_at__isnull=True)
         .order_by("role__title", "ig_id")
         .values_list("role__title", "ig_id")
     )
+    member = Grant(role=MEMBER, scope_type=GLOBAL_SCOPE, scope_id="", status=VERIFIED)
     grants = (
         Grant(role=title, scope_type=IG_SCOPE if ig_id else GLOBAL_SCOPE, scope_id=ig_id or "", status=VERIFIED)
         for title, ig_id in links
     )
-    return tuple(dict.fromkeys(grants))  # two links to the same role and scope are one grant
+    # Two links to the same role and scope are one grant, and so is a global Mulearner link.
+    return tuple(dict.fromkeys((member, *grants)))
 
 
 _MEMO = "_mulearn_principal"

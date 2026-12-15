@@ -4,6 +4,7 @@ It imports its parameter and return types from contracts.py and never defines th
 
 from modules.contributions.selectors.ledger import get_balance, get_balances, ledger_balance, list_entries
 from modules.contributions.selectors.submissions import appraisal_queue, submission_status, task_id_for_hashtag
+from modules.contributions.services.commands import peer_approve, record_submission
 
 __all__ = [
     "appraisal_queue",
@@ -11,6 +12,8 @@ __all__ = [
     "get_balances",
     "ledger_balance",
     "list_entries",
+    "peer_approve",
+    "record_submission",
     "submission_status",
     "task_id_for_hashtag",
 ]

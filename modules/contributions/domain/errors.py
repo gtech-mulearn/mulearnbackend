@@ -1,7 +1,7 @@
 """The contributions module's domain errors (issue 0082). Registered codes are a public contract:
 clients branch on them, so never rename or remove one (building_blocks/errors.py)."""
 
-from building_blocks.errors import Conflict, Forbidden, Unprocessable, ValidationFailed, error_code
+from building_blocks.errors import Conflict, Forbidden, NotFound, Unprocessable, ValidationFailed, error_code
 
 
 @error_code("contributions.self_approval_not_allowed", "Can't decide your own submission")
@@ -42,3 +42,23 @@ class InvalidAmount(ValidationFailed):
 @error_code("contributions.invalid_source_ref", "Invalid source reference")
 class InvalidSourceRef(ValidationFailed):
     public_message = "The source reference isn't valid."
+
+
+@error_code("contributions.source_ref_taken", "Source reference already used")
+class SourceRefTaken(Conflict):
+    public_message = "That source reference already belongs to another submission."
+
+
+@error_code("contributions.invalid_proof", "Invalid proof")
+class InvalidProof(ValidationFailed):
+    public_message = "The proof must be a link of at most 500 characters."
+
+
+@error_code("contributions.task_not_available", "Task not available")
+class TaskNotAvailable(Unprocessable):
+    public_message = "That task doesn't take submissions."
+
+
+@error_code("contributions.submission_not_found", "Submission not found")
+class SubmissionNotFound(NotFound):
+    public_message = "There's no such submission."

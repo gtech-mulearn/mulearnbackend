@@ -1,7 +1,8 @@
-"""principal_of() reads grants from user_role_link (issue 0027).
+"""principal_of() reads grants from user_role_link (issue 0027), and gives every active user MEMBER.
 
-Only active, verified, unrevoked links authorize. The rows are written with SQL, because the role
-links are read-only here and building_blocks may not import the legacy models.
+Only active, verified, unrevoked links authorize, and only an active user's. The rows are written
+with SQL, because the role links are read-only here and building_blocks may not import the legacy
+models.
 """
 
 import uuid
@@ -11,8 +12,8 @@ from django.conf import settings
 from django.db import connection
 
 from building_blocks import clock
-from building_blocks.authz.core import GLOBAL_SCOPE, IG_SCOPE, Grant, load_grants
-from building_blocks.authz.models import RoleLinkRow
+from building_blocks.authz.core import GLOBAL_SCOPE, IG_SCOPE, MEMBER, Grant, load_grants
+from building_blocks.authz.models import RoleLinkRow, RoleRow, UserRow
 
 pytestmark = [pytest.mark.mysql, pytest.mark.django_db]
 
@@ -50,7 +51,7 @@ def an_interest_group():
     return ig_id
 
 
-def a_user():
+def a_user(**standing):
     user_id = str(uuid.uuid4())
     insert(
         "user",
@@ -59,8 +60,12 @@ def a_user():
         full_name="Probe",
         email=f"probe-{user_id[:8]}@example.com",
         created_at=clock.now(),
+        **standing,
     )
     return user_id
+
+
+MEMBER_GRANT = Grant(role=MEMBER, scope_type=GLOBAL_SCOPE, scope_id="", status="verified")
 
 
 def link(user_id, role_id, *, ig_id=None, verified=True, is_active=True, revoked=False):
@@ -94,15 +99,43 @@ def test_only_active_verified_unrevoked_links_are_grants():
     link(a_user(), admin)  # someone else's
 
     assert load_grants(user) == (
+        MEMBER_GRANT,
         Grant(role=f"Appraiser {suffix}", scope_type=GLOBAL_SCOPE, scope_id="", status="verified"),
         Grant(role=f"Mentor {suffix}", scope_type=IG_SCOPE, scope_id=ig, status="verified"),
     )
 
 
-def test_a_user_without_links_has_no_grants():
-    assert load_grants(a_user()) == ()
+def test_an_active_user_without_links_is_a_member():
+    assert load_grants(a_user()) == (MEMBER_GRANT,)
 
 
-def test_the_role_links_map_every_column_they_read():
+def test_a_mulearner_link_is_the_member_grant_once():
+    user = a_user()
+    # role.title is UNIQUE, and the schema may already seed the role.
+    link(user, RoleRow.objects.filter(title=MEMBER).values_list("id", flat=True).first() or a_role(MEMBER))
+    assert load_grants(user) == (MEMBER_GRANT,)
+
+
+@pytest.mark.parametrize(
+    "standing",
+    [
+        {"suspended_at": "2026-12-01 09:00:00", "suspended_by": ADMIN},
+        {"suspended_at": "2026-12-01 09:00:00"},
+        {"suspended_by": ADMIN},  # either column suspends, as for the legacy ActiveUserManager
+        {"deleted_at": "2026-12-01 09:00:00", "deleted_by": ADMIN},
+    ],
+)
+def test_a_suspended_or_deleted_user_holds_no_grant(standing):
+    user = a_user(**standing)
+    link(user, a_role(f"Appraiser {user[:8]}"))
+    assert load_grants(user) == ()
+
+
+def test_an_unknown_user_holds_no_grant():
+    assert load_grants(str(uuid.uuid4())) == ()
+
+
+def test_the_role_links_and_users_map_every_column_they_read():
     # MySQL refuses the SELECT if a mapped column is missing.
     list(RoleLinkRow.objects.select_related("role")[:1])
+    list(UserRow.objects.all()[:1])

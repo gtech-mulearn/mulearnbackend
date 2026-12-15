@@ -9,7 +9,9 @@ from modules.contributions.domain.keys import (
     award_key,
     check_submission_ref,
     direct_key,
+    discord_ref,
     generation_of,
+    is_snowflake,
     reversal_key,
 )
 
@@ -136,3 +138,34 @@ def test_a_submission_reference_may_use_its_full_length():
 def test_an_invalid_submission_reference_is_refused(source, ref):
     with pytest.raises(InvalidSourceRef):
         check_submission_ref(source, ref)
+
+
+# A Discord submission's reference (decision of 2026-12-15)
+
+TASK = "0193a1c2-7d4e-7a51-9c1f-3b2d1e0f4a5b"
+
+
+def test_a_discord_reference_names_its_message_and_task():
+    assert discord_ref("1187423351283728434", TASK) == f"discord:1187423351283728434:{TASK}"
+
+
+def test_two_tasks_of_one_message_are_two_references():
+    assert discord_ref("1187423351283728434", TASK) != discord_ref("1187423351283728434", "another-task")
+
+
+@pytest.mark.parametrize("message_id", ["0", "0123", "１２３", "1" * 21, "fl-1187423351283728434", "", None, 7])
+def test_a_discord_reference_needs_a_snowflake(message_id):
+    assert not is_snowflake(message_id)
+    with pytest.raises(InvalidSourceRef, match="snowflake"):
+        discord_ref(message_id, TASK)
+
+
+@pytest.mark.parametrize("task_id", ["a#b", "a:b", "a b", "é", "", None])
+def test_a_discord_reference_needs_a_task_id_that_can_make_a_key(task_id):
+    with pytest.raises(InvalidSourceRef):
+        discord_ref("1187423351283728434", task_id)
+
+
+def test_a_discord_reference_leaves_room_for_its_re_award_suffix():
+    with pytest.raises(InvalidSourceRef, match="longer than 180"):
+        discord_ref("18446744073709551615", "t" * 152)  # "discord:" + 20 + ":" + 152 = 181

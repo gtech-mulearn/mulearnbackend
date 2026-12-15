@@ -22,7 +22,7 @@ The Discord bot writes karma by raw SQL today. It moves to these internal endpoi
 ## What to do
 
 1. In `modules/contributions/api/internal_urls.py`, add these `InternalAPIView`s with `required_scope = "contributions.write"`, acting as the member through `X-Act-As-Discord-Id`:
-   - `POST /api/v1/internal/contributions/submissions/`: `{hashtag, discordMessageId, proof}` → `record_submission` with `source="discord"` and `source_ref="discord:<message_id>"`;
+   - `POST /api/v1/internal/contributions/submissions/`: `{hashtag, discordMessageId, proof}` → `record_submission` with `source="discord"` and `source_ref="discord:<message id>:<task id>"` (one submission per task a message submits);
    - `POST /api/v1/internal/contributions/submissions/<id>/peer-approve/`;
    - `POST /api/v1/internal/contributions/submissions/<id>/appraise/`: `{decision, expectedGeneration}`;
    - `POST /api/v1/internal/contributions/entries/<id>/reverse/`: `{reason}`;
