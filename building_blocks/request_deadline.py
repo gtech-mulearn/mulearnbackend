@@ -33,22 +33,27 @@ from building_blocks.errors import DependencyUnavailable, error_code
 DEADLINE_SECONDS = 9
 ADMIN_DEADLINE_SECONDS = 29
 
-# Admin routes that may run past 9 s: imports, exports, CSV downloads and bulk writes. Each is a
+# Admin routes that may run past 9 s: imports, exports, CSV downloads, reports and bulk writes. Each is a
 # regular expression matched against the start of the path, and deploy/nginx/mulearn.conf
 # lists the same ones. Add a route only when it can't be made faster; a job that takes
 # minutes belongs in a Celery task, not here.
 ADMIN_PATHS = (
     r"^/api/v1/dashboard/karma-voucher/(import|export)/",
     r"^/api/v1/dashboard/organisation/import/",
+    r"^/api/v1/dashboard/organisation/institutes/[^/]+/csv/",
     r"^/api/v1/dashboard/task/(import|csv)/",
-    r"^/api/v1/dashboard/user/csv/",
+    r"^/api/v1/dashboard/user/(csv|verification/csv)/",
     r"^/api/v1/dashboard/roles/(bulk-assign|bulk-assign-excel|csv)/",
     r"^/api/v1/dashboard/ig/csv/",
-    r"^/api/v1/dashboard/(zonal|district)/(student|college)-details/csv/",
+    r"^/api/v1/dashboard/(zonal|district|campus)/(student|college)-details/csv/",
     r"^/api/v1/dashboard/career-lab/hiring/csv/",
     r"^/api/v1/dashboard/achievement/bulk-(issue|claim)/",
     r"^/api/v1/dashboard/media-content/bulk/",
     r"^/api/v1/dashboard/manage-interns/interns/(import|export)/",
+    r"^/api/v1/dashboard/manage-interns/reviews/(monthly|timesheets)/missing/export/",
+    r"^/api/v1/dashboard/learningcircle/meeting/report/export/",
+    r"^/api/v1/dashboard/company/impact-report/",
+    r"^/api/v1/dashboard/enabler/reports/",
 )
 _ADMIN_PATH = re.compile("|".join(f"(?:{pattern})" for pattern in ADMIN_PATHS))
 

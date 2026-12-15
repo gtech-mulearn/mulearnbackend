@@ -156,3 +156,22 @@ def test_each_admin_path_matches_a_route(pattern):
     matches = [path for path in routes() if re.match(pattern, path)]
 
     assert matches, f"{pattern} matches no route: remove it or fix it"
+
+
+# Dashboard routes named for a long job: an export, an import, a CSV download or a bulk write.
+LONG_JOB_ROUTE = re.compile(r"/(csv|export|import|bulk[^/]*)/")
+
+
+def test_every_dashboard_export_import_csv_or_bulk_route_has_the_admin_deadline():
+    short = sorted(
+        path
+        for path in set(routes())
+        if path.startswith("/api/v1/dashboard/")
+        and LONG_JOB_ROUTE.search(path)
+        and request_deadline.deadline_for(path) != request_deadline.ADMIN_DEADLINE_SECONDS
+    )
+
+    assert not short, (
+        "These routes look like long jobs but get the 9 s deadline. Add them to ADMIN_PATHS and to "
+        "deploy/nginx/mulearn.conf's map, or make them fast:\n" + "\n".join(short)
+    )

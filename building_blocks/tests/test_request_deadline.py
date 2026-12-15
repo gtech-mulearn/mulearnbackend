@@ -71,6 +71,8 @@ def run_sql(sql):
         "/api/v1/dashboard/roles/",
         "/healthz/live",
         "/x/api/v1/dashboard/user/csv/",
+        "/api/v1/dashboard/learningcircle/meeting/report/0b6e4c1e/",
+        "/api/v1/dashboard/organisation/institutes/college/",
     ],
 )
 def test_an_app_path_has_9_seconds(path):
@@ -100,6 +102,15 @@ def test_an_app_path_has_9_seconds(path):
         "/api/v1/dashboard/media-content/bulk/import/",
         "/api/v1/dashboard/manage-interns/interns/import/",
         "/api/v1/dashboard/manage-interns/interns/export/",
+        "/api/v1/dashboard/manage-interns/reviews/monthly/missing/export/",
+        "/api/v1/dashboard/manage-interns/reviews/timesheets/missing/export/",
+        "/api/v1/dashboard/campus/student-details/csv/",
+        "/api/v1/dashboard/user/verification/csv/",
+        "/api/v1/dashboard/organisation/institutes/college/csv/",
+        "/api/v1/dashboard/learningcircle/meeting/report/export/0b6e4c1e/",
+        "/api/v1/dashboard/company/impact-report/",
+        "/api/v1/dashboard/company/impact-report/publish/",
+        "/api/v1/dashboard/enabler/reports/",
     ],
 )
 def test_a_long_admin_path_has_29_seconds(path):
