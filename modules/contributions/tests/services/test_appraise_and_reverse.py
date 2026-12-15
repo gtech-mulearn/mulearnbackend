@@ -624,16 +624,49 @@ def test_a_system_award_cannot_take_a_submissions_award_key(world):
     [
         ("voucher", "v-1"),
         ("voucher", "voucher:"),
-        ("voucher", "lc:meeting:m-1"),
         ("voucher", "voucher:a#2"),
         ("voucher", "voucher:a b"),
         ("reversal", "reversal:1"),
+        ("reversal", "voucher:v-1"),
+        ("voucher", "reversal:1"),
         ("Voucher", "Voucher:v-1"),
     ],
 )
-def test_a_system_award_key_is_its_source_and_references(world, source, source_ref):
+def test_a_system_award_key_is_a_direct_key(world, source, source_ref):
     with pytest.raises(InvalidSourceRef):
         public.award_direct(source=source, source_ref=source_ref, user_id=world["learner"].user_id, amount=10)
+
+
+def test_a_legacy_award_is_keyed_by_its_karma_log_row(world):
+    # Issue 0095's add_karma: source "legacy", the key classify gives the row it writes.
+    result = public.award_direct(source="legacy", source_ref="kal:42", user_id=world["learner"].user_id, amount=5)
+
+    assert LedgerEntryRow.objects.get(entry_uuid=result.entry_id).source_ref == "kal:42"
+
+
+def test_a_reference_a_system_award_holds_takes_no_submission(world):
+    public.award_direct(source="app", source_ref="app:held", user_id=world["learner"].user_id, amount=5)
+
+    with pytest.raises(SourceRefTaken):
+        public.record_submission(
+            principal=world["learner"], task_id=world["tasks"][0], source="app", source_ref="app:held"
+        )
+
+    assert not KarmaActivityLogRow.objects.filter(source="app", source_ref="app:held").exists()
+
+
+def test_an_approval_whose_key_a_system_award_took_meanwhile_is_refused(world):
+    submission_id = submit(world)
+    row = stored(submission_id)
+    public.award_direct(source="app", source_ref=row.source_ref, user_id=row.user_id, amount=5)
+
+    with pytest.raises(SourceRefTaken):
+        approve(world, submission_id)
+
+    row = stored(submission_id)
+    assert (row.status, row.award_generation, row.karma) == ("submitted", 0, 0)
+    assert balance(row.user_id) == 5
+    assert len(events(f"submission:{submission_id}")) == 1
 
 
 def test_a_system_award_needs_an_amount_above_zero_and_a_wallet(world):

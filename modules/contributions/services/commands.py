@@ -152,7 +152,9 @@ def record_submission(
     Idempotent on (source, source_ref): recording a reference again returns its submission with
     ``created=False``, if it is the same member's submission of the same task, and refuses it
     (SourceRefTaken) otherwise. The submission starts ``submitted`` with karma 0, as the bot
-    records one: its karma is set when it is approved. Publishes SubmissionRecorded."""
+    records one: its karma is set when it is approved. A reference whose key a system award already
+    holds in the ledger is refused too, as its approval could never be written. Publishes
+    SubmissionRecorded."""
     require(principal, "contributions.record_submission")
     check_submission_ref(source, source_ref)
     task = _task(task_id)
@@ -167,6 +169,9 @@ def record_submission(
         return _replay(existing, user_id=user_id, task_id=task_id)
     if not task.active or task.is_deleted:
         raise TaskNotAvailable()
+    if LedgerEntryRow.objects.filter(source=source, source_ref=source_ref).exists():
+        # A system award holds the key this submission's first award would take (award_key).
+        raise SourceRefTaken()
 
     now = clock.now()
     row = KarmaActivityLogRow(
@@ -382,7 +387,12 @@ def appraise(
         created_by=appraiser_id,
         created_at=now,
     )
-    entry.save()
+    try:
+        with transaction.atomic():  # a savepoint, so the key's holder is refused cleanly
+            entry.save()
+    except IntegrityError:
+        # Only a system award can hold this key: award_direct took it after record_submission.
+        raise SourceRefTaken("Another ledger entry holds this submission's award key.") from None
     _move_balance(wallet, award, now)
     row.status, row.award_generation, row.karma = result.status.value, result.generation, award
     row.appraiser_approved, row.appraiser_approved_by = True, appraiser_id
@@ -496,11 +506,13 @@ def reverse_award(*, principal: Principal, entry_id: str, reason: str) -> Revers
 
 
 def _direct_ref(source: str, source_ref: str) -> None:
-    """A system award's key: direct_key(source, *refs), "<source>:<ref>[:<ref>...]"."""
-    prefix = f"{source}:"
-    refs = source_ref[len(prefix) :].split(":") if isinstance(source_ref, str) and source_ref.startswith(prefix) else []
-    if not refs or direct_key(source, *refs) != source_ref:
-        raise InvalidSourceRef(f'A system award\'s reference is "{prefix}<ref>", for example "voucher:<id>".')
+    """A system award's key: a direct_key, "<kind>:<ref>[:<ref>...]", such as "voucher:<id>" or the
+    legacy "kal:<karma_activity_log id>" (issue 0095). Never under the reversal source."""
+    if source == REVERSAL_PREFIX:
+        raise InvalidSourceRef(f"The source {REVERSAL_PREFIX!r} is kept for reversals.")
+    kind, _, rest = source_ref.partition(":") if isinstance(source_ref, str) else ("", "", "")
+    if not rest or direct_key(kind, *rest.split(":")) != source_ref:
+        raise InvalidSourceRef('A system award\'s reference is "<kind>:<ref>", for example "voucher:<id>".')
 
 
 def _direct_replay(existing: LedgerEntryRow, user_id: str, amount: int) -> EntryResult:
