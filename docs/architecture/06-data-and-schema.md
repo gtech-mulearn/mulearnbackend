@@ -47,7 +47,7 @@ It is reconsidered only when all external writers are behind the API, a measured
 - **Code declares its schema.** The backend lists the alter ids it needs. Deploy pre-flight and boot refuse a release whose ids aren't applied.
 - **A CI MySQL tier** (8.0 and 8.4) loads `schema/latest.sql`. Parity tests check every `managed = False` model and every enum against the DDL. Known drift sits in a shrink-only allowlist.
 - **A nightly job** compares production's `information_schema` with the CI-built schema and reports drift.
-- **Retiring `schema.sql`.** The hand-kept `schema.sql` in this repository is retired once the parity tests pass.
+- **One schema file.** The hand-kept `schema.sql` is retired (issue 0057). `schema/latest.sql`, refreshed from `db-scripts`, is the only schema in this repository.
 
 ## Keys and identifiers
 
