@@ -26,7 +26,7 @@ The Discord bot writes karma by raw SQL today. It moves to these internal endpoi
    - `POST /api/v1/internal/contributions/submissions/<id>/peer-approve/`;
    - `POST /api/v1/internal/contributions/submissions/<id>/appraise/`: `{decision, expectedGeneration}`;
    - `POST /api/v1/internal/contributions/entries/<id>/reverse/`: `{reason}`;
-   - `POST /api/v1/internal/contributions/penalties/`: `{discordUserId, amount, reason, discordMessageId}`;
+   - `POST /api/v1/internal/contributions/penalties/`: `{discordUserId, amount, reason, discordMessageId}` → `penalize` with `source_ref="discord:<message id>:<member's user id>"`, one key per member a message penalises;
    - `GET /api/v1/internal/contributions/tasks/by-hashtag/<hashtag>/`.
 2. **Dry run:** with the header `X-Dry-Run: true`, a command runs inside a transaction that is always rolled back, and returns what it would have done. Shadow mode uses this.
 3. All commands are idempotent through their source keys, so the bot can retry safely.

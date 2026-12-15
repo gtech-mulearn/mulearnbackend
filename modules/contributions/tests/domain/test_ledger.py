@@ -11,6 +11,7 @@ from modules.contributions.domain.ledger import (
     MAX_AMOUNT,
     EntryType,
     adjustment_amount,
+    adjustment_delta,
     approval_amount,
     award_amount,
     penalty_amount,
@@ -138,3 +139,13 @@ def test_each_error_is_registered_under_the_module(error, status):
     assert error.code.startswith("contributions.")
     assert registry()[error.code] is error
     assert error.http_status == status
+
+
+@pytest.mark.parametrize("delta", [0, True, 2.5, None, MAX_AMOUNT + 1])
+def test_an_adjustment_delta_is_a_whole_amount_other_than_zero(delta):
+    with pytest.raises(InvalidAmount):
+        adjustment_delta(delta)
+
+
+def test_an_adjustment_delta_is_checked_before_the_balance_is_known():
+    assert adjustment_delta(-500) == -500

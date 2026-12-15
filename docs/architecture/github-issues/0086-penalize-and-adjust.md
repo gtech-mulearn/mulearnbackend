@@ -22,8 +22,8 @@ Moderators need to penalise misconduct, and admins need audited corrections. Bot
 ## What to do
 
 1. Add these commands:
-   - `penalize(*, principal, user_id, amount, reason, source_ref) -> EntryResult`. It requires `contributions.penalize`, held by Discord Moderators and admins. It appends a negative `penalty` entry, which may take the balance below zero, and publishes `KarmaPenalized`.
-   - `adjust(*, principal, user_id, delta, reason) -> EntryResult`. It requires `contributions.adjust`, held by admins and never for one's own account. A negative adjustment that would go below zero is refused. It publishes `KarmaAdjusted`.
+   - `penalize(*, principal, user_id, amount, reason, source_ref) -> EntryResult`. It requires `contributions.penalize`, held by global `Discord Moderator` grants (`utils.types.RoleType.DISCORD_MANAGER`) and admins. It appends a negative `penalty` entry, which may take the balance below zero, and publishes `KarmaPenalized`.
+   - `adjust(*, principal, user_id, delta, reason, source_ref) -> EntryResult`. It requires `contributions.adjust`, held by admins and never for one's own account. `source_ref` is its idempotency key (decided on 2026-12-15), as a penalty's is: the same correction again returns its entry. A negative adjustment that would go below zero is refused. It publishes `KarmaAdjusted`.
 2. Store the reason and the actor in the entry's `reason` and `created_by`.
 3. Add tests for both rules and the self-adjustment refusal.
 

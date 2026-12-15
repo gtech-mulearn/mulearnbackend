@@ -82,3 +82,8 @@ class InvalidReason(ValidationFailed):
 @error_code("contributions.wallet_missing", "No wallet")
 class WalletMissing(Conflict):
     public_message = "This member has no wallet, so no karma can be added or taken. Signup creates one."
+
+
+@error_code("contributions.self_adjustment_not_allowed", "Can't change your own balance")
+class SelfAdjustmentNotAllowed(Forbidden):
+    public_message = "Nobody adjusts their own karma or reverses an entry on their own account: another admin must."
