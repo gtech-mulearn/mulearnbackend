@@ -2,6 +2,7 @@
 per-version counts on the admin stats endpoint.
 Run ONLY with the in-memory SQLite env (see test_push_logic.py)."""
 import random
+import uuid
 from unittest import mock
 
 from django.test import override_settings
@@ -15,6 +16,7 @@ from db.push import PushConfig, PushDeliveryLog, UserPushDevice
 from db.user import DynamicRole, DynamicUser, Role, User, UserRoleLink
 from mu_celery import push_tasks
 from utils.permission import invalidate_dynamic_access
+from utils.tests.sent_tasks import sent_tasks
 from utils.tests.unmanaged_db import UnmanagedDbTestCase, make_user
 from utils.types import ManagementType
 
@@ -72,27 +74,35 @@ def test_render_template_without_variants_keeps_old_shape():
 class EnqueueTests(UnmanagedDbTestCase):
     MODELS = [User, Role, UserRoleLink, PushConfig]
 
-    def enqueue(self, notif_type, context, rendered):
+    def enqueue(self, notif_type, context, rendered, entity_id="e1"):
+        """The one push task sent (with safe_enqueue, issue 0070)."""
         with mock.patch("api.push.fcm.is_configured", return_value=True), mock.patch(
             "api.push.config.push_allowed_for_type", return_value=True
-        ), mock.patch("mu_celery.push_tasks.send_activity_push.delay") as delay:
+        ), sent_tasks() as sent:
             NotificationService._enqueue_push(
                 notif_type, "learning_circle", ["u1"], rendered, context,
-                "learning_circle", "e1", "k1", None,
+                "learning_circle", entity_id, "k1", None,
             )
-        return delay
+        [push] = sent
+        self.assertEqual(push.task, push_tasks.send_activity_push.name)
+        return push
 
     def test_enqueue_push_forwards_variant(self):
-        delay = self.enqueue(
+        push = self.enqueue(
             "LC_INVITE", {"lc_name": "Python Circle"}, {"title": "in-app", "body": "in-app"}
         )
-        self.assertTrue(delay.call_args.kwargs["variant"].startswith("LC_INVITE:"))
-        self.assertNotEqual(delay.call_args.args[3], "in-app")
+        self.assertTrue(push.kwargs["variant"].startswith("LC_INVITE:"))
+        self.assertNotEqual(push.args[3], "in-app")
 
     def test_enqueue_push_falls_back_to_in_app_text_without_variant(self):
-        delay = self.enqueue("LC_INVITE", {}, {"title": "in-app", "body": "in-app text"})
-        self.assertEqual(delay.call_args.args[3:5], ("in-app", "in-app text"))
-        self.assertIsNone(delay.call_args.kwargs["variant"])
+        push = self.enqueue("LC_INVITE", {}, {"title": "in-app", "body": "in-app text"})
+        self.assertEqual(push.args[3:5], ["in-app", "in-app text"])
+        self.assertIsNone(push.kwargs["variant"])
+
+    def test_enqueue_push_sends_a_uuid_entity_id_as_its_string(self):
+        entity = uuid.UUID(int=7)
+        push = self.enqueue("LC_INVITE", {}, {"title": "t", "body": "b"}, entity_id=entity)
+        self.assertEqual(push.args[7]["entity_id"], str(entity))
 
 
 class TaskTests(UnmanagedDbTestCase):

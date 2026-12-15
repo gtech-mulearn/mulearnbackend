@@ -1,5 +1,6 @@
 """safe_enqueue and enqueued tasks without a database (issue 0069): plain JSON arguments, a send
-outside a transaction, dispatch sending a task the broker refused, and replay's checks.
+outside a transaction, dispatch sending a task the broker refused, and replay's checks. And
+send_on_commit (issue 0070), which never stores a task.
 
 After commit, on rollback, the outbox and the relay are in building_blocks/tests/mysql/test_safe_enqueue.py.
 """
@@ -18,7 +19,7 @@ from building_blocks import tasks
 from building_blocks.messaging import dispatch as dispatch_module
 from building_blocks.messaging import enqueue, relay, replay
 from building_blocks.messaging.models import DeadLetter
-from building_blocks.tasks import mu_task, safe_enqueue
+from building_blocks.tasks import mu_task, safe_enqueue, send_on_commit
 
 
 @mu_task("default", idempotent=True, name="enqueue_rules.record")
@@ -118,6 +119,36 @@ def test_a_broker_that_never_answers_fails_the_send_in_seconds_and_the_task_is_s
     assert outcome["seconds"] < relay.LONGEST_SEND_SECONDS + 1
     assert stored == [("enqueue_rules.record", ["u-1"], {})]
     assert outcome["kept"] is None  # the next send connects afresh
+
+
+# ── send_on_commit ──────────────────────────────────────────────────────────
+
+
+def test_send_on_commit_outside_a_transaction_sends_at_once_over_the_bounded_connection(broker):
+    send_on_commit(record, "a-token", ("u", 1), scope={"k": (2,)})
+
+    assert broker.sent == [(["a-token", ["u", 1]], {"scope": {"k": [2]}})]
+    assert broker.options["retry_policy"] == relay.SEND_RETRY_POLICY
+    assert broker.options["connection"].connect_timeout == relay.BROKER_TIMEOUT_SECONDS
+
+
+def test_send_on_commit_raises_the_brokers_refusal_and_stores_nothing(monkeypatch):
+    fake = Broker(refuse=lambda attempt: True)
+    monkeypatch.setattr(record, "apply_async", fake.apply_async)
+    stored = []
+    monkeypatch.setattr(enqueue, "store", lambda name, args, kwargs: stored.append(name) or "e-1")
+
+    with pytest.raises(BrokerError, match="the broker is down"):
+        send_on_commit(record, "a-token")
+
+    assert fake.tries == 1 and fake.sent == [] and stored == []
+
+
+def test_send_on_commit_takes_plain_json_only_and_says_so():
+    message = "send_on_commit(enqueue_rules.record): args[1] is a UUID, which isn't plain JSON."
+
+    with pytest.raises(TypeError, match=re.escape(message)):
+        send_on_commit(record, "a-token", uuid.UUID(int=1))
 
 
 def test_an_enqueued_task_is_an_internal_event_on_the_default_queue():

@@ -40,6 +40,7 @@ from api.dashboard.media_content.image_utils import (
     merge_media_write_payload,
     delete_stale_media,
 )
+from building_blocks.tasks import safe_enqueue
 from mu_celery.media_content_tasks import fetch_and_attach_poster
 from api.notification.service import NotificationService
 from api.notification.types import NotificationType
@@ -274,7 +275,7 @@ class OfficeHoursListCreateAPI(PublicGetMixin, APIView):
         record.save(update_fields=['interest_groups'])
 
         for field, (raw_url, subdir) in pending_urls.items():
-            fetch_and_attach_poster.delay(record.id, raw_url, subdir, field)
+            safe_enqueue(fetch_and_attach_poster, record.id, raw_url, subdir, field)
 
         _notify_new_media_content(record, user_id, link_ids)
 
@@ -370,7 +371,7 @@ class OfficeHoursDetailAPI(PublicGetMixin, APIView):
 
         for field, (raw_url, subdir) in pending_urls.items():
             field_old_path = old_poster if field == 'poster_thumbnail' else None
-            fetch_and_attach_poster.delay(record.id, raw_url, subdir, field, field_old_path)
+            safe_enqueue(fetch_and_attach_poster, record.id, raw_url, subdir, field, field_old_path)
 
         return CustomResponse(
             general_message='Office Hours session updated.',
