@@ -25,6 +25,11 @@ class Subscription:
     consumer: str
     accepts: frozenset[int]
 
+    @property
+    def versions(self) -> str:
+        """The versions it takes, as text: "v1, v2"."""
+        return ", ".join(f"v{version}" for version in sorted(self.accepts))
+
 
 # Short event type -> consumer name -> its subscription.
 _subscriptions: dict[str, dict[str, Subscription]] = {}
@@ -61,6 +66,11 @@ def subscribe(event_cls, accepts=None):
 def subscriptions(event_type: str) -> list[Subscription]:
     """Every subscriber to ``event_type``, whatever versions it accepts, by name."""
     return sorted(_subscriptions.get(event_type, {}).values(), key=lambda subscription: subscription.consumer)
+
+
+def subscription_of(consumer: str, event_type: str) -> Subscription | None:
+    """``consumer``'s subscription to ``event_type``, or None if it has none."""
+    return _subscriptions.get(event_type, {}).get(consumer)
 
 
 def consumers_for(event_type: str, version: int) -> list[str]:

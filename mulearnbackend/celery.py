@@ -21,7 +21,7 @@ TASK_MODULES = sorted(
     if not module.name.startswith("test")
 )
 # Task modules in building_blocks other than building_blocks/tasks.py, which autodiscovery finds.
-BUILDING_BLOCK_TASK_MODULES = ("building_blocks.messaging.dispatch",)
+BUILDING_BLOCK_TASK_MODULES = ("building_blocks.messaging.dispatch", "building_blocks.messaging.retention")
 
 app = Celery("mulearnbackend", include=[*TASK_MODULES, *BUILDING_BLOCK_TASK_MODULES])
 
