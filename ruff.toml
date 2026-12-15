@@ -3,7 +3,7 @@
 # coordinated maintainer change; adding a path here brings it under the checks.
 target-version = "py310"
 line-length = 120
-include = ["building_blocks/**/*.py", "modules/**/*.py", "tests/**/*.py", "scripts/**/*.py"]
+include = ["building_blocks/**/*.py", "modules/**/*.py", "tests/**/*.py", "scripts/**/*.py", "gunicorn.conf.py"]
 # Scripts that existed before ruff. Excluded even when a file is passed explicitly (pre-commit does that).
 extend-exclude = ["scripts/__init__.py", "scripts/add_responses.py", "scripts/annotate_schemas.py"]
 force-exclude = true

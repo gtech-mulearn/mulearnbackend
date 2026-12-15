@@ -1,4 +1,5 @@
 # Checks every pull request: ruff on new-code paths, the import contracts, the unit test tier,
+# gunicorn and nginx with their configs (issue 0033),
 # the legacy suite against its baseline (tests/legacy_baseline.txt), and the MySQL tier.
 # The unit and legacy jobs run on in-memory SQLite (scripts/test.sh). The mysql job runs
 # against a MySQL service container that only the job can reach, with a CI-only password.
@@ -55,6 +56,14 @@ jobs:
         run: |
           cp .env.sample .env
           scripts/test.sh tests/ building_blocks/ modules/
+
+      # gunicorn with gunicorn.conf.py serves /healthz/live on SQLite and stops cleanly on SIGTERM (issue 0033).
+      - name: gunicorn
+        run: scripts/check_gunicorn.sh
+
+      # deploy/nginx/mulearn.conf in the nginx image: app paths cut at 10 s, admin paths given 30 s (issue 0033).
+      - name: nginx
+        run: scripts/check_nginx.sh
 
   legacy:
     name: legacy

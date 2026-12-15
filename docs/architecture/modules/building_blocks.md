@@ -48,6 +48,7 @@ Each package exposes a small API, for example:
 | `config` | `get(name)`, `config_check` |
 | `flags` | `declare`, `is_on` |
 | `health` | `live`, `ready`, `drain` |
+| `request_deadline` | `RequestDeadlineMiddleware`, `remaining()`, `deadline_for(path)`, `RequestDeadlineExceeded`, `ADMIN_PATHS` |
 
 ## Events
 
@@ -91,7 +92,7 @@ Machine callers of the internal API, such as the Discord bot ([ADR-046](../adr/A
 - **The OpenAPI schema** shows an internal view under the service-client scheme alone (`serviceAuth`, `Authorization: Service <name>:<secret>`), since the project's default token scheme gets 401 there. Its `@extend_schema` lists the headers `ACT_AS_PARAMETER` and `DRY_RUN_PARAMETER` (`building_blocks/api/schema.py`).
 - **Request bodies** of module views are `RequestSerializer`s (`building_blocks/api/serializers.py`): an unknown key is ignored and logged, where a legacy serializer refuses it ([07-api-standards.md](../07-api-standards.md#the-compatibility-promise)).
 - **Changes** go through `manage.py service_client create|rotate|disable` (and `list`), each logged with `--by` and `--reason`.
-- **Not built yet:** the `audit_event` row ADR-032 asks for on each client change and each act_as use. Until `building_blocks.audit` exists, the log line is the record. The caller's address comes from DRF's `get_ident`, which trusts `X-Forwarded-For` until `NUM_PROXIES` is set to the measured proxy hop count ([08-auth-and-permissions.md](../08-auth-and-permissions.md#abuse-controls-on-authentication)); until then a caller that varies the header escapes the failed sign-in limit.
+- **Not built yet:** the `audit_event` row ADR-032 asks for on each client change and each act_as use. Until `building_blocks.audit` exists, the log line is the record. The caller's address comes from DRF's `get_ident`, which trusts `X-Forwarded-For` until the `NUM_PROXIES` setting (issue 0033) is set to the measured proxy hop count ([08-auth-and-permissions.md](../08-auth-and-permissions.md#abuse-controls-on-authentication)); until then a caller that varies the header escapes the failed sign-in limit.
 
 ## Outbox relay
 
@@ -168,6 +169,15 @@ def on_karma_awarded(envelope: dict) -> None:
   - `send_activity_push` (recipient ids, push text, the feed fields as strings), from every personal notification once its rows are written, when push is on for its type.
   - `send_email` (the new user's id, muID, email, role and name), from `POST /api/v1/register/`. If the broker refuses it, its outbox row keeps these until the purge, 30 days after it is sent.
   - `onboard_user` (a Discord access token and the user's id), from `GET /api/v1/register/connect-discord/`, with `send_on_commit`.
+
+## Request deadline
+
+Issue 0033, [ADR-006](../adr/ADR-006-gunicorn-gthread-behind-nginx.md): `building_blocks/request_deadline.py`.
+
+- **9 s, or 29 s on the long admin paths.** nginx gives up one second later (10 s, 30 s), so a request never runs on after nginx has answered 504 and the client may have retried. `ADMIN_PATHS` lists the admin routes that may run long (imports, exports, CSV downloads, bulk writes), and `deploy/nginx/mulearn.conf` lists the same ones; `tests/test_serving_config.py` fails when the two lists or the timeouts drift apart, or when a path matches no route.
+- **Only reads are cut short.** For the rest of the request each `SELECT` sent to MySQL carries the time left as a `MAX_EXECUTION_TIME` hint, and one that would start after the deadline isn't sent. Either way the request fails with 503 `platform.deadline_exceeded`. Writes always run: stopping one part way through a request that isn't in a transaction would leave half its work behind.
+- **Off until `REQUEST_DEADLINES` is on.** It goes on with the gunicorn and nginx cut-over (issues 0045 and 0047). Celery tasks have no request deadline; their limits are in `building_blocks/tasks.py`.
+- **`remaining()`** gives the seconds left in the current request, or `None` outside one.
 
 ## Cut-over steps
 

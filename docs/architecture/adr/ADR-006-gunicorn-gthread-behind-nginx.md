@@ -2,7 +2,7 @@
 
 Status: Accepted (amended on 2026-11-21: threaded workers from day one; supersedes the staging in ADR-025)
 Date: 2026-11-21 (first accepted 2026-11-17)
-Implementation status at dev 7fd66060: not started. `docker-compose.yml` starts `manage.py runserver` and `entrypoint.sh` starts `daphne`; `CONN_MAX_AGE` is 0.
+Implementation status at dev 7fd66060: not started. `docker-compose.yml` starts `manage.py runserver` and `entrypoint.sh` starts `daphne`; `CONN_MAX_AGE` is 0. Since 2026-12-15 (issue 0033) the configuration is in the repository and checked in CI: `gunicorn.conf.py`, `deploy/nginx/mulearn.conf`, and the in-app deadline (`building_blocks/request_deadline.py`, off until `REQUEST_DEADLINES` is on). No environment runs them yet (issues 0045 and 0047).
 
 ## Context
 
