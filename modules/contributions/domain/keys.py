@@ -3,8 +3,9 @@
 karma_ledger_entry is UNIQUE on (source, source_ref), and both columns are ASCII with a binary
 collation, so keys never fold case or accents. Every key comes from this module:
 
-- a submission's first award reuses its channel reference, for example "discord:<message_id>";
-  a re-award after a reversal is the next generation, "<reference>#<n>";
+- a submission's first award reuses its channel reference, for example
+  "discord:<message id>:<task id>"; a re-award after a reversal is the next generation,
+  "<reference>#<n>";
 - a reversal is "reversal:<entry_id>", so an entry is reversed at most once;
 - a system award with no submission is "<kind>:<ref>", for example "kal:<id>" or "lc:<kind>:<id>".
 
@@ -21,10 +22,13 @@ MAX_KEY_LENGTH = 191  # karma_ledger_entry.source_ref
 MAX_SUBMISSION_REF_LENGTH = MAX_KEY_LENGTH - 11
 
 REVERSAL_PREFIX = "reversal"
+DISCORD = "discord"
 # A source or a system key's kind: lowercase letters, digits and underscores.
 _WORD = re.compile(r"[a-z][a-z0-9_]*")
 # Printable ASCII without spaces. "#" is reserved for the generation suffix and ":" separates parts.
 _PART = re.compile(r"[!-~]+")
+# A Discord id is a snowflake, a positive 64-bit integer: at most 20 digits, no leading zero.
+_SNOWFLAKE = re.compile(r"[1-9][0-9]{0,19}")
 
 
 def _invalid(why: str) -> InvalidSourceRef:
@@ -53,6 +57,26 @@ def check_submission_ref(source: str, source_ref: str) -> None:
     prefix = f"{source}:"
     if not source_ref.startswith(prefix) or source_ref == prefix:
         raise _invalid(f'it must be "{prefix}<id>"')
+
+
+def is_snowflake(value) -> bool:
+    """True if ``value`` is a Discord id: digits only, at most 20, no leading zero."""
+    return isinstance(value, str) and _SNOWFLAKE.fullmatch(value) is not None
+
+
+def discord_ref(message_id: str, task_id: str) -> str:
+    """A Discord submission's reference: "discord:<message id>:<task id>".
+
+    One message can submit several tasks, which the bot calls a skip-level submission, so the
+    message alone isn't a key: each task a message submits is a submission of its own (decision of
+    2026-12-15)."""
+    if not is_snowflake(message_id):
+        raise _invalid(f"the Discord message id {message_id!r} isn't a snowflake")
+    if not (isinstance(task_id, str) and _PART.fullmatch(task_id)) or "#" in task_id or ":" in task_id:
+        raise _invalid(f'the task id {task_id!r} must be printable ASCII without spaces, "#" or ":"')
+    source_ref = f"{DISCORD}:{message_id}:{task_id}"
+    check_submission_ref(DISCORD, source_ref)
+    return source_ref
 
 
 def award_key(source_ref: str, generation: int) -> str:

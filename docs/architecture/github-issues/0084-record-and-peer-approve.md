@@ -24,7 +24,7 @@ Every channel (dashboard, app, Discord, partners) records submissions the same w
 1. Add these commands in `modules/contributions/services/commands.py`, each `@command(owner="contributions")`:
    - `record_submission(*, principal, task_id, source, source_ref, proof) -> SubmissionResult`. It requires `contributions.record_submission`. It is idempotent on `(source, source_ref)`: a replay returns the existing submission with `created=False`. It publishes `SubmissionRecorded` (v1).
    - `peer_approve(*, principal, submission_id) -> SubmissionResult`. It requires `contributions.peer_approve`, refuses self-approval, and locks the submission row.
-2. Register the policies in `modules/contributions/policies.py`. Any verified learner may record their own submission; peer approval is any verified learner other than the owner.
+2. Register the policies in `modules/contributions/policies.py`. Any member may record their own submission; peer approval is any member other than the owner. A member is an active user: every active user holds a global, verified `Mulearner` grant (`building_blocks/authz/core.py`, decision of 2026-12-15).
 3. Export both from `public.py`, with their DTOs and events in `contracts.py`.
 4. Add service tests (SQLite) and MySQL-tier tests for the replay behaviour.
 

@@ -19,12 +19,12 @@ With the writers moved and the backfill tooling ready, the ledger is turned on i
 
 - Maintainer-only: it needs production access.
 - Issues 0094, 0096, 0097, 0098, 0099 and 0100 must be merged.
-- If the bot still appraises, step 1 leaves the submissions it decides afterwards marked pending: see the open question about them in `docs/architecture/modules/contributions.md`.
+- The bot must already appraise through the internal API (issue 0091 and the cut-over epic). Step 1 runs only after its appraisal switch, so no submission it decides is left marked pending (decision of 2026-12-15, `docs/architecture/modules/contributions.md`, Decisions).
 
 ## What to do
 
 1. Off-peak, run `contributions_classify --dry-run` on production, then for real. Review collisions.
-2. Run `contributions_backfill --dry-run`, then for real, with the load threshold set. Review negative opening entries.
+2. Run `contributions_backfill --dry-run`, then for real, with the load threshold set. Correct the wallets of the users it holds for review, then run it again for them.
 3. Turn `contributions.ledger_writes` on for 10% of users. Watch reconciliation for 3 days, then turn it on for 100%.
 4. Record every count and every drift explanation on the issue.
 

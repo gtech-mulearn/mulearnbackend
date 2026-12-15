@@ -19,7 +19,7 @@ Appraisal is the step that awards karma. It must award exactly once per approval
 
 - Issue 0084 must be merged.
 - Issue 0016 must also be merged.
-- Settle the open question about submissions the bot decides after they are classified (`docs/architecture/modules/contributions.md`, Open questions): until the bot's appraisal switch, `status` can say `submitted` for a submission the bot has already approved.
+- Until the bot's appraisal switch, `status` can say `submitted` for a submission the bot has already approved. Decided on 2026-12-15 (`docs/architecture/modules/contributions.md`, Decisions): `appraise` refuses, under its row lock, a submission whose `status` waits but whose `appraiser_approved` is TRUE, as `peer_approve` does, and `appraisal_queue` leaves such submissions out.
 
 ## What to do
 

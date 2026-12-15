@@ -13,7 +13,8 @@
 models = [
     # task_list, owned by learning: a task's karma, interest group and organization (issue 0081).
     "modules/contributions/data/task_snapshot.py::TaskRow",
-    # user_role_link and role, owned by identity_access: the grants principal_of() loads (issue 0027).
+    # user, user_role_link and role, owned by identity_access: the grants principal_of() loads (issue 0027).
+    "building_blocks/authz/models.py::UserRow",
     "building_blocks/authz/models.py::RoleLinkRow",
     "building_blocks/authz/models.py::RoleRow",
 ]

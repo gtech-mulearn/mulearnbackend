@@ -22,7 +22,7 @@ Existing karma rows have no source reference or status, so they can't take part 
 ## What to do
 
 1. Create `modules/contributions/management/commands/contributions_classify.py`, with `--batch 5000`, `--after-id`, `--max-batches` and `--dry-run` (the default). For each existing `karma_activity_log` row, it sets:
-   - `source` and `source_ref`: `discord` / `discord:<task_message_id>` when `task_message_id` is set; otherwise `legacy` / `kal:<id>`;
+   - `source` and `source_ref`: `discord` / `discord:<task_message_id>:<task_id>` when `task_message_id` is a Discord message (keyed by task as well, decision of 2026-12-15); otherwise `legacy` / `kal:<id>`;
    - `status`, from `peer_approved` and `appraiser_approved`;
    - `award_generation` = 1 for approved rows.
 2. Don't classify rows whose `source_ref` would collide with another row's. Report them instead.

@@ -38,6 +38,7 @@ Grant(role="Enabler",     scope_type="campus",       scope_id="c-9f3e", status="
 - **Scope types** are `global`, `state`, `district`, `campus`, `ig`, `lc` and `chapter_path`.
 - **A chapter grant covers its subtree:** a grant on `IN/KL` covers `IN/KL/EKM/c-1a2b` ([ADR-028](adr/ADR-028-chapter-materialised-paths.md)).
 - **Only verified grants authorize.** A pending grant is shown to the user as pending and allows nothing.
+- **Every member holds `Mulearner`.** An active user, neither suspended nor deleted, holds a global, verified `Mulearner` grant whether or not a role link gives it to them, so a policy for what any member may do checks for it. A suspended or deleted user holds no grant at all (decision of 2026-12-15).
 - **Every role is classified in the role catalogue** as privileged or not. A privileged role takes effect only after it is verified.
 
 ## How a decision is made

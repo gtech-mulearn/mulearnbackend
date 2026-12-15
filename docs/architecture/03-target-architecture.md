@@ -255,7 +255,7 @@ flowchart LR
 | Scope | What a grant applies to: `global`, `state`, `district`, `campus`, `ig`, `lc` or a chapter path | new |
 | Task | A published piece of work that can earn karma; its public key is a hashtag | `task_list` |
 | Submission | One claim of proof of work against a task, from any channel | `karma_activity_log` |
-| Source, source ref | Where a submission or entry came from, and its idempotency key, such as `discord:<message_id>` | new columns |
+| Source, source ref | Where a submission or entry came from, and its idempotency key, such as `discord:<message id>:<task id>` | new columns |
 | Appraisal | The final decision on a submission: approve (award) or reject | `appraiser_approved` |
 | Award, reversal, penalty, adjustment | Ledger entry types | new `karma_ledger_entry` |
 | Period | A business period with IST bounds; the ledger stores the IST month | new `building_blocks/clock` |

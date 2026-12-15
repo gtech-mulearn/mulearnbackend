@@ -86,7 +86,7 @@ It is reconsidered only when all external writers are behind the API, a measured
 | `opening` | One per user: the migrated starting balance |
 
 **Keys:**
-- A submission's key is its channel reference, for example `discord:<message_id>`.
+- A submission's key is its channel reference, for example `discord:<message id>:<task id>`: one Discord message can submit several tasks.
 - A re-award after a reversal is the next generation, `<key>#<n>`.
 - A reversal is keyed `reversal:<entry_id>`.
 - Keys are never per actor, so two appraisers can't create two awards.

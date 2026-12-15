@@ -1,13 +1,30 @@
-"""Read-only mappings of role links, which principal_of() reads grants from (issue 0027).
+"""Read-only mappings of the rows principal_of() reads grants from (issue 0027): a user's standing
+and their role links.
 
-identity_access will own user_role_link and role, and offer grants through its public.py (Phase 5).
-Until then building_blocks reads the columns it needs and never writes: both models are listed under
-[reads] in tests/architecture/allowlists/legacy_writers.toml.
+identity_access will own user, user_role_link and role, and offer grants through its public.py
+(Phase 5). Until then building_blocks reads the columns it needs and never writes: every model here
+is listed under [reads] in tests/architecture/allowlists/legacy_writers.toml.
 """
 
 from django.db import models
 
 from building_blocks.persistence.read_only import ReadOnlyModel
+
+
+class UserRow(ReadOnlyModel):
+    """A user's standing. Only an active user holds grants: one neither suspended nor deleted.
+
+    Suspended means either suspension column is set, as for the legacy ActiveUserManager
+    (db/managers/user_manager.py)."""
+
+    id = models.CharField(primary_key=True, max_length=36)
+    suspended_at = models.DateTimeField(null=True)
+    suspended_by = models.CharField(max_length=36, null=True)
+    deleted_at = models.DateTimeField(null=True)
+
+    class Meta:
+        managed = False
+        db_table = "user"
 
 
 class RoleRow(ReadOnlyModel):

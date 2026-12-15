@@ -2,9 +2,22 @@
 
 from dataclasses import dataclass
 
-from building_blocks.authz.core import GLOBAL_SCOPE, IG_SCOPE, Principal, policy, scope_covers
+from building_blocks.authz.core import GLOBAL_SCOPE, IG_SCOPE, MEMBER, Principal, policy, scope_covers
 
 APPRAISER = "Appraiser"  # the role's title (utils.types.RoleType.APPRAISER)
+
+
+@policy("contributions.record_submission")
+def can_record_submission(grant, resource=None) -> bool:
+    """Any member records their own submissions: every active user holds MEMBER (authz.core)."""
+    return grant.role == MEMBER and grant.scope_type == GLOBAL_SCOPE
+
+
+@policy("contributions.peer_approve")
+def can_peer_approve(grant, submission=None) -> bool:
+    """Any member peer-approves another member's submission. The command refuses their own
+    (SelfApprovalNotAllowed), whatever their grants."""
+    return grant.role == MEMBER and grant.scope_type == GLOBAL_SCOPE
 
 
 @policy("contributions.appraise")

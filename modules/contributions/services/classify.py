@@ -13,9 +13,9 @@ A second run therefore writes nothing.
 
 A row is left unclassified, and reported, when its reference:
 
-- collides: another row has, or would get, the same (source, source_ref), which is UNIQUE. One
-  Discord message has several rows when the bot records a skip-level submission (a row per task)
-  or recorded the message twice;
+- collides: another row has, or would get, the same (source, source_ref), which is UNIQUE. That
+  happens when the bot recorded one message twice for the same task. A skip-level submission's
+  rows, one per task of one message, have a reference each and don't collide;
 - is invalid: the row's id can't make a key.
 """
 
@@ -29,6 +29,7 @@ from django.db import transaction
 from modules.contributions.data.models import KarmaActivityLogRow
 from modules.contributions.domain import legacy
 from modules.contributions.domain.errors import InvalidSourceRef
+from modules.contributions.domain.keys import discord_ref
 
 WRITTEN = ("source", "source_ref", "status", "award_generation")
 # Rows per UPDATE: bulk_update() matches each row in a CASE, so smaller statements stay cheap.
@@ -52,11 +53,8 @@ class Collision:
 
     @property
     def kind(self) -> str:
-        if len(self.users) > 1:
-            return "different users"
-        if len(self.tasks) > 1:
-            return "one user, different tasks"
-        return "duplicate rows"
+        # A reference names its task, so every row of a collision is for one task.
+        return "different users" if len(self.users) > 1 else "duplicate rows"
 
 
 @dataclass
@@ -127,6 +125,7 @@ def _classify_batch(rows: list[KarmaActivityLogRow], report: Report, *, write: b
             found = legacy.classify(
                 row_id=row.id,
                 task_message_id=row.task_message_id,
+                task_id=row.task_id,
                 peer_approved=row.peer_approved,
                 appraiser_approved=row.appraiser_approved,
                 karma=row.karma,
@@ -163,17 +162,25 @@ def _holders(found: list[legacy.Classification]) -> dict[tuple[str, str], dict[s
     """For each reference, every row (id -> (user id, task id)) that has it or would get it."""
     holders: dict[tuple[str, str], dict[str, tuple[str, str]]] = defaultdict(dict)
 
-    # Every row recorded from one of the batch's messages would get that message's reference. The
-    # column folds case and accents, so the match is made again here on the exact message id.
-    message_ids = {each.source_ref.partition(":")[2] for each in found if each.source == legacy.DISCORD}
+    # Every row recorded from one of the batch's messages for the same task would get the same
+    # reference. The column folds case and accents, so the match is made again here on the exact
+    # message id, and the reference rebuilt from it.
+    wanted = {each.source_ref for each in found if each.source == legacy.DISCORD}
+    message_ids = {source_ref.split(":")[1] for source_ref in wanted}
     if message_ids:
         rows = KarmaActivityLogRow.objects.filter(task_message_id__in=message_ids)
         for row_id, task_message_id, user_id, task_id in rows.values_list(
             "id", "task_message_id", "user_id", "task_id"
         ):
             message_id = legacy.discord_message_id(task_message_id)
-            if message_id in message_ids:
-                holders[(legacy.DISCORD, f"{legacy.DISCORD}:{message_id}")][row_id] = (user_id, task_id)
+            if message_id not in message_ids:
+                continue
+            try:
+                source_ref = discord_ref(message_id, task_id)
+            except InvalidSourceRef:
+                continue  # a row that can't make a key is reported as invalid, never a holder
+            if source_ref in wanted:
+                holders[(legacy.DISCORD, source_ref)][row_id] = (user_id, task_id)
 
     # Rows that already have one of the references. source_ref is ascii_bin, which ignores trailing
     # spaces as UNIQUE does, so a stored reference is matched without them.

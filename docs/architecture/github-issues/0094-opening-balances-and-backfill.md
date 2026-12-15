@@ -18,7 +18,7 @@ The ledger must start out equal to today's balances: every user's ledger sum mus
 ## Before you start
 
 - Issues 0085 and 0093 must be merged.
-- Settle the open question about approved rows with no karma (`docs/architecture/modules/contributions.md`, Open questions): an award entry can't have amount 0.
+- Approved rows with karma 0 get no award entry: an award must be above zero, and karma 0 changes no balance (decision of 2026-12-15, `docs/architecture/modules/contributions.md`, Decisions).
 
 ## What to do
 
@@ -26,7 +26,7 @@ The ledger must start out equal to today's balances: every user's ledger sum mus
    - create one `award` entry per classified approved row, keyed by its `source_ref`, with the row's karma and its IST period;
    - create one `opening` entry keyed `opening:<user_id>`, equal to `wallet.karma` minus the sum of the backfilled awards, so the ledger sum equals today's balance. Do each user in one transaction that first locks the user's wallet row (`select_for_update`), so a concurrent award can't land between the read and the write.
 2. Before each batch, read `Threads_running`. If it is above the threshold, pause, and after 3 pauses abort cleanly.
-3. Report the users processed, the entries created, and any user with a negative opening entry.
+3. Never write a negative opening entry. A user whose opening entry would be below zero is skipped and listed for review: someone corrects the wallet, and the backfill runs again for that user (decision of 2026-12-15). Report the users processed, the entries created, and every user held for review.
 4. Make it idempotent: a second run creates nothing, because the keys already exist. Drift that appears after a user's opening exists is corrected by a true-up through `adjust` (issue 0086), never by changing the opening.
 
 ## Acceptance criteria

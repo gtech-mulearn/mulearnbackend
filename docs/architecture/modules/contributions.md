@@ -1,6 +1,6 @@
 # `contributions`
 
-**Status:** the module exists (issue 0081) with its models, the submission rules (issues 0082, 0083), the command that classifies existing karma rows (issue 0093), and its queries and the `contributions.appraise` policy (issue 0087). It has no public commands yet, so nothing else writes through it. Its tables are still written by the legacy code listed below, through the legacy `db/` app's models.
+**Status:** the module exists (issue 0081) with its models, the submission rules (issues 0082, 0083), the command that classifies existing karma rows (issue 0093), its queries and the `contributions.appraise` policy (issue 0087), and its first commands, `record_submission` and `peer_approve` (issue 0084). No endpoint calls the commands yet, so its tables are still written by the legacy code listed below, through the legacy `db/` app's models.
 
 ## Models
 
@@ -65,20 +65,29 @@ stateDiagram-v2
 - **A rejection is final.** Generations count awards, so a rejection leaves the generation where it was, and an approval delayed past a rejection couldn't be told from a change of mind. Undoing a rejection would need its own transition, such as an admin reopening the submission.
 - **A peer approval** only advises the appraiser, and only before the appraiser decides.
 
+## Commands
+
+`services/commands.py`. Each is a `@command`: one transaction, which takes its locks in the order above and publishes its event through the outbox. Each calls `require()` before it reads what it would change, and a replay writes and publishes nothing and returns `created=False`.
+
+- **`record_submission`** needs `contributions.record_submission`, which every member holds (see *Decisions*). It is idempotent on `(source, source_ref)`: the same reference again returns its submission if it is the same member's submission of the same task, and is refused (`contributions.source_ref_taken`) otherwise. A submission starts `submitted` with karma 0, as the bot records one; its karma is set when it is approved. A Discord reference must name its message and the task submitted, and the message id goes in `task_message_id`. A task that is inactive, deleted or unknown takes no submission (`contributions.task_not_available`), and its id must match exactly: `task_list.id` folds case, a reference doesn't. A proof is an http or https link of at most 500 characters, or none. Two requests that race on one reference end with one submission: the loser's insert hits the UNIQUE key, and a locking read returns the winner's row.
+- **`peer_approve`** needs `contributions.peer_approve`, which every member holds, and refuses one's own submission. It locks the submission row first.
+- **The legacy flags stay in step.** Until the legacy readers move, the dashboard and the bot read a submission's state from `peer_approved` and `appraiser_approved`, so a command that changes `status` writes them too: a peer approval sets `peer_approved` TRUE and `peer_approved_by`.
+- **No command decides what the bot decided.** A submission whose `status` waits but whose `appraiser_approved` is TRUE was approved by the bot after it was classified. Commands refuse to change it (`contributions.invalid_transition`), after the state machine's own checks, and an unclassified row (`status` NULL) too: the bot still decides those.
+
 ## Classifying the existing rows
 
 `manage.py contributions_classify` (issue 0093) gives each `karma_activity_log` row that has no `source` its `source`, `source_ref`, `status` and `award_generation`: the first step of the backfill (issue 0094). `domain/legacy.py` holds the mapping and `services/classify.py` the batches.
 
-- **Reference.** A row the Discord bot recorded is `discord` / `discord:<message id>`. Every other row is `legacy` / `kal:<id>`, the key issue 0095's `add_karma` gives it in the ledger. `task_message_id` counts as a message only when it is a Discord snowflake. `add_karma` writes `none`, learning circles write `AUTO_APPROVED`, intern karma writes the intern task's id, and the bot's retired flagging karma wrote `fl-<message id>`.
+- **Reference.** A row the Discord bot recorded is `discord` / `discord:<message id>:<task id>`: the bot records a skip-level submission as a row per task of one message, and each is a submission of its own. Every other row is `legacy` / `kal:<id>`, the key issue 0095's `add_karma` gives it in the ledger. `task_message_id` counts as a message only when it is a Discord snowflake. `add_karma` writes `none`, learning circles write `AUTO_APPROVED`, intern karma writes the intern task's id, and the bot's retired flagging karma wrote `fl-<message id>`.
 - **Status.** The legacy flags are tri-state, and only TRUE is a decision. `appraiser_approved` TRUE is `approved` (generation 1), or `rejected` when the karma is negative: that is the bot's negative-karma penalty, which awarded nothing and is never reopened. Otherwise the row waits: `peer_approved` after a peer's approval, else `submitted`. A peer's red flag (`peer_approved` FALSE) can be taken off, and the moderators' dashboard counts `appraiser_approved` FALSE as pending, so FALSE waits too.
-- **Collisions are reported, never written.** `(source, source_ref)` is UNIQUE, and one Discord message has several rows when the bot records a skip-level submission (a row per task) or recorded the message twice. All of a colliding message's rows stay unclassified, and the report groups them by kind.
+- **Collisions are reported, never written.** `(source, source_ref)` is UNIQUE, and one message has two rows for one task when the bot recorded it twice. All the rows of a colliding reference stay unclassified, and the report groups them by kind: duplicate rows of one member, or rows of different members.
 - **A dry run by default** (`--no-dry-run` writes). Rows are read in id order, `--batch` at a time (5,000; at most 10,000). Each batch is one transaction that locks its rows and commits before the next, and each prints the id to resume after (`--after-id`). A classified row is never changed again, because from then on the state machine owns it, so a second run writes nothing.
 
 ## Public API (public.py)
 
 | Commands | Queries |
 |---|---|
-| `record_submission(principal, task, source, source_ref, proof)` | `get_balance(user_id)`, `get_balances(user_ids)` |
+| `record_submission(principal, task_id, source, source_ref, proof)` | `get_balance(user_id)`, `get_balances(user_ids)` |
 | `peer_approve(principal, submission_id)` | `ledger_balance(user_id)` |
 | `appraise(principal, submission_id, expected_generation)` | `list_entries(user_id, cursor, limit)` |
 | `reverse_award(principal, entry_id, reason)` | `appraisal_queue(principal, cursor, limit)` |
@@ -86,7 +95,7 @@ stateDiagram-v2
 | `adjust(principal, user_id, amount, reason)` | `task_id_for_hashtag(hashtag)` |
 | `award_direct(source, source_ref, user_id, amount)` (system sources) | |
 
-DTOs and events are defined in `contracts.py`. The queries exist (issue 0087, `selectors/`); the commands don't yet.
+DTOs and events are defined in `contracts.py`. The queries exist (issue 0087, `selectors/`), and so do `record_submission` and `peer_approve` (issue 0084); the other commands come with issues 0085 and 0086.
 
 - **Pages** hold 1 to 100 rows, keyset-paginated, and each query runs the same number of statements at any page size. A cursor is a public reference: `list_entries` pages by the last entry's `entry_uuid` (the row's number never leaves the module), and `appraisal_queue` by the last submission's id. A cursor must be one the caller could have been given, one of their own entries or a submission in their appraisal scope that isn't theirs; any other is refused (`validation_error`).
 - **`appraisal_queue`** lists `submitted` and `peer_approved` submissions oldest first, never the appraiser's own. Its scope is `contributions.appraise` (`policies.py`): a verified global Appraiser grant covers every submission, an interest-group one the submissions for its group's tasks. Each status is read on its own along `idx_karma_activity_log_status_created`, so MySQL stops at the page size instead of sorting every pending row.
@@ -97,7 +106,7 @@ DTOs and events are defined in `contracts.py`. The queries exist (issue 0087, `s
 
 | Publishes (v1) | Consumes (v1) |
 |---|---|
-| `contributions.submission_recorded`, `submission_approved`, `submission_rejected` | `rewards.voucher_redeemed` → `award_direct(voucher:<id>)` |
+| `contributions.submission_recorded`, `submission_peer_approved`, `submission_approved`, `submission_rejected` | `rewards.voucher_redeemed` → `award_direct(voucher:<id>)` |
 | `contributions.karma_awarded`, `karma_reversed`, `karma_penalized`, `karma_adjusted` | `communities.learning_circle_meeting_reported` → `award_direct(lc:<kind>:<id>)` |
 | `task.verified` (integration event for `mucoin-service`, [ADR-054](../adr/ADR-054-mucoin-external-consumer.md)) | `interns.intern_work_approved` → `award_direct(intern:<ref>)` |
 | | `people.social_link_verified` → `award_direct(social:<link_id>)` |
@@ -143,10 +152,12 @@ DTOs and events are defined in `contracts.py`. The queries exist (issue 0087, `s
 - Characterization tests for every legacy writer before it moves (issues 0095–0099).
 - The reconciliation report is empty for backend sources for 14 days before ledger writes go to 100%.
 
-## Open questions
+## Decisions
 
-- How existing negative wallets are represented in opening balances (decided before issue 0094 runs on production).
-- The Discord submission key: message id + action + actor is the proposal; confirm it before the bot switches.
-- The rows of a skip-level submission share one message, so `discord:<message id>` can't key them one by one: the classifier leaves them unclassified (issue 0093), and the backfill counts their karma in the opening entry. Decide their key, and the key of a skip-level submission made through `record_submission`, before the bot switches.
-- Submissions the bot decides after they are classified. Until the bot's appraisal switch, the bot sets `peer_approved` and `appraiser_approved` itself and never `status`, and the classifier never revisits a classified row. So a submission the bot approves after issue 0104 runs `contributions_classify` stays `submitted`: `appraisal_queue` keeps listing it, `submission_status` reports it pending, the backfill (issue 0094) counts its karma in the opening entry, and issue 0085's `appraise` would award it a second time. Decide before issue 0085 merges or 0104 classifies while the bot still appraises: classify only after the bot's appraisal switch, or have `appraise` refuse, under its row lock, a submission whose `appraiser_approved` is TRUE, and the queue leave it out.
-- Approved rows with no karma. The classifier makes `appraiser_approved` TRUE with karma 0 `approved` at generation 1, but an award must be above zero (`award_amount`), so issue 0094 can't write that row's award entry, and a reversal would find none. Decide before issue 0094: leave the row without an award entry, or classify it otherwise. How many production rows have it is unknown; the dev copy has none.
+The owner's decisions of 2026-12-15, which settled the open questions about the cut-over.
+
+- **Every member holds MEMBER.** An active user, neither suspended nor deleted, holds a global, verified `Mulearner` grant, whether or not a link gives it to them (`building_blocks/authz/core.py`). It is how "any member" is written in a policy: `contributions.record_submission` and `contributions.peer_approve` check for it. A suspended or deleted user holds no grant at all.
+- **A Discord submission is keyed by message and task,** `discord:<message id>:<task id>` (`keys.discord_ref`). A skip-level submission is a submission per task, recorded and imported one by one.
+- **What the bot decides after classification is never decided again.** Two rules. Issue 0104 runs `contributions_classify` only after the bot's appraisal switch, so no submission is left waiting in `status` after the bot decided it. And until then, no command changes a submission whose `status` waits but whose `appraiser_approved` is TRUE, and `appraisal_queue` leaves it out (issue 0085), so `appraise` can't award it twice.
+- **An approval with karma 0 has no award entry.** The classifier keeps such a row `approved` at generation 1, and the backfill (issue 0094) writes no award for it: an award must be above zero, and karma 0 changes no balance. A reversal of it finds no entry and changes nothing.
+- **A negative opening entry is held for review.** When a user's opening entry would be below zero (their wallet is negative, or the awards found add up to more than it), the backfill skips the user and lists them. Someone corrects the wallet, and the backfill runs again for them.
