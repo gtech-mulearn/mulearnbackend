@@ -1,0 +1,25 @@
+{
+  "code": "ok",
+  "hasError": false,
+  "message": {
+    "general": []
+  },
+  "requestId": "<request-id>",
+  "response": [
+    {
+      "full_name": "Board First",
+      "institution": "Board College",
+      "muid": "board-first@mulearn",
+      "profile_pic": null,
+      "total_karma": 300
+    },
+    {
+      "full_name": "Board Second",
+      "institution": "Board College",
+      "muid": "board-second@mulearn",
+      "profile_pic": null,
+      "total_karma": 200
+    }
+  ],
+  "statusCode": 200
+}

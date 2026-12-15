@@ -1,0 +1,13 @@
+{
+  "code": "domain_error",
+  "hasError": true,
+  "message": {
+    "general": [],
+    "nickname": [
+      "Unknown field."
+    ]
+  },
+  "requestId": "<request-id>",
+  "response": {},
+  "statusCode": 400
+}

@@ -1,0 +1,15 @@
+{
+  "code": "domain_error",
+  "hasError": true,
+  "message": {
+    "general": [],
+    "user": {
+      "email": [
+        "user with this email already exists."
+      ]
+    }
+  },
+  "requestId": "<request-id>",
+  "response": {},
+  "statusCode": 400
+}

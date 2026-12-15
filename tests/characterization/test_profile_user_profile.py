@@ -1,5 +1,8 @@
 """GET /api/v1/dashboard/profile/user-profile/, as it behaves today (issue 0025's example route)."""
 
+import uuid
+from types import SimpleNamespace
+
 import pytest
 from rest_framework.test import APIClient
 
@@ -39,3 +42,15 @@ def test_with_an_expired_token_the_profile_is_refused(make_user, golden):
     # An expired token is refused like a missing one: HTTP 403, statusCode 1000, no "response" key.
     assert response.status_code == 403
     golden(response, "profile_user_profile_expired_token")
+
+
+def test_a_token_for_a_user_that_no_longer_exists():
+    gone = SimpleNamespace(id=uuid.uuid4(), muid="gone-person@mulearn")
+    client = APIClient(raise_request_exception=False)
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {mint_token(gone, ['Student'])}")
+
+    response = client.get(URL)
+
+    # Today the view's User.objects.get() raises DoesNotExist, which nothing catches: a 500.
+    # Pinned so a change to it is a decision, not an accident of the upgrade.
+    assert response.status_code == 500

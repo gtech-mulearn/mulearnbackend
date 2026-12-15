@@ -9,7 +9,8 @@ import uuid
 import factory
 from django.conf import settings
 
-from db.task import Wallet
+from db.organization import Organization, UserOrganizationLink
+from db.task import InterestGroup, TaskList, TaskType, Wallet
 from db.user import Role, User, UserRoleLink
 
 
@@ -57,3 +58,62 @@ class UserRoleLinkFactory(factory.django.DjangoModelFactory):
     role = factory.SubFactory(RoleFactory)
     verified = True
     created_by_id = factory.LazyFunction(system_user_id)
+
+
+class OrganizationFactory(factory.django.DjangoModelFactory):
+    class Meta:
+        model = Organization
+
+    id = factory.LazyFunction(lambda: str(uuid.uuid4()))
+    title = factory.Sequence(lambda n: f"Characterization College {n}")
+    code = factory.Sequence(lambda n: f"CHC{n}")
+    org_type = "College"
+    created_by_id = factory.LazyFunction(system_user_id)
+    updated_by_id = factory.LazyFunction(system_user_id)
+
+
+class UserOrganizationLinkFactory(factory.django.DjangoModelFactory):
+    class Meta:
+        model = UserOrganizationLink
+
+    id = factory.LazyFunction(lambda: str(uuid.uuid4()))
+    user = factory.SubFactory(UserFactory)
+    org = factory.SubFactory(OrganizationFactory)
+    verified = True
+    created_by_id = factory.LazyFunction(system_user_id)
+
+
+class InterestGroupFactory(factory.django.DjangoModelFactory):
+    class Meta:
+        model = InterestGroup
+
+    id = factory.LazyFunction(lambda: str(uuid.uuid4()))
+    name = factory.Sequence(lambda n: f"Characterization IG {n}")
+    code = factory.Sequence(lambda n: f"CIG{n}")
+    status = "active"
+    created_by_id = factory.LazyFunction(system_user_id)
+    updated_by_id = factory.LazyFunction(system_user_id)
+
+
+class TaskTypeFactory(factory.django.DjangoModelFactory):
+    class Meta:
+        model = TaskType
+        django_get_or_create = ("title",)
+
+    id = factory.LazyFunction(lambda: str(uuid.uuid4()))
+    title = "General"
+    created_by_id = factory.LazyFunction(system_user_id)
+    updated_by_id = factory.LazyFunction(system_user_id)
+
+
+class TaskListFactory(factory.django.DjangoModelFactory):
+    class Meta:
+        model = TaskList
+
+    id = factory.LazyFunction(lambda: str(uuid.uuid4()))
+    hashtag = factory.Sequence(lambda n: f"#characterization-task-{n}")
+    title = factory.Sequence(lambda n: f"Characterization Task {n}")
+    karma = 50
+    type = factory.SubFactory(TaskTypeFactory)
+    created_by_id = factory.LazyFunction(system_user_id)
+    updated_by_id = factory.LazyFunction(system_user_id)

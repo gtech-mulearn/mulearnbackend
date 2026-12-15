@@ -1,0 +1,32 @@
+{
+  "code": "ok",
+  "hasError": false,
+  "message": {
+    "general": []
+  },
+  "requestId": "<request-id>",
+  "response": {
+    "become_expert": [],
+    "events": [],
+    "start_journey": [
+      {
+        "channel": null,
+        "company_name": null,
+        "completed": false,
+        "description": "Anyone can do this.",
+        "discord_id": null,
+        "event": null,
+        "event_id": null,
+        "hashtag": "#characterization-open",
+        "id": "<uuid>",
+        "ig": null,
+        "karma": 40,
+        "level": null,
+        "title": "Open Task",
+        "type": "General",
+        "variable_karma": false
+      }
+    ]
+  },
+  "statusCode": 200
+}

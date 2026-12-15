@@ -1,0 +1,12 @@
+{
+  "code": "domain_error",
+  "hasError": true,
+  "message": {
+    "general": [
+      "You do not have permission to view this Interest Group"
+    ]
+  },
+  "requestId": "<request-id>",
+  "response": {},
+  "statusCode": 400
+}
