@@ -485,15 +485,50 @@ def test_auth_proxy_timeout_message_unchanged():
     assert response.data["message"]["general"] == ["Authentication server timeout"]
 
 
-def test_event_image_fetch_hides_connection_details():
+def _logged_hidden_errors(caplog):
+    return [r for r in caplog.records if r.getMessage().startswith("hidden_error")]
+
+
+@pytest.mark.parametrize("exc", [
+    requests.ConnectionError(SECRET_TEXT),
+    requests.Timeout(SECRET_TEXT),
+    requests.exceptions.SSLError(SECRET_TEXT),
+], ids=lambda e: type(e).__name__)
+def test_event_image_fetch_hides_but_logs_connection_details(caplog, exc):
     from api.dashboard.events import event_image_utils
 
-    with mock.patch.object(event_image_utils, "_url_is_safe_for_fetch", return_value=True), \
-            mock.patch.object(event_image_utils.requests.Session, "get",
-                              side_effect=requests.ConnectionError(SECRET_TEXT)):
+    with caplog.at_level(logging.ERROR, logger="utils.exception"), \
+            mock.patch.object(event_image_utils, "_url_is_safe_for_fetch", return_value=True), \
+            mock.patch.object(event_image_utils.requests.Session, "get", side_effect=exc):
         path, error = event_image_utils.fetch_event_image_from_url("https://example.com/a.png", "cover")
     assert path is None
     assert error == "Failed to download image: connection error"
+    logged = _logged_hidden_errors(caplog)
+    assert len(logged) == 1
+    assert "event_image_fetch" in logged[0].getMessage()
+    assert logged[0].exc_info[1] is exc  # the details are kept server-side
+
+
+@pytest.mark.parametrize("exc,message,where", [
+    (requests.ConnectionError(SECRET_TEXT), "URL is not allowed",
+     "media_image_fetch_blocked_or_unreachable"),
+    (requests.Timeout(SECRET_TEXT), "Failed to download image: connection error",
+     "media_image_fetch"),
+], ids=["connection-or-blocked", "timeout"])
+def test_media_image_fetch_keeps_messages_and_logs_details(caplog, exc, message, where):
+    from api.dashboard.media_content import image_utils
+
+    with caplog.at_level(logging.ERROR, logger="utils.exception"), \
+            mock.patch.object(image_utils, "_url_is_safe_for_fetch", return_value=True), \
+            mock.patch.object(image_utils.requests.Session, "get", side_effect=exc):
+        path, error = image_utils.fetch_image_from_url("https://example.com/a.png", "posters")
+    assert path is None
+    assert error == message
+    assert SECRET_TEXT not in error
+    logged = _logged_hidden_errors(caplog)
+    assert len(logged) == 1
+    assert f"where={where}" in logged[0].getMessage()
+    assert logged[0].exc_info[1] is exc
 
 
 def test_user_delete_hides_unexpected_errors(admin_user):
