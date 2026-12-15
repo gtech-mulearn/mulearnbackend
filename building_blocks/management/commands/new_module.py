@@ -50,6 +50,9 @@ DOCSTRINGS = {
     "contracts.py": "Every DTO and every versioned event of this module is defined here.\n\n"
     "A leaf: it imports only the standard library, building_blocks.messaging.events and domain/values.py.",
     "policies.py": "Authorization: one @policy per action of this module.",
+    "models.py": "Registers this module's models: Django imports an app's models.py at startup.\n\n"
+    "The models live in data/models.py. Import each one here, or the app registry, and so the\n"
+    "parity test, sees it only once something else happens to import it.",
     "tasks.py": "Celery tasks and event consumers: one line each, calling services.",
     "api/views.py": "Thin views: parse the request, call a service or selector, return the envelope.",
     "api/serializers.py": "Request and response shapes for this module's API.",

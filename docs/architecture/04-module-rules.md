@@ -33,6 +33,7 @@ modules/<m>/
 │                    types from here. A leaf: stdlib, building_blocks.messaging.events, and this
 │                    module's domain/values.py only.
 ├── policies.py      authorization: one @policy per action.
+├── models.py        imports data/models.py's models, so Django registers them at startup.
 ├── flags.py         feature flags this module declares (optional).
 ├── tasks.py         Celery tasks and event consumers: one line each, calling services.
 ├── api/             views.py (thin), serializers.py (request and response shapes), urls.py
@@ -236,12 +237,12 @@ from modules.contributions.data.models import LedgerEntryRow, WalletRow
 
 class LedgerRepository:
     def append(self, *, user_id: str, entry_type: str, amount: int, source: str, source_ref: str,
-               period: str, member_path: str, task_scope_path: str) -> tuple[LedgerEntryRow, bool]:
+               period: str, org_id: str | None, ig_id: str | None) -> tuple[LedgerEntryRow, bool]:
         # UNIQUE(source, source_ref) makes a replay return the existing row (created=False).
         return LedgerEntryRow.objects.get_or_create(
             source=source, source_ref=source_ref,
             defaults=dict(user_id=user_id, entry_type=entry_type, amount=amount, period=period,
-                          member_path=member_path, task_scope_path=task_scope_path),
+                          org_id=org_id, ig_id=ig_id),
         )
 
     def lock_wallet(self, user_id: str) -> WalletRow:

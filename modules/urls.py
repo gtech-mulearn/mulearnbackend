@@ -3,4 +3,8 @@
 Add one line per module: path("<name>/", include("modules.<name>.api.urls")).
 """
 
-urlpatterns = []
+from django.urls import include, path
+
+urlpatterns = [
+    path("contributions/", include("modules.contributions.api.urls")),
+]

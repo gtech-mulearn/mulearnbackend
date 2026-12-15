@@ -26,6 +26,7 @@ FILES = [
     "public.py",
     "contracts.py",
     "policies.py",
+    "models.py",
     "tasks.py",
     "api/views.py",
     "api/serializers.py",

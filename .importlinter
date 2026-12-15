@@ -81,3 +81,30 @@ ignore_imports =
     building_blocks.tests.** -> httpx
 allow_indirect_imports = True
 unmatched_ignore_imports_alerting = none
+
+[importlinter:contract:contributions-layers]
+name = modules.contributions layers point downwards
+type = layers
+layers =
+    (modules.contributions.api) | (modules.contributions.tasks)
+    (modules.contributions.services)
+    (modules.contributions.selectors)
+    (modules.contributions.data) | (modules.contributions.adapters)
+    (modules.contributions.domain)
+
+[importlinter:contract:contributions-domain]
+name = modules.contributions.domain is framework-free
+type = forbidden
+source_modules =
+    modules.contributions.domain
+forbidden_modules =
+    django
+    rest_framework
+    celery
+    requests
+    httpx
+    opentelemetry
+    building_blocks.persistence
+    building_blocks.messaging
+    building_blocks.http
+    building_blocks.cache

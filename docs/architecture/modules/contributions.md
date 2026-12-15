@@ -1,6 +1,16 @@
 # `contributions`
 
-**Status at `dev` 7fd66060:** the module does not exist yet. Its tables are mapped in the legacy `db/` app, and the code that writes them is listed below.
+**Status:** the module exists (issue 0081) with its models and no commands yet; nothing writes through it. Its tables are still written by the legacy code listed below, through the legacy `db/` app's models.
+
+## Models
+
+`modules/contributions/data/models.py`, `managed = False`, checked against the schema by the parity test. Other modules' rows are id columns, never `ForeignKey`s.
+
+- `KarmaActivityLogRow` (`karma_activity_log`): the columns the module uses and issue 0080's `source`, `source_ref`, `status` and `award_generation`.
+- `WalletRow` (`wallet`): `id`, `user_id`, `karma`, `karma_last_updated_at` and `updated_at`. It never maps `coin`, which is frozen, and only updates `karma`: signup creates wallets.
+- `LedgerEntryRow` (`karma_ledger_entry`): append-only. An instance's `save()` only inserts and its `delete()` raises; its manager refuses `update()`, `bulk_update()`, `delete()` and a `bulk_create()` upsert (`update_conflicts=True`).
+
+**A transitional read.** `data/task_snapshot.py` maps `task_list` read-only as `TaskRow`: `id`, `hashtag`, `karma`, `ig_id`, `org_id` and `active`. `save()` and `delete()` raise, and so do its manager's `update()`, `bulk_create()`, `bulk_update()` and `delete()`. `task_list` belongs to `learning`, which doesn't exist yet. The read is listed under `[reads]` in `tests/architecture/allowlists/legacy_writers.toml`, and `tests/architecture/test_legacy_reads.py` checks it can't write. It goes when `learning.public` offers a task snapshot.
 
 ## Purpose
 

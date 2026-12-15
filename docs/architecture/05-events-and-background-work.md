@@ -82,8 +82,8 @@ Every event uses one envelope with CloudEvents 1.0 attribute names ([ADR-035](ad
     "amount": 200,
     "entry_id": "01936b2e-…",
     "period": "2026-12",
-    "member_path": "IN/KL/EKM/c-1a2b",
-    "task_scope_path": "IN"
+    "org_id": "c-1a2b…",
+    "ig_id": "7d4e…"
   }
 }
 ```
@@ -190,8 +190,8 @@ class KarmaAwarded(IntegrationEvent):
     amount: int
     entry_id: str
     period: str            # IST month, "YYYY-MM"
-    member_path: str
-    task_scope_path: str
+    org_id: str | None     # the task's organization and interest group when the entry was written
+    ig_id: str | None
 ```
 
 **Publishing inside the command that makes it true** (an idempotent command):
@@ -215,13 +215,12 @@ def appraise(*, principal: Principal, submission_id: str, expected_generation: i
         return AwardResult(entry_id=decision.entry_id, created=False)
     entry, created = repo.append(user_id=sub.user_id, entry_type="award", amount=sub.amount,
                                  source=sub.source, source_ref=decision.key, period=decision.period,
-                                 member_path=sub.member_path, task_scope_path=sub.task_scope_path)
+                                 org_id=sub.org_id, ig_id=sub.ig_id)
     if created:
         repo.add_to_wallet(sub.user_id, sub.amount)       # F() expression, same transaction
         outbox.publish(KarmaAwarded(aggregate_type="submission", aggregate_id=submission_id,
                                     user_id=sub.user_id, amount=sub.amount, entry_id=entry.id,
-                                    period=decision.period, member_path=sub.member_path,
-                                    task_scope_path=sub.task_scope_path))
+                                    period=decision.period, org_id=sub.org_id, ig_id=sub.ig_id))
         outbox.publish(TaskVerified(aggregate_type="submission", aggregate_id=submission_id,
                                     muid=sub.muid, task_hashtag=sub.hashtag, task_id=sub.task_id))
     return AwardResult(entry_id=entry.id, created=created)
