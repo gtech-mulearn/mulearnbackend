@@ -18,6 +18,8 @@ submission whose ``status`` says it waits but whose appraiser_approved is TRUE h
 the bot, so no command decides it again (decision of 2026-12-15).
 """
 
+from django.core.exceptions import ValidationError
+from django.core.validators import URLValidator
 from django.db import IntegrityError, transaction
 
 from building_blocks import clock
@@ -41,15 +43,30 @@ from modules.contributions.domain.keys import DISCORD, check_submission_ref, dis
 
 OWNER = "contributions"
 MAX_PROOF_LENGTH = 500  # karma_activity_log.proof_link
+_LINK = URLValidator(schemes=["http", "https"])
 
 
 def _proof(proof: str | None) -> str | None:
-    """A proof link, or None: a Discord submission's proof is its message."""
+    """A proof link, http or https, or None: a Discord submission's proof is its message."""
     if proof is None:
         return None
-    if not isinstance(proof, str) or not proof.strip() or len(proof) > MAX_PROOF_LENGTH:
+    link = proof.strip() if isinstance(proof, str) else ""
+    if not link or len(link) > MAX_PROOF_LENGTH:
         raise InvalidProof()
-    return proof.strip()
+    try:
+        _LINK(link)
+    except ValidationError:
+        raise InvalidProof() from None
+    return link
+
+
+def _task(task_id: str) -> TaskRow | None:
+    """The task ``task_id`` names exactly, in any state. task_list.id folds case, but a reference
+    doesn't, so a task id in another case would make a second key for the same submission."""
+    if not isinstance(task_id, str) or not task_id:
+        return None
+    rows = TaskRow.objects.filter(id=task_id).only("id", "active", "is_deleted")
+    return next((task for task in rows if task.id == task_id), None)
 
 
 def _message_id(source: str, source_ref: str, task_id: str) -> str | None:
@@ -98,14 +115,17 @@ def record_submission(
     records one: its karma is set when it is approved. Publishes SubmissionRecorded."""
     require(principal, "contributions.record_submission")
     check_submission_ref(source, source_ref)
+    task = _task(task_id)
+    if task is None:
+        raise TaskNotAvailable()
     message_id = _message_id(source, source_ref, task_id)
     proof = _proof(proof)
     user_id = principal.user_id
 
     existing = _recorded(source, source_ref)
-    if existing is not None:
+    if existing is not None:  # a replay is answered even after its task closes
         return _replay(existing, user_id=user_id, task_id=task_id)
-    if not TaskRow.objects.filter(id=task_id, active=True, is_deleted=False).exists():
+    if not task.active or task.is_deleted:
         raise TaskNotAvailable()
 
     now = clock.now()

@@ -234,10 +234,18 @@ def test_an_invalid_reference_is_refused(tasks, source, source_ref):
         public.record_submission(principal=member(), task_id=tasks[0], source=source, source_ref=source_ref)
 
 
-@pytest.mark.parametrize("proof", ["", "   ", "x" * 501, 7])
+@pytest.mark.parametrize(
+    "proof", ["", "   ", "https://example.com/" + "x" * 481, 7, "not a link", "ftp://example.com/p", "javascript:x"]
+)
 def test_an_invalid_proof_is_refused(tasks, proof):
     with pytest.raises(InvalidProof):
         public.record_submission(principal=member(), task_id=tasks[0], source="web", source_ref="web:r-6", proof=proof)
+
+
+def test_a_task_id_must_match_exactly(tasks):
+    # task_list.id folds case; the reference doesn't, so another case would be a second key.
+    with pytest.raises(TaskNotAvailable):
+        public.record_submission(principal=member(), task_id=tasks[0].upper(), source="web", source_ref="web:r-9")
 
 
 def test_an_inactive_deleted_or_unknown_task_takes_no_submission(tasks):
