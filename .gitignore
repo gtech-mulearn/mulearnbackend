@@ -43,3 +43,5 @@ legacy.xml
 legacy.log
 # import-linter's cache (lint-imports).
 .import_linter_cache/
+# Hypothesis example database (property tests)
+.hypothesis/
