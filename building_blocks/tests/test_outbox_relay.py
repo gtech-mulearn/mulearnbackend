@@ -6,17 +6,21 @@ The claim, send and mark steps need MySQL (building_blocks/tests/mysql/test_outb
 import logging
 import os
 import signal
+import socket
 import threading
+import time
 from io import StringIO
 from types import SimpleNamespace
 
 import pytest
 from django.core.management import CommandError, call_command
 from django.db import OperationalError, transaction
+from kombu.exceptions import OperationalError as BrokerError
 
 from building_blocks.management.commands import outbox_relay
 from building_blocks.messaging import dispatch as dispatch_module
 from building_blocks.messaging import relay
+from building_blocks.messaging.models import OutboxEvent
 from building_blocks.tasks import MuTask
 
 ENVELOPE = {
@@ -44,6 +48,75 @@ def test_relay_once_refuses_to_run_inside_a_transaction_before_any_query(django_
 def test_a_batch_is_a_whole_number_of_rows(batch):
     with pytest.raises(ValueError, match="batch is a whole number"):
         relay.relay_once(batch)
+
+
+# ── the broker ──────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def silent_broker():
+    """A broker URL whose server accepts connections and never answers, as a hung Redis does."""
+    server = socket.create_server(("127.0.0.1", 0))
+    server.settimeout(0.2)
+    held, closing = [], threading.Event()
+
+    def accept():
+        while not closing.is_set():
+            try:
+                held.append(server.accept()[0])
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+
+    thread = threading.Thread(target=accept, daemon=True)
+    thread.start()
+    yield f"redis://127.0.0.1:{server.getsockname()[1]}/0"
+    closing.set()
+    thread.join(2)
+    for connection in held:
+        connection.close()
+    server.close()
+
+
+def test_the_relay_s_broker_connection_bounds_every_wait_and_keeps_the_project_s_options():
+    connection = relay.broker_connection()
+    try:
+        assert connection.connect_timeout == relay.BROKER_TIMEOUT_SECONDS
+        options = connection.transport_options
+        assert options["socket_timeout"] == options["socket_connect_timeout"] == relay.BROKER_TIMEOUT_SECONDS
+        project = dispatch_module.dispatch.app.conf.broker_transport_options
+        assert options["visibility_timeout"] == project["visibility_timeout"]
+    finally:
+        connection.release()
+
+
+def test_the_longest_send_ends_inside_the_claim_margin():
+    assert relay.LONGEST_SEND_SECONDS < relay.CLAIM_MARGIN.total_seconds()
+
+
+def test_a_hung_broker_fails_a_send_within_the_claim_margin_and_drops_the_connection(silent_broker):
+    outcome = {}
+
+    def send():
+        # The connection is per thread: this thread's points at the silent server.
+        relay._broker.connection = relay.broker_connection(silent_broker)
+        started = time.monotonic()
+        try:
+            relay.send_to_broker(OutboxEvent(type="relay_probe.relayed", envelope=ENVELOPE))
+        except Exception as error:
+            outcome["error"] = error
+        outcome["seconds"] = time.monotonic() - started
+        outcome["kept"] = getattr(relay._broker, "connection", None)
+
+    sender = threading.Thread(target=send, daemon=True)
+    sender.start()
+    sender.join(30)
+
+    assert not sender.is_alive(), "the send was still waiting on the broker after 30 s"
+    assert isinstance(outcome.get("error"), BrokerError)
+    assert outcome["seconds"] < relay.CLAIM_MARGIN.total_seconds()
+    assert outcome["kept"] is None  # the next send connects afresh
 
 
 # ── dispatch ────────────────────────────────────────────────────────────────
@@ -213,6 +286,11 @@ def test_a_good_pass_resets_the_backoff(monkeypatch, lag, waits):
     run()
 
     assert waits == [0.01, 0.01, 1.0]  # the second failure is the first in a row again
+
+
+@pytest.mark.parametrize("failures", [1025, 5000, 10**6])
+def test_the_backoff_survives_a_long_outage(failures):
+    assert 15.0 <= outbox_relay.backoff_seconds(failures) <= 30.0
 
 
 @pytest.mark.parametrize("failures", range(1, 12))

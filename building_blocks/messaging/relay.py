@@ -14,7 +14,9 @@ relay_once() runs three steps, and `manage.py outbox_relay` runs it in a loop:
    so any relay sends it again once the claim expires. Sending stops early when ``stop()`` says
    so, when the claim is about to expire (another relay could take the rows), or after
    MAX_FAILED_SENDS failures in a row (the broker is down). The rows not sent wait for their
-   claim to expire.
+   claim to expire. The deadline is CLAIM_MARGIN before the rows' ``claimed_until``, and a send
+   can't outlast the margin: it goes over the relay's own broker connection, on which every wait
+   is bounded (broker_connection, SEND_RETRY_POLICY), so a hung broker fails a send in seconds.
 3. **Mark.** ``published_at`` is set on the rows that were sent, and only on those.
 
 A crash between a send and its mark sends that row again: delivery is at least once, and
@@ -23,6 +25,7 @@ failing is tried again every CLAIM, and the outbox lag (outbox_lag_seconds) show
 """
 
 import logging
+import threading
 import time
 from collections.abc import Callable
 from datetime import timedelta
@@ -43,6 +46,14 @@ CLAIM = timedelta(seconds=60)
 # have claimed it.
 CLAIM_MARGIN = timedelta(seconds=10)
 MAX_FAILED_SENDS = 3
+# Every wait on the broker in the relay's process: connecting, and each reply.
+BROKER_TIMEOUT_SECONDS = 2.0
+# One retry, half a second after the first try fails.
+SEND_RETRY_POLICY = {"max_retries": 1, "interval_start": 0.5, "interval_step": 0, "interval_max": 0.5}
+# The longest one send can take: each try may wait to connect and then for a reply. It must fit
+# inside CLAIM_MARGIN, so a send that starts before the deadline ends before the claim does.
+_SEND_TRIES = 1 + SEND_RETRY_POLICY["max_retries"]
+LONGEST_SEND_SECONDS = _SEND_TRIES * 2 * BROKER_TIMEOUT_SECONDS + SEND_RETRY_POLICY["interval_max"]
 
 
 class InTransaction(RuntimeError):
@@ -50,11 +61,40 @@ class InTransaction(RuntimeError):
     the row locks would be held while sending. A programming error."""
 
 
+def broker_connection(url: str | None = None):
+    """A broker connection on which every wait is bounded by BROKER_TIMEOUT_SECONDS.
+
+    Celery's pooled connections let a publish to a hung Redis wait forever. The project's broker
+    settings apply, with these bounds on top; ``url`` replaces the broker URL (for tests)."""
+    from building_blocks.messaging.dispatch import dispatch
+
+    return dispatch.app.connection_for_write(
+        url,
+        connect_timeout=BROKER_TIMEOUT_SECONDS,
+        transport_options={"socket_timeout": BROKER_TIMEOUT_SECONDS, "socket_connect_timeout": BROKER_TIMEOUT_SECONDS},
+    )
+
+
+# Each thread's broker connection, made on its first send and dropped after a failed one.
+_broker = threading.local()
+
+
 def send_to_broker(row: OutboxEvent) -> None:
-    """Send one row's envelope to the dispatch task, on the queue mapped for its type."""
+    """Send one row's envelope to the dispatch task, on the queue mapped for its type, over this
+    thread's bounded broker connection."""
     from building_blocks.messaging.dispatch import dispatch, queue_for
 
-    dispatch.apply_async(args=(row.envelope,), queue=queue_for(row.type))
+    connection = getattr(_broker, "connection", None)
+    if connection is None:
+        connection = _broker.connection = broker_connection()
+    try:
+        dispatch.apply_async(
+            args=(row.envelope,), queue=queue_for(row.type), retry_policy=SEND_RETRY_POLICY, connection=connection
+        )
+    except Exception:
+        _broker.connection = None
+        connection.release()
+        raise
 
 
 def relay_once(
@@ -71,7 +111,9 @@ def relay_once(
     rows = _claim(batch)
     if not rows:
         return 0
-    deadline = time.monotonic() + (CLAIM - CLAIM_MARGIN).total_seconds()
+    # From the claim's own expiry, not from now: the claim's database work counts against it.
+    claim_left = min(row.claimed_until for row in rows) - clock.now()
+    deadline = time.monotonic() + (claim_left - CLAIM_MARGIN).total_seconds()
     sent, failed_in_a_row = [], 0
     for row in rows:
         if (stop is not None and stop()) or time.monotonic() >= deadline:
@@ -120,7 +162,10 @@ def _mark(ids: list[int]) -> None:
 
 
 def outbox_lag_seconds() -> float:
-    """Seconds since the oldest unpublished event occurred; 0 when every event is published."""
+    """Seconds since the unpublished event inserted first (the lowest id) occurred: how far behind
+    the relay is. 0 when every event is published.
+
+    The lowest id is one index entry away; MIN(occurred_at) would sort the whole backlog."""
     oldest = (
         OutboxEvent.objects.filter(published_at__isnull=True)
         .order_by("id")

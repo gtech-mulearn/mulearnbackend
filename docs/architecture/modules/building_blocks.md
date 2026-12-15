@@ -101,11 +101,12 @@ Committed outbox rows reach the broker at least once ([ADR-005](../adr/ADR-005-t
 - **Several relays** may run, one per node. A relay skips the rows another is claiming, and a committed claim keeps them from every other relay until it expires.
 - **The send** is the task `building_blocks.messaging.dispatch`, with the envelope, on the queue `dispatch.QUEUE_BY_TYPE` maps the event's short type to (default `default`). Until consumers exist (issue 0062), dispatch only logs that no consumer took the event.
 - **A failed send** leaves its row claimed and unmarked, so a relay sends it again once the claim expires. A row that keeps failing doesn't hold up the rows after it.
-- **A pass stops sending early** after 3 failures in a row (the broker is down), 10 s before its claim would expire, or on SIGTERM. The rows it didn't send wait for their claim to expire.
+- **Every wait on the broker is bounded.** The relay sends over a connection of its own per thread (`relay.broker_connection`), with 2 s connect and socket timeouts and one retry, so a send to a hung broker fails within about 8.5 s (`LONGEST_SEND_SECONDS`). A failed send drops the connection; the next send makes a new one.
+- **A pass stops sending early** after 3 failures in a row (the broker is down), when less than 10 s of its claim is left, or on SIGTERM. The time left is counted from the `claimed_until` the database wrote, so a slow claim leaves less of it. The rows it didn't send wait for their claim to expire.
 - **At least once.** A crash between a send and its mark sends that row again; consumers deduplicate by event id (issue 0062).
 - **The command**:
   - waits 1 s after a pass that sends nothing;
-  - after a failed pass, backs off from 1 s, doubling to 30 s;
+  - after a failed pass, backs off from about 1 s, doubling to 30 s, with jitter;
   - stops cleanly on SIGTERM;
   - logs the outbox lag once a minute: the age of the oldest unpublished event, as a warning from 5 minutes. The log line stands in for the metric until OpenTelemetry is wired (issue 0043).
 - **Not built yet:** the `relay` role and the worker groups in `deploy/compose.yml`, which wait for that file (issue 0037). `docker-compose.local.yml` runs one relay.
@@ -153,7 +154,7 @@ The foundation issues, in order:
 - The `@command` guard raises when one module's command runs inside another's transaction.
 - The payload test rejects personal-looking event keys.
 - Flags: bucketing, the snapshot and the defaults with the store down (SQLite tier, store faked); audit rows, the transaction and two changes at once (`building_blocks/tests/mysql/test_flags_store.py`).
-- Outbox relay: the loop, backoff, lag and SIGTERM, and the dispatch task (`building_blocks/tests/test_outbox_relay.py`); claim, send and mark, failures, stopping mid-pass, a relay skipping another's claim, two relays at once and no lock held while sending (`building_blocks/tests/mysql/test_outbox_relay.py`).
+- Outbox relay: the loop, backoff, lag and SIGTERM, the dispatch task, and a send to a broker that never answers (`building_blocks/tests/test_outbox_relay.py`); claim, send and mark, failures, stopping mid-pass or on a slow claim, a relay skipping another's claim, two relays at once and no lock held while sending (`building_blocks/tests/mysql/test_outbox_relay.py`).
 - Service clients: the internal views' access rule, refusals, counters and their fallback (`building_blocks/tests/test_service_clients.py`); hashed secrets, rotation, acting for a member, the limits through a real route and the command (`building_blocks/tests/mysql/test_service_clients.py`).
 
 ## Open questions

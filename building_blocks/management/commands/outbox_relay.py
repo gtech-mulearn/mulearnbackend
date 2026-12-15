@@ -2,6 +2,8 @@
 
 It runs relay_once (building_blocks/messaging/relay.py) in a loop:
 - After a pass that sends nothing, it waits ``--idle-seconds`` (1 s) before the next.
+- Every wait on the broker is bounded (relay.broker_connection), so a hung broker fails a send
+  in seconds instead of holding a pass past its claim or past a stop.
 - SIGTERM or SIGINT stops it cleanly: the pass in progress stops sending, marks what it sent,
   and the loop ends. Rows claimed but not sent are sent again, by any relay, once their claim
   expires, so stopping loses nothing.
@@ -43,7 +45,8 @@ def record_lag() -> float:
 
 def backoff_seconds(failures: int) -> float:
     """The wait after ``failures`` failed passes in a row: half the cap, plus up to half again at random."""
-    cap = min(BACKOFF_MAX_SECONDS, BACKOFF_START_SECONDS * 2 ** (failures - 1))
+    # The exponent is capped first: 2.0 ** 1024 overflows, and a long outage gets that far.
+    cap = min(BACKOFF_MAX_SECONDS, BACKOFF_START_SECONDS * 2 ** min(failures - 1, 10))
     return cap / 2 + random.uniform(0, cap / 2)
 
 

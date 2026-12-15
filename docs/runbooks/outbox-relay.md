@@ -12,6 +12,7 @@ manage.py outbox_relay [--batch 200] [--idle-seconds 1]
 
 - Several relays may run at once; each claims different rows (`SKIP LOCKED`).
 - SIGTERM (or Ctrl-C) stops it cleanly. The pass in progress marks what it sent; the rest wait for their claim to expire (60 s) and any relay sends them. Stopping loses nothing.
+- A send to a broker that doesn't answer fails within about 8.5 s (2 s timeouts, one retry), well inside the 60 s claim, and is logged as `wasn't sent`.
 - A failed pass (the database away, say) is logged as `outbox relay pass failed (N in a row)`, and the relay tries again after 1 s, doubling to 30 s. It never exits on its own, so a relay that keeps logging this needs its database or broker fixed, not a restart.
 
 ## Reading the lag

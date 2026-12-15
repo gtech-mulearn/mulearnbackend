@@ -285,6 +285,24 @@ def test_a_pass_stops_sending_before_its_claim_could_expire(monkeypatch):
     assert row(events[1]).published_at is None
 
 
+def test_a_claim_whose_database_work_used_up_its_margin_sends_nothing(monkeypatch):
+    add(2)
+    real_claim = relay._claim
+
+    def slow_claim(batch):
+        rows = real_claim(batch)
+        for claimed in rows:  # as if claiming and committing had taken 51 of the 60 s
+            claimed.claimed_until = clock.now() + relay.CLAIM_MARGIN - timedelta(seconds=1)
+        return rows
+
+    monkeypatch.setattr(relay, "_claim", slow_claim)
+    send = Recorder()
+
+    assert relay.relay_once(send=send) == 0
+
+    assert send.tried == []
+
+
 # ── several relays ──────────────────────────────────────────────────────────
 
 
@@ -361,6 +379,9 @@ def test_the_default_send_dispatches_the_envelope_on_the_queue_mapped_for_its_ty
         (mapped_event, "projections"),
     ]
     assert calls[1]["args"] == (row(mapped_event).envelope,)
+    assert all(call["retry_policy"] == relay.SEND_RETRY_POLICY for call in calls)
+    assert calls[0]["connection"] is calls[1]["connection"]  # one connection, reused
+    assert calls[0]["connection"].transport_options["socket_timeout"] == relay.BROKER_TIMEOUT_SECONDS
 
 
 def test_the_outbox_lag_is_the_age_of_the_oldest_unpublished_event():
