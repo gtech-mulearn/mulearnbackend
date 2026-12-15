@@ -12,7 +12,8 @@
   empty stack and may run any module's command. A command whose owner differs from the one
   already running is a violation. So is a command inside a transaction that legacy code opened,
   unless that call site is listed in tests/architecture/allowlists/legacy_tx_callers.toml.
-  Django's own test-case transactions (marked _from_testcase) aren't legacy ones.
+  Django's own test-case transactions (marked _from_testcase) aren't legacy ones, and neither
+  is a dry run's (persistence/dry_run.py).
 - **Violations.** With COMMAND_GUARD_STRICT on, a violation raises CrossModuleTransaction.
   Otherwise it logs a warning and adds 1 to violation_count(), and the command still runs.
 - **Deadlocks** (MySQL error 1213) are retried only by a command that opened the transaction
@@ -50,6 +51,8 @@ ROOT = Path(__file__).resolve().parents[2]
 ALLOWLIST = ROOT / "tests" / "architecture" / "allowlists" / "legacy_tx_callers.toml"
 NEW_CODE = (ROOT / "building_blocks", ROOT / "modules")
 MAX_ATTEMPTS = 3
+# Set on the transaction.atomic() block a dry run opens (persistence/dry_run.py).
+DRY_RUN_MARK = "_dry_run"
 DEADLOCK = 1213
 
 _owners: ContextVar[tuple[str, ...]] = ContextVar("command_owners", default=())
@@ -79,7 +82,10 @@ def legacy_callers() -> frozenset[str]:
 
 
 def _legacy_block_open() -> bool:
-    return any(not getattr(block, "_from_testcase", False) for block in connection.atomic_blocks)
+    return any(
+        not (getattr(block, "_from_testcase", False) or getattr(block, DRY_RUN_MARK, False))
+        for block in connection.atomic_blocks
+    )
 
 
 @functools.lru_cache(maxsize=2048)

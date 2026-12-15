@@ -7,7 +7,8 @@
   listed in tests/architecture/allowlists/public_views.txt. A view without a reason fails at import.
 - **InternalAPIView** is for service clients, such as the Discord bot, and only them. It states the
   ``required_scope`` a client must hold, and is routed under /api/v1/internal/ (issue 0090,
-  building_blocks/api/service_authentication.py).
+  building_blocks/api/service_authentication.py). A call with ``X-Dry-Run: true`` writes nothing:
+  it runs in a transaction that is always rolled back (building_blocks/api/dry_run.py).
 
 Throttling, renderers and parsers come from the project's REST_FRAMEWORK settings. Neither view
 paginates: list endpoints add keyset pagination (docs/architecture/07-api-standards.md).
@@ -29,10 +30,12 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from building_blocks.api.authentication import RequireToken, TokenAuthentication
+from building_blocks.api.dry_run import DRY_RUN_HEADER, check_dry_run, is_dry_run
 from building_blocks.api.service_authentication import RequireService, ServiceAuthentication, require_service
 from building_blocks.auth.service_clients import SCOPE
 from building_blocks.authz.core import ANONYMOUS, principal_of
 from building_blocks.observability.context import current_request_id
+from building_blocks.persistence.dry_run import dry_run
 
 # Methods a subclass may not redefine, itself or through a mixin: together they decide who gets in.
 GUARDED_METHODS = (
@@ -177,6 +180,15 @@ class MuLearnAPIView(APIView):
             )
         return super().as_view(**initkwargs)
 
+    def dispatch(self, request, *args, **kwargs):
+        if isinstance(self, InternalAPIView) and is_dry_run(request):
+            # Rolled back whatever happens; check_permissions refuses a value but true or false.
+            with dry_run():
+                response = super().dispatch(request, *args, **kwargs)
+            response[DRY_RUN_HEADER] = "true"
+            return response
+        return super().dispatch(request, *args, **kwargs)
+
     def get_authenticators(self):
         if isinstance(self, InternalAPIView):
             return [ServiceAuthentication()]
@@ -197,6 +209,7 @@ class MuLearnAPIView(APIView):
         if isinstance(self, InternalAPIView):
             # Before the view's own permission classes, so they can read the principal.
             request.principal = require_service(request, self)
+            check_dry_run(request)
         elif not isinstance(self, PublicAPIView) and not RequireToken().has_permission(request, self):
             self.permission_denied(request)
         super().check_permissions(request)

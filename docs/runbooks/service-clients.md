@@ -64,5 +64,9 @@ It prints each client's state, scopes, capabilities, quota and any rotation in p
 | 403 | `identity_access.act_as_refused` | `X-Act-As-Discord-Id` sent by a client without `discord_member`. |
 | 400 | `identity_access.invalid_act_as` | The header isn't a Discord id (17 to 20 digits). |
 | 404 | `identity_access.member_not_linked` | No active member (not suspended, not deleted) has that Discord id. |
+| 400 | `identity_access.act_as_required` | The endpoint is made for a member, and the call named none in `X-Act-As-Discord-Id`. |
+| 400 | `platform.invalid_dry_run` | `X-Dry-Run` is neither `true` nor `false`. Nothing was written. |
+
+**Dry runs.** A call with `X-Dry-Run: true` writes nothing and answers as the real call would, with `X-Dry-Run: true` in the response. It still counts against the client's quota.
 
 Each act_as use logs `service client <name> acts as user <user id>: <method> <path>`. Until `audit_event` exists (ADR-032), those lines and the change lines are the audit trail.

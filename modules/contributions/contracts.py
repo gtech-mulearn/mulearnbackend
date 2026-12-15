@@ -103,6 +103,21 @@ class EntryResult:
 
 
 @dataclass(frozen=True)
+class TaskDTO:
+    """A task that takes submissions, with what deciding its award needs: its karma, its bonus for a
+    submission before ``bonus_time``, whether the appraiser chooses the karma, and its attribution."""
+
+    task_id: str
+    hashtag: str
+    karma: int | None
+    bonus_karma: int | None
+    bonus_time: datetime | None
+    variable_karma: bool
+    ig_id: str | None
+    org_id: str | None
+
+
+@dataclass(frozen=True)
 class SubmissionStatusDTO:
     """A submission's state. ``status`` is None until the row is classified (issue 0093)."""
 

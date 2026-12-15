@@ -4,7 +4,7 @@ Each returns DTOs and runs a fixed number of queries, whatever the page size."""
 from django.db.models import Q
 
 from building_blocks.authz.core import Principal
-from modules.contributions.contracts import QueueItemDTO, QueuePage, SubmissionStatusDTO
+from modules.contributions.contracts import QueueItemDTO, QueuePage, SubmissionStatusDTO, TaskDTO
 from modules.contributions.data.models import KarmaActivityLogRow
 from modules.contributions.data.task_snapshot import TaskRow
 from modules.contributions.domain.submission import PENDING
@@ -66,7 +66,7 @@ def submission_status(submission_id: str) -> SubmissionStatusDTO | None:
     return None if row is None else SubmissionStatusDTO(*row)
 
 
-def task_id_for_hashtag(hashtag: str) -> str | None:
+def _task_for_hashtag(hashtag: str) -> TaskRow | None:
     """The active, undeleted task with this hashtag, or None.
 
     Like the Discord bot's lookup, the hashtag matches regardless of case (task_list.hashtag's
@@ -74,9 +74,29 @@ def task_id_for_hashtag(hashtag: str) -> str | None:
 
     Unlike the bot, a deleted task never matches: owners delete a task by setting is_deleted and
     leave active as it was, so active alone would still name it, even over a live task."""
-    live = TaskRow.objects.filter(hashtag=hashtag, active=True, is_deleted=False)
-    matches = list(live.order_by("id").values_list("id", "hashtag"))
-    exact = [task_id for task_id, tag in matches if tag == hashtag]
-    if exact:
-        return exact[0]
-    return matches[0][0] if matches else None
+    matches = list(TaskRow.objects.filter(hashtag=hashtag, active=True, is_deleted=False).order_by("id"))
+    exact = [task for task in matches if task.hashtag == hashtag]
+    return (exact or matches or [None])[0]
+
+
+def task_id_for_hashtag(hashtag: str) -> str | None:
+    """The id of the task with this hashtag (_task_for_hashtag), or None."""
+    task = _task_for_hashtag(hashtag)
+    return None if task is None else task.id
+
+
+def task_by_hashtag(hashtag: str) -> TaskDTO | None:
+    """The task with this hashtag (_task_for_hashtag), or None."""
+    task = _task_for_hashtag(hashtag)
+    if task is None:
+        return None
+    return TaskDTO(
+        task_id=task.id,
+        hashtag=task.hashtag,
+        karma=task.karma,
+        bonus_karma=task.bonus_karma,
+        bonus_time=task.bonus_time,
+        variable_karma=bool(task.variable_karma),
+        ig_id=task.ig_id,
+        org_id=task.org_id,
+    )

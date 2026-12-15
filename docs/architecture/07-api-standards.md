@@ -18,7 +18,7 @@ Old mobile builds stay installed for months, and the dashboard and the Discord b
 - **The token claims `id`, `muid`, `expiry` and `roles` stay** in tokens. Clients read them. The backend never authorizes from `roles` ([ADR-007](adr/ADR-007-scoped-grants-and-policies.md)).
 - **Requests are compatible too.**
   - Legacy serializers keep today's behaviour of rejecting unknown keys, which comes from a patch in `mulearnbackend/__init__.py`.
-  - Module serializers ignore unknown keys and log them, so a newer client can send a new field to an older server.
+  - Module serializers ignore unknown keys and log them, so a newer client can send a new field to an older server. They subclass `building_blocks.api.serializers.RequestSerializer`.
 - **Deprecation** uses `Deprecation` and `Sunset` headers, with at least 6 months' notice for first-party clients and 12 months for partners.
 - **App versions.** New app builds send `X-App-Version: <platform>/<semver>`. Below the minimum supported version, the API answers `426` with `code: platform.upgrade_required`, but only while the `platform.app_version_gate` flag is on. A request without the header is treated as a legacy build and allowed.
 - **`/api/v2`** is used only for a redesign that can't be expressed additively.
@@ -26,6 +26,7 @@ Old mobile builds stay installed for months, and the dashboard and the Discord b
 ## Routes and naming
 
 - **Paths.** Module routes live under `/api/v1/<module>/…`, and service-client routes under `/api/v1/internal/<module>/…`.
+- **Dry runs.** A service-client route takes `X-Dry-Run: true`: the call runs in a transaction that is always rolled back and answers as the real call would ([building_blocks](modules/building_blocks.md#service-clients)).
 - **Field names** are camelCase in JSON, and snake_case in Python.
 - **Errors** name the field under its camelCase name.
 - **Ids in URLs.** Internal sequential ids never appear in URLs or payloads. Public references are UUIDs, or `muid` for people.

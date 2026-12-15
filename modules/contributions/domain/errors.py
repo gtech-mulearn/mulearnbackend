@@ -59,6 +59,11 @@ class TaskNotAvailable(Unprocessable):
     public_message = "That task doesn't take submissions."
 
 
+@error_code("contributions.task_not_found", "Task not found")
+class TaskNotFound(NotFound):
+    public_message = "No task that takes submissions has this hashtag."
+
+
 @error_code("contributions.submission_not_found", "Submission not found")
 class SubmissionNotFound(NotFound):
     public_message = "There's no such submission."

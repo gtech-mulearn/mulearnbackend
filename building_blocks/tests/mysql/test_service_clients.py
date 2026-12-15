@@ -1,4 +1,5 @@
-"""Service clients against MySQL (issue 0090): secrets, rotation, acting for a member, and the command.
+"""Service clients against MySQL (issue 0090): secrets, rotation, acting for a member, dry runs (issue
+0091), and the command.
 
 Clients are made the way an operator makes them, through building_blocks.auth.service_clients and
 manage.py service_client. Members are written with SQL, as in test_principals.py. Requests go
@@ -23,11 +24,13 @@ from building_blocks import clock
 from building_blocks.auth import service_clients
 from building_blocks.auth.models import ServiceClient
 from building_blocks.authz.core import MEMBER
+from building_blocks.messaging.models import OutboxEvent
 
 pytestmark = [pytest.mark.mysql, pytest.mark.django_db, pytest.mark.urls("building_blocks.tests.urls_internal")]
 
 ADMIN = settings.SYSTEM_ADMIN_ID  # the seeded user
 URL = "/api/v1/internal/probe/"
+MEMBER_URL = "/api/v1/internal/probe/member/"  # ActsForMember
 DISCORD_ID = "123456789012345678"
 LOGGERS = ("building_blocks.auth.service_clients", "building_blocks.api.service_authentication")
 
@@ -378,6 +381,75 @@ def test_acting_for_one_member_never_finds_another():
     a_member(discord_id="123456789012345679")
 
     assert service_clients.member_for_discord_id(DISCORD_ID) is None
+
+
+def test_a_view_made_for_a_member_refuses_a_call_that_names_none(client):
+    issued = make(act_as=(service_clients.DISCORD_MEMBER,))
+    user_id = a_member()
+    headers = {"HTTP_AUTHORIZATION": f"Service {issued.name}:{issued.secret}"}
+
+    refused = client.get(MEMBER_URL, **headers)
+    allowed = client.get(MEMBER_URL, HTTP_X_ACT_AS_DISCORD_ID=DISCORD_ID, **headers)
+
+    assert refused.status_code == 400
+    assert refused.json()["code"] == "identity_access.act_as_required"
+    assert allowed.status_code == 200
+    assert allowed.json()["response"] == {"userId": user_id}
+
+
+# ── dry runs (issue 0091) ───────────────────────────────────────────────────
+
+WRITE_URL = "/api/v1/internal/probe/write/"
+
+
+def write(client, issued, dry_run=None):
+    headers = {"HTTP_AUTHORIZATION": f"Service {issued.name}:{issued.secret}"}
+    if dry_run is not None:
+        headers["HTTP_X_DRY_RUN"] = dry_run
+    return client.post(WRITE_URL, **headers)
+
+
+@pytest.mark.parametrize("value", ["true", "TRUE", " True "])
+def test_a_dry_run_answers_as_the_call_would_and_writes_nothing(client, value):
+    issued = make(scopes=("probe.write",))
+    before = OutboxEvent.objects.count()
+
+    response = write(client, issued, value)
+
+    assert response.status_code == 201
+    assert response["X-Dry-Run"] == "true"
+    assert response.json()["response"]["eventId"]
+    assert OutboxEvent.objects.count() == before
+
+
+@pytest.mark.parametrize("value", [None, "false", "FALSE"])
+def test_without_a_dry_run_the_call_writes(client, value):
+    issued = make(scopes=("probe.write",))
+
+    response = write(client, issued, value)
+
+    assert response.status_code == 201
+    assert "X-Dry-Run" not in response
+    assert OutboxEvent.objects.filter(event_id=response.json()["response"]["eventId"]).exists()
+
+
+@pytest.mark.parametrize("value", ["yes", "1", ""])
+def test_any_other_value_is_refused_and_writes_nothing(client, value):
+    issued = make(scopes=("probe.write",))
+    before = OutboxEvent.objects.count()
+
+    response = write(client, issued, value)
+
+    assert response.status_code == 400
+    assert response.json()["code"] == "platform.invalid_dry_run"
+    assert response["X-Dry-Run"] == "true"
+    assert OutboxEvent.objects.count() == before
+
+
+def test_a_caller_that_hasnt_signed_in_is_refused_before_the_header_is_read(client):
+    response = client.post(WRITE_URL, HTTP_X_DRY_RUN="yes")
+
+    assert response.status_code == 401
 
 
 # ── manage.py service_client ────────────────────────────────────────────────

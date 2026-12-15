@@ -138,6 +138,22 @@ def test_an_authenticated_call_gets_the_envelope():
     }
 
 
+def test_a_token_view_ignores_x_dry_run():
+    # Only internal views take dry runs. A dry run would open a transaction, and this test has no
+    # database access, so the call would fail if it did.
+    request = factory.post("/test/", HTTP_AUTHORIZATION=f"Bearer {token()}", HTTP_X_DRY_RUN="true")
+    request_token = context.request_id.set(REQUEST_ID)
+    user_token = context.user_id.set(None)
+    try:
+        response = Profile.as_view()(request)
+    finally:
+        context.user_id.reset(user_token)
+        context.request_id.reset(request_token)
+
+    assert response.status_code == 201
+    assert "X-Dry-Run" not in response
+
+
 def test_ok_takes_a_success_status():
     response = call(Profile, f"Bearer {token()}", method="post")
 
