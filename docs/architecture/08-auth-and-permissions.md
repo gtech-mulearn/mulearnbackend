@@ -11,7 +11,8 @@ How callers prove who they are, and how the backend decides what they may do. Th
 - The authserver is already a separate service.
 - The backend validates tokens itself. Each view declares its own permission classes (`utils/permission.py`).
 - Role links (`user_role_link`) carry a `verified` flag and, for some roles, an interest group.
-- Since issue 0027, `building_blocks/authz/core.py` has grants, principals and the policy registry. `MuLearnAPIView` sets `request.principal`, loaded from active, verified, unrevoked role links: global, or scoped to the link's interest group. The other scope types, the grant cache and the service clients below don't exist yet.
+- Since issue 0027, `building_blocks/authz/core.py` has grants, principals and the policy registry. `MuLearnAPIView` sets `request.principal`, loaded from active, verified, unrevoked role links: global, or scoped to the link's interest group. The other scope types and the grant cache don't exist yet.
+- Since issue 0090, service clients and `InternalAPIView` exist ([Service clients](#service-clients)). The audit records below don't exist yet.
 
 ## Who is who
 
@@ -144,6 +145,13 @@ def appraise(*, principal, submission_id: str, expected_generation: int):
 A `service_client` table replaces environment lists. Each client has a hashed secret, scopes, `act_as` capabilities, a per-minute quota and an active switch. During a rotation, the previous secret stays valid until a stated time.
 
 Clients are managed only through `manage.py service_client create|rotate|disable`, which writes an audit record. Internal routes use `InternalAPIView` with a `required_scope`.
+
+As built (issue 0090, [building_blocks](modules/building_blocks.md#service-clients)):
+- **Signing in.** A client sends `Authorization: Service <name>:<secret>`. The hash is checked by Django's `pbkdf2_sha256` hasher, which compares in constant time. A process remembers a verified secret as an HMAC under a key only it holds, so the bot doesn't pay for a pbkdf2 check on every call; the row is still read on every call.
+- **Refusals.** No service credentials get 401; a missing scope 403; a client over its per-minute quota 429. Ten failed sign-ins a minute from one caller get 429 before any hashing.
+- **Acting for a member.** With the `discord_member` capability, `X-Act-As-Discord-Id` makes `request.principal` that active member, with their grants, stamped with the client's id. Without the capability the header is refused (403).
+- **Audit.** Until `audit_event` exists (ADR-032), each client change and each act_as use is a log line: the client, the operator or member's user id, and the reason or route. Never a secret.
+- **Rotation** is in [the runbook](../runbooks/service-clients.md).
 
 ## Abuse controls on authentication
 

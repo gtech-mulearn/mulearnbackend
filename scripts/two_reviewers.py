@@ -27,6 +27,9 @@ CORE_PATHS = (
     "tests/architecture/allowlists/public_views.txt",
     "tests/architecture/test_public_views.py",
     "building_blocks/authz/",
+    # Service clients: their secrets, and who they may act for (issue 0090).
+    "building_blocks/auth/",
+    "tests/architecture/test_internal_views.py",
     "building_blocks/messaging/",
     # The fitness test that keeps personal data out of event payloads (ADR-052): a privacy decision.
     "tests/architecture/test_event_payloads.py",

@@ -18,6 +18,8 @@ class UserRow(ReadOnlyModel):
     (db/managers/user_manager.py)."""
 
     id = models.CharField(primary_key=True, max_length=36)
+    # The member a service client acts for is named by their Discord id (building_blocks/api/service_authentication.py).
+    discord_id = models.CharField(max_length=36, null=True)
     suspended_at = models.DateTimeField(null=True)
     suspended_by = models.CharField(max_length=36, null=True)
     deleted_at = models.DateTimeField(null=True)
