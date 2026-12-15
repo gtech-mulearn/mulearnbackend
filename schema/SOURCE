@@ -1,4 +1,4 @@
-db-scripts commit: 9c3c5ea3d653d222b15698826dfa0aec9d02a1d0
-commit date: 2026-12-15T06:32:48+05:30 (dev-architecture: db-scripts #114, the appraisal queue's index)
+db-scripts commit: bbdb65fa6716c8d127b7fccc5a9750165c6ff577
+commit date: 2026-12-15T06:49:10+05:30 (dev-architecture: db-scripts #115, the alter-1.91 catch-up)
 copied: 2026-12-15
-source file: latest.sql (schema version 20261215-0632-karma-activity-log-status-index)
+source file: latest.sql (schema version 20261215-0648-alter-1-91-schema-catch-up)

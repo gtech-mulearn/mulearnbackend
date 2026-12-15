@@ -24,7 +24,7 @@ owner = "notifications"
 table = "company"
 column = "status"
 kind = "no_choices"
-values = ["pending", "rejected", "verified"]
+values = ["deactivated", "pending", "rejected", "verified"]
 owner = "careers"
 
 [[enum]]
@@ -73,7 +73,7 @@ owner = "administration"
 table = "user_job_application"
 column = "status"
 kind = "no_choices"
-values = ["In-Review", "Interview", "Pending", "Rejected", "Selected", "Shortlisted"]
+values = ["In-Review", "Interview", "Pending", "Rejected", "Selected", "Shortlisted", "Withdrawn"]
 owner = "careers"
 
 # ---------------------------------------------------------------------------------------------
@@ -267,13 +267,6 @@ table = "ig_opportunity"
 column = "updated_by"
 kind = "missing_foreign_key"
 detail = "to user.id"
-owner = "communities"
-
-[[model]]
-table = "interest_group"
-column = "sponsor_company_id"
-kind = "missing_foreign_key"
-detail = "to company.id"
 owner = "communities"
 
 [[model]]

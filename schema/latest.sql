@@ -3810,3 +3810,81 @@ SET @sql = IF(
 PREPARE stmt FROM @sql;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
+
+SET @sql = IF(
+  (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'company' AND COLUMN_NAME = 'status' AND COLUMN_TYPE = 'enum(''pending'',''verified'',''rejected'')') = 1,
+  'ALTER TABLE `company` MODIFY COLUMN `status` enum(''pending'',''verified'',''rejected'',''deactivated'') DEFAULT ''pending''',
+  'SELECT ''company.status is not the pre-1.91 enum: left alone'' AS status'
+);
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @sql = IF(
+  (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user_job_application' AND COLUMN_NAME = 'status' AND COLUMN_TYPE = 'enum(''Pending'',''In-Review'',''Shortlisted'',''Interview'',''Rejected'',''Selected'')') = 1,
+  'ALTER TABLE `user_job_application` MODIFY COLUMN `status` enum(''Pending'',''In-Review'',''Shortlisted'',''Interview'',''Rejected'',''Selected'',''Withdrawn'') NOT NULL DEFAULT ''Pending''',
+  'SELECT ''user_job_application.status is not the pre-1.91 enum: left alone'' AS status'
+);
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @sql = IF(
+  (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'mentorship_session' AND COLUMN_NAME = 'session_type' AND CAST(COLUMN_DEFAULT AS BINARY) = 'ig_session') = 1,
+  'ALTER TABLE `mentorship_session` ALTER COLUMN `session_type` SET DEFAULT ''IG_SESSION''',
+  'SELECT ''mentorship_session.session_type default is not ig_session: left alone'' AS status'
+);
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @sql = IF(
+  (SELECT COUNT(*) FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'interest_group' AND COLUMN_NAME = 'sponsor_company_id' AND REFERENCED_TABLE_NAME IS NOT NULL) = 0,
+  'ALTER TABLE `interest_group` ADD CONSTRAINT `fk_interest_group_ref_sponsor_company_id` FOREIGN KEY (`sponsor_company_id`) REFERENCES `company` (`id`)',
+  'SELECT ''interest_group.sponsor_company_id already has a foreign key'' AS status'
+);
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @sql = IF(
+  (SELECT COUNT(*) FROM (
+     SELECT INDEX_NAME, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) AS key_columns
+       FROM information_schema.STATISTICS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'notification' AND NON_UNIQUE = 0
+      GROUP BY INDEX_NAME
+   ) AS unique_keys WHERE key_columns = 'user_id,dedupe_key') = 0,
+  'ALTER TABLE `notification` ADD UNIQUE KEY `uq_notification_user_dedupe_key` (`user_id`, `dedupe_key`), ALGORITHM=INPLACE, LOCK=NONE',
+  'SELECT ''notification already has a unique key on (user_id, dedupe_key)'' AS status'
+);
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @sql = IF(
+  (SELECT COUNT(*) FROM (
+     SELECT INDEX_NAME, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) AS key_columns
+       FROM information_schema.STATISTICS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'broadcast_notification' AND NON_UNIQUE = 0
+      GROUP BY INDEX_NAME
+   ) AS unique_keys WHERE key_columns = 'dedupe_key') = 0,
+  'ALTER TABLE `broadcast_notification` ADD UNIQUE KEY `uq_broadcast_notification_dedupe_key` (`dedupe_key`), ALGORITHM=INPLACE, LOCK=NONE',
+  'SELECT ''broadcast_notification already has a unique key on (dedupe_key)'' AS status'
+);
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @sql = IF(
+  (SELECT COUNT(*) FROM (
+     SELECT INDEX_NAME, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) AS key_columns
+       FROM information_schema.STATISTICS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'broadcast_notification_read' AND NON_UNIQUE = 0
+      GROUP BY INDEX_NAME
+   ) AS unique_keys WHERE key_columns = 'broadcast_id,user_id') = 0,
+  'ALTER TABLE `broadcast_notification_read` ADD UNIQUE KEY `uq_broadcast_notification_read_broadcast_user` (`broadcast_id`, `user_id`), ALGORITHM=INPLACE, LOCK=NONE',
+  'SELECT ''broadcast_notification_read already has a unique key on (broadcast_id, user_id)'' AS status'
+);
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;

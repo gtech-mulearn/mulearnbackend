@@ -1,5 +1,5 @@
 {
- "source": {"file": "schema/latest.sql", "sha256": "f2341d54763f79dda7d843fa56a5428dec856d6d96767a17438587c6546e91a6"},
+ "source": {"file": "schema/latest.sql", "sha256": "ab4e9ca2d86ee44902e30f2fadc5016da8c3b2b0b618d90a36af990258e58203"},
  "tables": {
   "achievement": {
    "columns": {
@@ -175,7 +175,8 @@
    "indexes": {
     "PRIMARY": {"columns": ["id"], "type": "BTREE", "unique": true},
     "fk_broadcast_created_by": {"columns": ["created_by"], "type": "BTREE", "unique": false},
-    "fk_broadcast_notification_ref_actor_id": {"columns": ["actor_id"], "type": "BTREE", "unique": false}
+    "fk_broadcast_notification_ref_actor_id": {"columns": ["actor_id"], "type": "BTREE", "unique": false},
+    "uq_broadcast_notification_dedupe_key": {"columns": ["dedupe_key"], "type": "BTREE", "unique": true}
    }
   },
   "broadcast_notification_read": {
@@ -193,7 +194,8 @@
    "indexes": {
     "PRIMARY": {"columns": ["id"], "type": "BTREE", "unique": true},
     "fk_broadcast_notification_read_ref_broadcast_id": {"columns": ["broadcast_id"], "type": "BTREE", "unique": false},
-    "fk_broadcast_notification_read_ref_user_id": {"columns": ["user_id"], "type": "BTREE", "unique": false}
+    "fk_broadcast_notification_read_ref_user_id": {"columns": ["user_id"], "type": "BTREE", "unique": false},
+    "uq_broadcast_notification_read_broadcast_user": {"columns": ["broadcast_id", "user_id"], "type": "BTREE", "unique": true}
    }
   },
   "campus_execom_role": {
@@ -737,7 +739,7 @@
     "short_pitch": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 900, "nullable": true, "type": "varchar(900)"},
     "slug": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 100, "nullable": false, "type": "varchar(100)"},
     "state_id": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": true, "type": "varchar(36)"},
-    "status": {"collation": "utf8mb4_0900_ai_ci", "data_type": "enum", "default": "pending", "max_length": 8, "nullable": true, "type": "enum('pending','verified','rejected')"},
+    "status": {"collation": "utf8mb4_0900_ai_ci", "data_type": "enum", "default": "pending", "max_length": 11, "nullable": true, "type": "enum('pending','verified','rejected','deactivated')"},
     "tax_id": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 100, "nullable": true, "type": "varchar(100)"},
     "tech_stack": {"collation": null, "data_type": "json", "default": null, "max_length": null, "nullable": true, "type": "json"},
     "testimonials": {"collation": null, "data_type": "json", "default": null, "max_length": null, "nullable": true, "type": "json"},
@@ -1816,12 +1818,14 @@
    },
    "foreign_keys": {
     "fk_interest_group_ref_created_by": {"columns": ["created_by"], "on_delete": "CASCADE", "on_update": "NO ACTION", "referenced_columns": ["id"], "references": "user"},
+    "fk_interest_group_ref_sponsor_company_id": {"columns": ["sponsor_company_id"], "on_delete": "NO ACTION", "on_update": "NO ACTION", "referenced_columns": ["id"], "references": "company"},
     "fk_interest_group_ref_updated_by": {"columns": ["updated_by"], "on_delete": "CASCADE", "on_update": "NO ACTION", "referenced_columns": ["id"], "references": "user"}
    },
    "indexes": {
     "PRIMARY": {"columns": ["id"], "type": "BTREE", "unique": true},
     "code": {"columns": ["code"], "type": "BTREE", "unique": true},
     "fk_interest_group_ref_created_by": {"columns": ["created_by"], "type": "BTREE", "unique": false},
+    "fk_interest_group_ref_sponsor_company_id": {"columns": ["sponsor_company_id"], "type": "BTREE", "unique": false},
     "fk_interest_group_ref_updated_by": {"columns": ["updated_by"], "type": "BTREE", "unique": false},
     "name": {"columns": ["name"], "type": "BTREE", "unique": true}
    }
@@ -2842,7 +2846,7 @@
     "recurrence_interval": {"collation": null, "data_type": "int", "default": null, "max_length": null, "nullable": true, "type": "int"},
     "recurrence_type": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 20, "nullable": true, "type": "varchar(20)"},
     "requested_by": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": true, "type": "varchar(36)"},
-    "session_type": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": "ig_session", "max_length": 20, "nullable": false, "type": "varchar(20)"},
+    "session_type": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": "IG_SESSION", "max_length": 20, "nullable": false, "type": "varchar(20)"},
     "starts_at": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": false, "type": "datetime"},
     "status": {"collation": "utf8mb4_0900_ai_ci", "data_type": "enum", "default": null, "max_length": 16, "nullable": false, "type": "enum('REQUESTED','PENDING_APPROVAL','SCHEDULED','COMPLETED','CANCELLED','REJECTED')"},
     "title": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 150, "nullable": false, "type": "varchar(150)"},
@@ -2982,7 +2986,8 @@
     "PRIMARY": {"columns": ["id"], "type": "BTREE", "unique": true},
     "fk_notification_ref_actor_id": {"columns": ["actor_id"], "type": "BTREE", "unique": false},
     "fk_notification_ref_created_by": {"columns": ["created_by"], "type": "BTREE", "unique": false},
-    "idx_notification_user_created": {"columns": ["user_id", "created_at"], "type": "BTREE", "unique": false}
+    "idx_notification_user_created": {"columns": ["user_id", "created_at"], "type": "BTREE", "unique": false},
+    "uq_notification_user_dedupe_key": {"columns": ["user_id", "dedupe_key"], "type": "BTREE", "unique": true}
    }
   },
   "notification_log": {
@@ -4303,7 +4308,7 @@
     "job_id": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": false, "type": "varchar(36)"},
     "rejection_reason": {"collation": "utf8mb4_0900_ai_ci", "data_type": "text", "default": null, "max_length": 65535, "nullable": true, "type": "text"},
     "resume_link": {"collation": "utf8mb4_0900_ai_ci", "data_type": "text", "default": null, "max_length": 65535, "nullable": true, "type": "text"},
-    "status": {"collation": "utf8mb4_0900_ai_ci", "data_type": "enum", "default": "Pending", "max_length": 11, "nullable": false, "type": "enum('Pending','In-Review','Shortlisted','Interview','Rejected','Selected')"},
+    "status": {"collation": "utf8mb4_0900_ai_ci", "data_type": "enum", "default": "Pending", "max_length": 11, "nullable": false, "type": "enum('Pending','In-Review','Shortlisted','Interview','Rejected','Selected','Withdrawn')"},
     "updated_at": {"collation": null, "data_type": "datetime", "default": "CURRENT_TIMESTAMP", "max_length": null, "nullable": false, "type": "datetime"},
     "user_id": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": false, "type": "varchar(36)"}
    },
