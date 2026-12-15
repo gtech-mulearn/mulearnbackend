@@ -40,8 +40,9 @@ fans out to each area's `urls.py`.
 
 - **Python / Django 4.2.7**, **DRF 3.14.0**.
 - **Database: MySQL** (`mysqlclient`, `pymysql`). `CONN_MAX_AGE = 600`.
-- **All models are `managed = False`.** The database schema is owned externally (see
-  `schema.sql` and `alter-scripts/`). Django migrations are **not** the source of truth.
+- **All models are `managed = False`.** The database schema is owned externally, by alters in
+  the `db-scripts` repository; `schema/latest.sql` is the vendored copy, refreshed from there and
+  never edited by hand. Django migrations are **not** the source of truth.
 - **Auth: custom JWT (HS256, signed with `SECRET_KEY`)**, validated manually in
   `utils/permission.py`. `djangorestframework-simplejwt` is installed but the live path is the
   custom `CustomizePermission` / `JWTUtils`. Token *issuance* happens on a separate auth service
@@ -85,9 +86,9 @@ Rules must match this stack. Do not suggest tooling or patterns that aren't alre
 
 - **All models are `managed = False` with an explicit `db_table`.** Any new model or field must
   exactly mirror the real database (`db_column`, `db_table`, types, nullability). A model change
-  here does **not** alter the database — the corresponding schema change must land separately in
-  `schema.sql` / `alter-scripts/`. Flag any model/field addition that has no matching schema
-  artifact, and never assume `makemigrations`/`migrate` will apply it.
+  here does **not** alter the database — the corresponding schema change must land separately as
+  a `db-scripts` alter, then be vendored into `schema/latest.sql`. Flag any model/field addition
+  that has no matching schema change, and never assume `makemigrations`/`migrate` will apply it.
 - **Primary keys are `CharField(max_length=36)` UUIDs** (`default=uuid.uuid4`). New tables follow
   this; do not introduce `AutoField`/integer PKs or change PK type on existing tables.
 - **Audit columns follow a fixed pattern:** `created_by` / `updated_by` are FKs to `User` with
@@ -220,10 +221,10 @@ Rules must match this stack. Do not suggest tooling or patterns that aren't alre
 
 ## 10. Migration & Schema-Change Safety
 
-- Because models are `managed = False`, **schema changes are made in the database / `schema.sql` /
-  `alter-scripts/`, not through Django migrations.** A PR that adds a model field but no
-  corresponding DB schema change will pass code review and then fail at runtime with an unknown
-  column — flag the missing schema artifact.
+- Because models are `managed = False`, **schema changes are made as `db-scripts` alters and
+  vendored into `schema/latest.sql`, not through Django migrations.** A PR that adds a model field
+  but no corresponding schema change fails the parity tests in `tests/schema/` on the MySQL tier,
+  and at runtime with an unknown column — flag the missing schema change.
 - **Renaming/removing a field or table is a breaking change** across serializers, filters, raw
   references, and integrations. Require the cross-module trace (§3) and confirm backward
   compatibility for in-flight clients before approving.
@@ -263,7 +264,7 @@ Rules must match this stack. Do not suggest tooling or patterns that aren't alre
   endpoints that rely on `JWTUtils.fetch_role` need a real signed token, not just
   `force_authenticate`. Flag a test that claims to cover a role check but never exercises the JWT
   path.
-- **Do not demand tests for:** settings tweaks, schema/`alter-scripts` changes, `@extend_schema`
+- **Do not demand tests for:** settings tweaks, vendored `schema/` refreshes, `@extend_schema`
   doc-only edits, or cosmetic refactors.
 - Test behavior (response envelope, visibility, side effects), not private implementation details.
 
@@ -275,8 +276,8 @@ Rules must match this stack. Do not suggest tooling or patterns that aren't alre
    flows, FK checks). Use `User.every`.
 2. **An outbound `requests` call with no `timeout=`** and no `Timeout`/`RequestException` handling.
 3. **Returning a raw `Response`/`JsonResponse` from an API view** instead of `CustomResponse`.
-4. **Adding a model field with no matching `schema.sql` / `alter-scripts` change** (relying on
-   Django migrations on a `managed = False` model).
+4. **Adding a model field with no matching `db-scripts` alter and vendored `schema/latest.sql`
+   change** (relying on Django migrations on a `managed = False` model).
 5. **Deriving identity/roles from `request.data` or query params** instead of `JWTUtils`.
 6. **A new view missing `authentication_classes` and/or a role/key decorator** on non-public data.
 7. **A list endpoint serializing related/method fields without `select_related`/`prefetch_related`**,
