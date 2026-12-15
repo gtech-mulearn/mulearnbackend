@@ -18,6 +18,7 @@ The ledger must start out equal to today's balances: every user's ledger sum mus
 ## Before you start
 
 - Issues 0085 and 0093 must be merged.
+- Settle the open question about approved rows with no karma (`docs/architecture/modules/contributions.md`, Open questions): an award entry can't have amount 0.
 
 ## What to do
 

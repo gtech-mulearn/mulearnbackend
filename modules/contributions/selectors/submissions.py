@@ -19,7 +19,8 @@ def appraisal_queue(principal: Principal, cursor: str | None = None, limit: int 
 
     "May appraise" is contributions.appraise (policies.can_appraise): a global Appraiser grant covers
     every submission, an interest-group one the submissions for its group's tasks. ``cursor`` is the
-    submission_id ending the previous page.
+    submission_id ending the previous page. It must be a submission the queue could show this
+    principal, in scope and not their own, whatever its status now: any other id is refused.
 
     Each pending status is read on its own, in (created_at, id) order, so MySQL walks
     idx_karma_activity_log_status_created and stops at the page size instead of sorting every
@@ -39,7 +40,8 @@ def appraisal_queue(principal: Principal, cursor: str | None = None, limit: int 
             return QueuePage((), None)
         pending = pending.filter(task_id__in=task_ids)
     if cursor is not None:
-        after = KarmaActivityLogRow.objects.filter(id=cursor).values_list("created_at", "id").first()
+        # Looked up before the status filter, so a page still resumes after its last row is decided.
+        after = pending.filter(id=cursor).values_list("created_at", "id").first()
         if after is None:
             raise invalid_cursor()
         created_at, submission_id = after
