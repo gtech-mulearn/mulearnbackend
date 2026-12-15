@@ -58,7 +58,7 @@ def mentor_active_required(func):
         if not UserMentor.objects.filter(user_id=user_id, is_active=True).exists():
             return CustomResponse(
                 general_message="Your mentor account is deactivated. Please contact an administrator."
-            ).get_failure_response(status_code=403)
+            ).get_forbidden_response()
         return func(self, request, *args, **kwargs)
     return wrapper
 
@@ -69,6 +69,14 @@ def mentor_active_required(func):
 def format_time(date_time):
     formatted_time = date_time.strftime("%Y-%m-%d %H:%M:%S%z")
     return datetime.strptime(formatted_time, "%Y-%m-%d %H:%M:%S%z")
+
+
+def token_error_message(exc) -> str:
+    """The text to send for a failed token check: our own message when we
+    raised it, otherwise a generic one (no library or internal error text)."""
+    if isinstance(exc, UnauthorizedAccessException) and isinstance(exc.detail, str):
+        return exc.detail
+    return "Token Expired or Invalid"
 
 
 class CustomizePermission(BasePermission):
@@ -90,7 +98,7 @@ class CustomizePermission(BasePermission):
         except UnauthorizedAccessException as e:
             raise e
         except Exception as e:
-            raise UnauthorizedAccessException(str(e))
+            raise UnauthorizedAccessException(token_error_message(e)) from e
 
     def authenticate(self, request):
         """
@@ -257,29 +265,16 @@ class JWTUtils:
             check_token_family(payload, "main")
 
             return None, payload
-        except jwt.exceptions.InvalidSignatureError as e:
-            raise UnauthorizedAccessException(
-                {
-                    "hasError": True,
-                    "message": {"general": [str(e)]},
-                    "statusCode": 1000,
-                }
-            ) from e
-        except jwt.exceptions.DecodeError as e:
-            raise UnauthorizedAccessException(
-                {
-                    "hasError": True,
-                    "message": {"general": [str(e)]},
-                    "statusCode": 1000,
-                }
-            ) from e
         except AuthenticationFailed as e:
             raise UnauthorizedAccessException(str(e)) from e
         except Exception as e:
+            # statusCode 1000 tells the dashboard to refresh the token. The
+            # text is ours ("Token Expired or Invalid", "Empty Token"...) or a
+            # generic one: never a library's or an unexpected error's (P1.4).
             raise UnauthorizedAccessException(
                 {
                     "hasError": True,
-                    "message": {"general": [str(e)]},
+                    "message": {"general": [token_error_message(e)]},
                     "statusCode": 1000,
                 }
             ) from e
@@ -310,6 +305,8 @@ class JWTUtils:
 # capability_required and JWTUtils.fetch_role are all built on current_roles.
 
 ROLE_REQUIRED_MESSAGE = "You do not have the required role to access this page."
+PERMISSION_REQUIRED_MESSAGE = "You do not have permission to access this resource."
+TOKEN_INVALID_MESSAGE = "Token Expired or Invalid"
 _HTTP_HANDLERS = ("get", "post", "put", "patch", "delete")
 
 
@@ -364,7 +361,8 @@ def has_role(request, roles) -> bool:
 
 
 def _role_denied():
-    return CustomResponse(general_message=ROLE_REQUIRED_MESSAGE).get_failure_response()
+    # 403, not 400: the request was understood, the caller is not allowed (P1.4).
+    return CustomResponse(general_message=ROLE_REQUIRED_MESSAGE).get_forbidden_response()
 
 
 def require_roles(roles, denied=_role_denied):
@@ -693,11 +691,11 @@ def dynamic_role_required(type):
             try:
                 user_id = _authenticated_payload(request)["id"]
             except UnauthorizedAccessException:
-                return CustomResponse().get_unauthorized_response()
+                return CustomResponse(general_message=TOKEN_INVALID_MESSAGE).get_unauthorized_response()
             access = get_dynamic_access(type)
             if has_role(request, access["roles"]) or _id_in(user_id, access["users"]):
                 return view_func(obj, request, *args, **kwargs)
-            return CustomResponse().get_unauthorized_response()
+            return CustomResponse(general_message=PERMISSION_REQUIRED_MESSAGE).get_forbidden_response()
 
         return wrapped_view_func
 
@@ -762,8 +760,8 @@ def capability_required(management_type: str, allow_admin: bool = True):
             if request_has_capability(request, management_type, allow_admin=allow_admin):
                 return view_func(obj, request, *args, **kwargs)
             return CustomResponse(
-                general_message="You do not have permission to access this resource."
-            ).get_failure_response()
+                general_message=PERMISSION_REQUIRED_MESSAGE
+            ).get_forbidden_response()
 
         return wrapped_view_func
 

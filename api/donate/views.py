@@ -8,6 +8,7 @@ from django.http import HttpResponse
 from rest_framework.views import APIView
 
 from utils.response import CustomResponse
+from utils.exception import hidden_error
 from utils.utils import send_template_mail
 from .donate_serializer import DonorSerializer, DonationSerializer, SubscriptionSerializer, OrderSerializer, BankTransferSerializer
 from db.donor import Donor
@@ -688,7 +689,7 @@ class RazorPaySubscriptionAPI(APIView):
         except razorpay.errors.BadRequestError as e:
             return CustomResponse(general_message=str(e)).get_failure_response()
         except Exception as e:
-            return CustomResponse(general_message=f"Error creating subscription: {str(e)}").get_failure_response()
+            return CustomResponse(general_message=hidden_error("donate_subscription_create", "Error creating subscription.")).get_failure_response()
 
 
 class RazorPaySubscriptionVerification(APIView):
@@ -825,7 +826,7 @@ class RazorPaySubscriptionVerification(APIView):
         except razorpay.errors.SignatureVerificationError as e:
             return CustomResponse(general_message="Subscription Payment Verification Failed").get_failure_response()
         except Exception as e:
-            return CustomResponse(general_message=f"Error verifying subscription: {str(e)}").get_failure_response()
+            return CustomResponse(general_message=hidden_error("donate_subscription_verify", "Error verifying subscription.")).get_failure_response()
 
 
 # ============================================
@@ -901,7 +902,7 @@ class BankTransferAPI(APIView):
                 }
             ).get_success_response()
             
-        except ValueError as e:
-            return CustomResponse(general_message=str(e)).get_failure_response()
-        except Exception as e:
-            return CustomResponse(general_message=f"Error processing bank transfer: {str(e)}").get_failure_response()
+        except ValueError:
+            return CustomResponse(general_message=hidden_error("donate_bank_transfer", "Invalid bank transfer details.")).get_failure_response()
+        except Exception:
+            return CustomResponse(general_message=hidden_error("donate_bank_transfer", "Error processing bank transfer.")).get_failure_response()

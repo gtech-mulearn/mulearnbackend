@@ -5,6 +5,7 @@ from utils.utils import EXTERNAL_REQUEST_TIMEOUT
 from django.conf import settings
 from rest_framework.views import APIView
 from utils.response import CustomResponse
+from utils.exception import hidden_error
 from .serializers import IssueVCSerializer
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiResponse
 from rest_framework import serializers as s
@@ -46,7 +47,7 @@ class IssueVerifiableCredentialView(APIView):
                 ).get_success_response()
             except requests.exceptions.RequestException as e:
                 return CustomResponse(
-                    response={"error": str(e)}
+                    response={"error": hidden_error("qseverse_proxy", "Partner service error. Please try again.")}
                 ).get_failure_response()
         return CustomResponse(
             response=serializer.errors
@@ -78,7 +79,7 @@ class GetAllConnectedUsersView(APIView):
             ).get_success_response()
         except requests.exceptions.RequestException as e:
             return CustomResponse(
-                response={"error": str(e)}
+                response={"error": hidden_error("qseverse_proxy", "Partner service error. Please try again.")}
             ).get_failure_response()
 
 
@@ -117,7 +118,7 @@ class GetConnectedUserView(APIView):
             ).get_success_response()
         except requests.exceptions.RequestException as e:
             return CustomResponse(
-                response={"error": str(e)}
+                response={"error": hidden_error("qseverse_proxy", "Partner service error. Please try again.")}
             ).get_failure_response()
 
 
@@ -148,5 +149,5 @@ class GetQSCredentialsView(APIView):
             ).get_success_response()
         except requests.exceptions.RequestException as e:
             return CustomResponse(
-                response={"error": str(e)}
+                response={"error": hidden_error("qseverse_proxy", "Partner service error. Please try again.")}
             ).get_failure_response()
