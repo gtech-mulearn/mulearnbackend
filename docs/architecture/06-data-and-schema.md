@@ -137,7 +137,7 @@ GROUP BY w.user_id, w.karma
 HAVING w.karma <> COALESCE(SUM(e.amount), 0);
 ```
 
-**Migrating to the ledger.** Every existing user gets one `opening` entry, equal to today's `wallet.karma`. The backfill runs in batches of at most 5,000 ids, off-peak, resumable and idempotent through the ledger keys. It shows a dry-run report first.
+**Migrating to the ledger.** Every existing user gets their classified approvals as `award` entries and their legacy negative-karma rows as `penalty` entries. They also get one `opening` entry: today's `wallet.karma` less those entries, so their ledger sum equals `wallet.karma`. A user whose opening would be below zero is held for review ([contributions](modules/contributions.md#backfilling-the-ledger)). The backfill runs in batches of at most 5,000 ids, off-peak, resumable and idempotent through the ledger keys. It shows a dry-run report first.
 
 ## Proposed data model for the core
 
