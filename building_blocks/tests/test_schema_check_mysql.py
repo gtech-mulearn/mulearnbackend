@@ -1,8 +1,9 @@
 """The schema check against the vendored schema on MySQL (issue 0052).
 
-The vendored schema has no schema_migration table until the db-scripts runner (issue 0050) adds
-it, so this checks what every environment sees today. It only reads: creating a table here would
-commit (DDL ends MySQL's transaction) and leak into the test database.
+The vendored schema has no schema_migration table: the db-scripts runner (issue 0050) creates it
+the first time it runs on a database, so this checks a database it hasn't run on yet. It only
+reads: creating a table here would commit (DDL ends MySQL's transaction) and leak into the test
+database.
 """
 
 import logging
