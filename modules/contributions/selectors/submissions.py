@@ -62,11 +62,15 @@ def submission_status(submission_id: str) -> SubmissionStatusDTO | None:
 
 
 def task_id_for_hashtag(hashtag: str) -> str | None:
-    """The active task with this hashtag, or None.
+    """The active, undeleted task with this hashtag, or None.
 
     Like the Discord bot's lookup, the hashtag matches regardless of case (task_list.hashtag's
-    collation). Hashtags aren't unique, so an exact-case match wins, then the lowest id."""
-    matches = list(TaskRow.objects.filter(hashtag=hashtag, active=True).order_by("id").values_list("id", "hashtag"))
+    collation). Hashtags aren't unique, so an exact-case match wins, then the lowest id.
+
+    Unlike the bot, a deleted task never matches: owners delete a task by setting is_deleted and
+    leave active as it was, so active alone would still name it, even over a live task."""
+    live = TaskRow.objects.filter(hashtag=hashtag, active=True, is_deleted=False)
+    matches = list(live.order_by("id").values_list("id", "hashtag"))
     exact = [task_id for task_id, tag in matches if tag == hashtag]
     if exact:
         return exact[0]

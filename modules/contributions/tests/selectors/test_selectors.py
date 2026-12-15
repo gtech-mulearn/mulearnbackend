@@ -293,20 +293,35 @@ def test_a_hashtag_names_its_active_task(world):
     type_id = str(uuid.uuid4())
     insert("task_type", id=type_id, title="Probe", **audit())
 
-    def a_task(hashtag, active=True, task_id=None):
+    def a_task(hashtag, active=True, is_deleted=False, task_id=None):
         task_id = task_id or str(uuid.uuid4())
-        insert("task_list", id=task_id, hashtag=hashtag, title="t", type_id=type_id, active=active, **audit())
+        insert(
+            "task_list",
+            id=task_id,
+            hashtag=hashtag,
+            title="t",
+            type_id=type_id,
+            active=active,
+            is_deleted=is_deleted,
+            **audit(),
+        )
         return task_id
 
     a_task("#retired-probe", active=False)
+    a_task("#deleted-probe", is_deleted=True)
     lower = a_task("#case-probe", task_id="00000000-0000-4000-8000-00000000000a")
     exact = a_task("#Case-Probe", task_id="00000000-0000-4000-8000-00000000000b")
+    # A deleted task loses to a live one, even with the exact case and the lowest id.
+    a_task("#Live-Probe", is_deleted=True, task_id="00000000-0000-4000-8000-00000000000c")
+    live = a_task("#live-probe", task_id="00000000-0000-4000-8000-00000000000d")
 
     assert public.task_id_for_hashtag("#retired-probe") is None
+    assert public.task_id_for_hashtag("#deleted-probe") is None
     assert public.task_id_for_hashtag("#no-such-probe") is None
     assert public.task_id_for_hashtag("#Case-Probe") == exact
     assert public.task_id_for_hashtag("#case-probe") == lower
     assert public.task_id_for_hashtag("#CASE-PROBE") == lower  # no exact match: the lowest id
+    assert public.task_id_for_hashtag("#Live-Probe") == live
 
 
 # Query counts
