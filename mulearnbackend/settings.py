@@ -94,6 +94,10 @@ MIDDLEWARE = [
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "django.middleware.common.CommonMiddleware",
     "mulearnbackend.middlewares.UniversalErrorHandlerMiddleware",
+    # Last, once REQUEST_DEADLINES is on (issue 0033): it stops a slow read-only request and
+    # answers 503, and every middleware above handles that answer (CORS headers among others).
+    # Its deadline counts from nginx's X-Request-Start, not from when the request gets here.
+    "building_blocks.request_deadline.RequestDeadlineMiddleware",
 ]
 
 # The debug toolbar instruments every request (SQL capture, panels, template
@@ -118,6 +122,9 @@ REST_FRAMEWORK = {
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     # One handler renders every error (issue 0019); legacy error responses keep their bodies.
     "EXCEPTION_HANDLER": "building_blocks.api.exceptions.exception_handler",
+    # The client address rate limits use (BaseThrottle.get_ident), counted from the right of
+    # X-Forwarded-For: set it to the number of proxies in front (issue 0033, deploy/nginx/mulearn.conf).
+    "NUM_PROXIES": config.get("NUM_PROXIES"),
 }
 
 # The token check behind MuLearnAPIView and PublicAPIView (issue 0026, building_blocks/api/authentication.py):
@@ -265,6 +272,8 @@ _log_formatter = "json" if LOG_FORMAT == "json" else "verbose"
 # Statements slower than this are logged at WARNING with the request id and without parameter
 # values (building_blocks/observability/slow_queries.py). 0 logs every statement.
 SLOW_QUERY_MS = config.get("SLOW_QUERY_MS")
+# The per-request deadline (issue 0033, building_blocks/request_deadline.py).
+REQUEST_DEADLINES = config.get("REQUEST_DEADLINES")
 
 LOGGING = {
     "version": 1,

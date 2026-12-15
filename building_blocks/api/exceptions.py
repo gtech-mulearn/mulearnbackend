@@ -61,12 +61,14 @@ def envelope(*, http_status: int, code: str, general=None, fields=None, headers=
     )
 
 
+def json_envelope(*, http_status: int, code: str, general=None) -> JsonResponse:
+    """The error envelope as a plain Django response, for code that answers outside a DRF view."""
+    return JsonResponse(_body(http_status=http_status, code=code, general=general), status=http_status)
+
+
 def server_error(request) -> JsonResponse:
     """handler500: Django's 500, as a JSON envelope instead of an HTML page."""
-    return JsonResponse(
-        _body(http_status=500, code="internal_error", general=[INTERNAL_ERROR_MESSAGE]),
-        status=500,
-    )
+    return json_envelope(http_status=500, code="internal_error", general=[INTERNAL_ERROR_MESSAGE])
 
 
 def _camel(name: str) -> str:

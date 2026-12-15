@@ -34,6 +34,8 @@ import secrets
 from django.core.cache import cache
 from django.db import transaction
 
+from building_blocks import request_deadline
+
 # A member is an active LEARNER link. Leaving only sets is_active=False and
 # rejoining reactivates the same row, so inactive rows must not be counted;
 # mentor/lead links are not members.
@@ -90,11 +92,14 @@ def cached_ig_list(base_key, build, ttl):
     except Exception:
         return build()
     if data is None:
-        data = build()
-        try:
-            cache.set(key, data, ttl)
-        except Exception:
-            pass
+        # Every caller shares the list (issue 0033). Claimed by base_key, so one request fills a
+        # list at a time even across a version change.
+        with request_deadline.filling(base_key):
+            data = build()
+            try:
+                cache.set(key, data, ttl)
+            except Exception:
+                pass
     return data
 
 

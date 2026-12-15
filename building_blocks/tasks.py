@@ -50,7 +50,7 @@ from celery import Task, shared_task
 from dateutil.parser import isoparse
 from django.db import transaction
 
-from building_blocks import clock
+from building_blocks import clock, request_deadline
 
 logger = logging.getLogger(__name__)
 
@@ -256,7 +256,15 @@ def _plain_copy(caller: str, task, args: tuple, kwargs: dict) -> tuple[list, dic
 
 
 def _after_commit(send) -> None:
-    """Call send once the current transaction commits, or now outside one."""
+    """Call send once the current transaction commits, or now outside one.
+
+    A task sent is a change (issue 0033, building_blocks/request_deadline.py): from then on the
+    request runs to the end, and a GET whose time is already up is stopped before it sends one, so a
+    client's retry can't send it twice. It counts when the send is arranged, inside the transaction:
+    a stop there rolls the transaction back. Raised from Django's on_commit loop instead, it would
+    come after the COMMIT and skip the transaction's other callbacks.
+    """
+    request_deadline.changed_something()
     if transaction.get_connection().in_atomic_block:
         transaction.on_commit(send)
     else:

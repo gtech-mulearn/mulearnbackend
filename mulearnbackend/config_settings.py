@@ -26,6 +26,14 @@ declare(
     # db-scripts runner records applied alters on production (issue 0051).
     Setting("SCHEMA_CHECK", Choices({"warn", "enforce"}), default="warn"),
     Setting("ENABLE_SWAGGER", bool, default=False),
+    # The per-request deadline (issue 0033, building_blocks/request_deadline.py): 9 s, 29 s on long
+    # admin paths, for GET and HEAD requests that haven't changed anything. Turned on with the
+    # gunicorn and nginx cut-over (issues 0045, 0047).
+    Setting("REQUEST_DEADLINES", bool, default=False),
+    # How many proxies in front of the app append to X-Forwarded-For (DRF's NUM_PROXIES): 1 behind
+    # nginx alone, 2 behind the load balancer and nginx. Unset, DRF counts callers by the whole
+    # header, which a caller can write themselves; 0 ignores the header.
+    Setting("NUM_PROXIES", int, default=None, minimum=0),
     # @command raises on a cross-module transaction when on, and logs and counts when off.
     # Unset means DEBUG (building_blocks/persistence/command.py).
     Setting("COMMAND_GUARD_STRICT", bool, default=None),

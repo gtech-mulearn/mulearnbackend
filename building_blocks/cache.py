@@ -18,6 +18,7 @@ the state database also holds the Celery broker's queues.
 """
 
 import logging
+import secrets
 
 from django.core.cache import caches
 from django.utils.connection import ConnectionProxy
@@ -64,6 +65,29 @@ def redis_caches(cache_url: str, state_url: str) -> dict:
         "default": _redis_alias(cache_url, CACHE_KEY_PREFIX, miss_on_error=True),
         STATE_ALIAS: _redis_alias(state_url, STATE_KEY_PREFIX, miss_on_error=False),
     }
+
+
+def claim(store, key: str, timeout: float) -> str | None:
+    """Take ``key`` in ``store`` for ``timeout`` seconds if nobody holds it: the claim's token, or None.
+
+    The token is this claim's alone. Pass it to let_go(), which deletes the key only while it still
+    holds that token, so a holder whose claim lapsed (or, on the default cache, was evicted) never
+    lets go of a claim another took after it. For a claim that only saves duplicated work, such as
+    one build of a shared cache at a time: see let_go() for the one case where two run at once.
+    """
+    token = secrets.token_hex(16)
+    return token if store.add(key, token, timeout=timeout) else None
+
+
+def let_go(store, key: str, token: str) -> None:
+    """Delete ``key`` from ``store`` if it still holds ``token``, from claim().
+
+    A read, then a delete: not one atomic step. Another's claim is deleted only if this one lapses,
+    and another is taken, in the moment between the two; two holders then run at once, as they would
+    after an eviction.
+    """
+    if store.get(key) == token:
+        store.delete(key)
 
 
 def _redis_client():

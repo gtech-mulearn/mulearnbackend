@@ -39,6 +39,7 @@ from utils.types import (
     TFPTasksHashtags,
 )
 from utils.utils import DiscordWebhooks
+from building_blocks import request_deadline
 from django.contrib.auth.hashers import check_password
 
 from . import profile_serializer
@@ -467,8 +468,11 @@ class ShareUserProfileAPI(APIView):
                 f"{settings.FR_DOMAIN_NAME}/favicon.ico/"  # Replace with your logo URL
             )
             try:
-                logo_response = requests.get(logo_url, timeout=(3, 10))
+                # A read: in a request that can be stopped, no longer than the time left (issue 0033).
+                logo_response = requests.get(logo_url, timeout=request_deadline.read_timeout((3, 10)))
             except requests.exceptions.RequestException:
+                # When the request's own time ran out, it answers the deadline's 503 instead.
+                request_deadline.raise_if_out_of_time()
                 logo_response = None
 
             if logo_response is not None and logo_response.status_code == 200:
@@ -829,71 +833,73 @@ class KarmaFeedAPI(APIView):
         if cached_response:
             return CustomResponse(response=cached_response).get_success_response()
 
-        first_day_of_last_month = (today.replace(day=1) - timedelta(days=1)).replace(
-            day=1
-        )
-        last_day_of_last_month = today.replace(day=1) - timedelta(days=1)
+        # Every caller shares the day's feed (issue 0033).
+        with request_deadline.filling(cache_key):
+            first_day_of_last_month = (today.replace(day=1) - timedelta(days=1)).replace(
+                day=1
+            )
+            last_day_of_last_month = today.replace(day=1) - timedelta(days=1)
 
-        top_user = (
-            KarmaActivityLog.objects.filter(
-                appraiser_approved=True,
-                created_at__date__range=(
-                    first_day_of_last_month,
-                    last_day_of_last_month,
+            top_user = (
+                KarmaActivityLog.objects.filter(
+                    appraiser_approved=True,
+                    created_at__date__range=(
+                        first_day_of_last_month,
+                        last_day_of_last_month,
+                    ),
+                )
+                .values("user_id", "user__full_name", "user__muid")
+                .annotate(total_karma=Sum("karma"))
+                .order_by("-total_karma")  # Sort by highest total_karma
+                .first()  # Get the first entry (highest total_karma)
+            )
+
+            top_user = {
+                "karma": top_user["total_karma"] if top_user else 0,
+                "full_name": top_user["user__full_name"] if top_user else None,
+                "muid": top_user["user__muid"] if top_user else None,
+            }
+
+            # Fetch the top college based on last month's karma
+            top_org = (
+                KarmaActivityLog.objects.select_related("user")
+                .prefetch_related("user__user_organization_link_user__org")
+                .filter(
+                    appraiser_approved=True,
+                    created_at__date__range=(
+                        first_day_of_last_month,
+                        last_day_of_last_month,
+                    ),
+                )
+                .values(
+                    "user__user_organization_link_user__org__id",
+                    "user__user_organization_link_user__org__title",
+                )
+                .annotate(total_karma=Sum("karma"))
+                .order_by("-total_karma")  # Sort by highest total_karma
+                .first()  # Get the first entry (highest total_karma)
+            )
+
+            top_college = {
+                "karma": top_org["total_karma"] if top_org else 0,
+                "name": (
+                    top_org["user__user_organization_link_user__org__title"]
+                    if top_org
+                    else None
                 ),
-            )
-            .values("user_id", "user__full_name", "user__muid")
-            .annotate(total_karma=Sum("karma"))
-            .order_by("-total_karma")  # Sort by highest total_karma
-            .first()  # Get the first entry (highest total_karma)
-        )
+            }
 
-        top_user = {
-            "karma": top_user["total_karma"] if top_user else 0,
-            "full_name": top_user["user__full_name"] if top_user else None,
-            "muid": top_user["user__muid"] if top_user else None,
-        }
-
-        # Fetch the top college based on last month's karma
-        top_org = (
-            KarmaActivityLog.objects.select_related("user")
-            .prefetch_related("user__user_organization_link_user__org")
-            .filter(
-                appraiser_approved=True,
-                created_at__date__range=(
-                    first_day_of_last_month,
-                    last_day_of_last_month,
-                ),
-            )
-            .values(
-                "user__user_organization_link_user__org__id",
-                "user__user_organization_link_user__org__title",
-            )
-            .annotate(total_karma=Sum("karma"))
-            .order_by("-total_karma")  # Sort by highest total_karma
-            .first()  # Get the first entry (highest total_karma)
-        )
-
-        top_college = {
-            "karma": top_org["total_karma"] if top_org else 0,
-            "name": (
-                top_org["user__user_organization_link_user__org__title"]
-                if top_org
-                else None
-            ),
-        }
-
-        response = {
-            "top_user": top_user,
-            "top_college": top_college,
-        }
-        try:
-            midnight = now().replace(hour=23, minute=59, second=59)
-            cache_timeout = (midnight - now()).seconds
-            cache.set(cache_key, response, cache_timeout)
-        except Exception as e:
-            print(e)
-            pass
+            response = {
+                "top_user": top_user,
+                "top_college": top_college,
+            }
+            try:
+                midnight = now().replace(hour=23, minute=59, second=59)
+                cache_timeout = (midnight - now()).seconds
+                cache.set(cache_key, response, cache_timeout)
+            except Exception as e:
+                print(e)
+                pass
 
         return CustomResponse(response=response).get_success_response()
 

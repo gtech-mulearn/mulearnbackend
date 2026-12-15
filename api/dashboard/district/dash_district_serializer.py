@@ -3,6 +3,8 @@ from datetime import timedelta
 from django.db.models import Count, Sum
 from rest_framework import serializers
 
+from building_blocks import request_deadline
+
 from db.organization import UserOrganizationLink, Organization
 from db.task import KarmaActivityLog, Level
 from db.user import User
@@ -45,29 +47,31 @@ class DistrictDetailsSerializer(serializers.ModelSerializer):
         except Exception:
             ranking = None
         if ranking is None:
-            org_karma_dict = (
-                UserOrganizationLink.objects.filter(
-                    org__org_type=OrganizationType.COLLEGE.value)
-                .values("org__district")
-                .annotate(total_karma=Sum("user__wallet_user__karma"))
-            ).order_by("-total_karma", "org__created_at")
+            # Every caller shares the ranking (issue 0033).
+            with request_deadline.filling("dashboard:district_karma_ranking"):
+                org_karma_dict = (
+                    UserOrganizationLink.objects.filter(
+                        org__org_type=OrganizationType.COLLEGE.value)
+                    .values("org__district")
+                    .annotate(total_karma=Sum("user__wallet_user__karma"))
+                ).order_by("-total_karma", "org__created_at")
 
-            rank_dict = {
-                data["org__district"]: data["total_karma"]
-                if data["total_karma"] is not None
-                else 0
-                for data in org_karma_dict
-            }
+                rank_dict = {
+                    data["org__district"]: data["total_karma"]
+                    if data["total_karma"] is not None
+                    else 0
+                    for data in org_karma_dict
+                }
 
-            # Same order as before: by karma, highest first (stable sort keeps
-            # the query's created_at tie order).
-            ranking = [
-                key for key, _ in sorted(rank_dict.items(), key=lambda x: x[1], reverse=True)
-            ]
-            try:
-                cache.set("dashboard:district_karma_ranking", ranking, RANKING_TTL)
-            except Exception:
-                pass
+                # Same order as before: by karma, highest first (stable sort keeps
+                # the query's created_at tie order).
+                ranking = [
+                    key for key, _ in sorted(rank_dict.items(), key=lambda x: x[1], reverse=True)
+                ]
+                try:
+                    cache.set("dashboard:district_karma_ranking", ranking, RANKING_TTL)
+                except Exception:
+                    pass
 
         if obj.org.district.id in ranking:
             return ranking.index(obj.org.district.id) + 1

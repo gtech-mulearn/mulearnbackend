@@ -522,3 +522,171 @@ def test_config_check_reports_values_out_of_range(env, key, raw):
     problems = config.problems(source={f"HTTP_PARTNER_{key}": raw}.get, env="local")
 
     assert any(f"HTTP_PARTNER_{key}" in problem for problem in problems), problems
+
+
+# --- the request deadline (issue 0033) ---------------------------------------------------------
+
+
+class DeadlineClock:
+    """building_blocks.request_deadline's clocks, moved by hand."""
+
+    def __init__(self):
+        self.now = 500.0
+
+    def monotonic(self):
+        return self.now
+
+    def time(self):
+        return self.now
+
+
+@pytest.fixture
+def deadline(monkeypatch):
+    """Runs the test as inside a request; ``deadline(left, stoppable=...)`` sets its time left."""
+    from building_blocks import request_deadline
+
+    clock = DeadlineClock()
+    monkeypatch.setattr(request_deadline, "time", clock)
+    tokens = []
+
+    def start(left, *, stoppable=True):
+        state = request_deadline._Budget(ends_at=clock.now + left, stoppable=stoppable)
+        tokens.append(request_deadline._budget.set(state))
+        return state
+
+    start.clock = clock
+    yield start
+    for token in reversed(tokens):
+        request_deadline._budget.reset(token)
+
+
+def test_a_read_in_a_request_that_can_be_stopped_gets_no_more_than_the_time_left(env, deadline):
+    transport = FakeTransport()
+    client = env(transport=transport)
+    deadline(1.5)
+
+    client.get("/v1/status")
+
+    assert transport.calls[0][2] == (1.5, 1.5)
+
+
+def test_a_read_with_more_time_left_keeps_the_clients_timeouts(env, deadline):
+    transport = FakeTransport()
+    client = env(transport=transport)
+    deadline(30)
+
+    client.get("/v1/status")
+
+    assert transport.calls[0][2] == (2, 5)
+
+
+def test_a_read_with_no_time_left_is_never_sent(env, deadline):
+    from building_blocks.request_deadline import RequestStopped
+
+    transport = FakeTransport()
+    client = env(transport=transport)
+    deadline(0)
+
+    with pytest.raises(RequestStopped):
+        client.get("/v1/status")
+
+    assert transport.calls == []
+
+
+def test_a_shortened_read_that_times_out_stops_the_request_and_counts_no_failure(env, deadline):
+    from building_blocks.request_deadline import RequestStopped
+
+    transport = FakeTransport(requests.ReadTimeout("slow"), 200)
+    client = env(transport=transport, breaker_failures=1, retries=2)
+    deadline(1.5)
+
+    def the_time_runs_out():
+        deadline.clock.now += 1.5
+
+    transport.during_send = the_time_runs_out
+
+    with pytest.raises(RequestStopped):
+        client.get("/v1/status")
+
+    assert len(transport.calls) == 1
+    assert not client.breaker.is_open
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        # requests raises ConnectionError, not Timeout, when a read of the body times out.
+        requests.ConnectionError("Read timed out."),
+        requests.exceptions.ChunkedEncodingError("cut off"),
+    ],
+)
+def test_any_transport_error_once_the_shortened_time_is_spent_stops_and_counts_no_failure(env, deadline, error):
+    from building_blocks.request_deadline import RequestStopped
+
+    transport = FakeTransport(error, 200)
+    client = env(transport=transport, breaker_failures=1, retries=2)
+    deadline(1.5)
+
+    def the_time_runs_out():
+        deadline.clock.now += 1.5
+
+    transport.during_send = the_time_runs_out
+
+    with pytest.raises(RequestStopped):
+        client.get("/v1/status")
+
+    assert len(transport.calls) == 1
+    assert not client.breaker.is_open
+
+
+def test_a_timeout_with_time_still_left_is_an_ordinary_failure_and_is_retried(env, deadline):
+    transport = FakeTransport(requests.ReadTimeout("slow"), 200)
+    client = env(transport=transport, retries=2)
+    deadline(1.5)
+
+    assert client.get("/v1/status").status_code == 200
+    assert len(transport.calls) == 2
+
+
+def test_a_stopped_trial_call_frees_the_breaker_for_the_next_trial(env, deadline):
+    from building_blocks import request_deadline
+    from building_blocks.request_deadline import RequestStopped
+
+    transport = FakeTransport(requests.ConnectionError(), 200)
+    client = env(transport=transport, breaker_failures=1, breaker_reset=30, retries=0)
+    with pytest.raises(DependencyUnavailable):
+        client.post("/v1/thing")
+    env.clock.now += 31
+    token = request_deadline._budget.set(request_deadline._Budget(ends_at=deadline.clock.now, stoppable=True))
+    try:
+        with pytest.raises(RequestStopped):
+            client.get("/v1/thing")
+    finally:
+        request_deadline._budget.reset(token)
+
+    assert client.get("/v1/thing").status_code == 200
+
+
+def test_the_backoff_is_no_longer_than_the_time_left(env, deadline):
+    transport = FakeTransport(requests.ConnectionError(), 200)
+    client = env(transport=transport, retries=2)
+    deadline(0.1)
+
+    client.get("/v1/status")
+
+    assert env.sleeps == [pytest.approx(0.1)]
+
+
+@pytest.mark.parametrize("method", ["post", "put", "patch", "delete"])
+def test_any_other_method_keeps_its_timeouts_and_the_request_then_runs_to_the_end(env, deadline, method):
+    from building_blocks import request_deadline
+
+    transport = FakeTransport()
+    client = env(transport=transport)
+    state = deadline(1.0)
+
+    getattr(client, method)("/v1/thing")
+
+    assert transport.calls[0][2] == (2, 5)
+    assert state.changed is True
+    assert request_deadline.time_to_stop() is None

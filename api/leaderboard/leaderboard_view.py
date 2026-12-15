@@ -18,7 +18,8 @@ import json
 import logging
 import time
 from django.core.cache import cache
-from building_blocks.cache import state
+from building_blocks import request_deadline
+from building_blocks.cache import claim, let_go, state
 from mu_celery.leaderboard_cron import _build_students_leaderboard, STUDENTS_ALL_KEY, TTL
 
 logger = logging.getLogger(__name__)
@@ -58,12 +59,15 @@ def get_or_rebuild_leaderboard(cache_key, builder_fn, timeout=TTL):
     if cached:
         return json.loads(cached)
 
-    # 2. Try acquiring atomic rebuild lock (auto-expires in 30s to prevent deadlocks).
-    # The lock is state; the board it guards stays on the evictable cache.
+    # 2. Try acquiring atomic rebuild lock. The lock is state; the board it guards stays on the
+    # evictable cache. It lasts as long as the build's claim (issue 0033), so it lapses only under a
+    # build that runs longer than that, and the next request then builds beside it. Only its holder
+    # lets go of it.
     lock_key = f"lock:{cache_key}"
-    acquired_lock = False
+    lock = None
     try:
-        acquired_lock = state.add(lock_key, "1", timeout=30)
+        lock = claim(state, lock_key, request_deadline.FILL_CLAIM_SECONDS)
+        acquired_lock = lock is not None
     except Exception:
         # If Redis is unavailable or lock fails, fail open and execute builder directly
         acquired_lock = True
@@ -75,15 +79,20 @@ def get_or_rebuild_leaderboard(cache_key, builder_fn, timeout=TTL):
             if cached:
                 return json.loads(cached)
 
-            # Only a single worker executes the DB query
-            data = builder_fn()
-            safe_cache_set(cache_key, json.dumps(data), timeout=timeout)
+            # Only a single worker executes the DB query, and finishes it even past the request's
+            # deadline: stopped, the board would never be cached (issue 0033). When the lock
+            # failed open above, filling() still claims in the cache the board is stored in, so
+            # one request at a time gets the longer limit.
+            with request_deadline.filling(cache_key):
+                data = builder_fn()
+                safe_cache_set(cache_key, json.dumps(data), timeout=timeout)
             return data
         finally:
-            try:
-                state.delete(lock_key)
-            except Exception:
-                pass
+            if lock is not None:
+                try:
+                    let_go(state, lock_key, lock)
+                except Exception:
+                    pass
     else:
         # Another worker is already rebuilding this board.
         # Wait briefly (up to 3 seconds) for it to complete and read from cache.

@@ -2,6 +2,7 @@ import decouple
 import requests
 from rest_framework.views import APIView
 
+from building_blocks import request_deadline
 from utils.response import CustomResponse
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiResponse
 from rest_framework import serializers as s
@@ -11,7 +12,8 @@ AUTH_DOMAIN = decouple.config("AUTH_DOMAIN")
 
 # (connect, read) seconds. The read timeout stays 30s (logins can be slow on the
 # auth server); the connect timeout stops an unreachable auth server from
-# holding the request thread for the full 30s.
+# holding the request thread for the full 30s. Once REQUEST_DEADLINES is on, a call gets no more
+# than the request's time left: nginx gives up on the request then, and drops a later answer.
 AUTH_PROXY_TIMEOUT = (5, 30)
 
 
@@ -30,15 +32,21 @@ def _forward_to_auth(path, payload, failure_message, success_message=None):
             f"{AUTH_DOMAIN}{path}",
             json=payload,
             headers={"Content-Type": "application/json"},
-            timeout=AUTH_PROXY_TIMEOUT,
+            # The reply goes straight back to the client (building_blocks/request_deadline.py).
+            timeout=request_deadline.pass_through_timeout(AUTH_PROXY_TIMEOUT),
         )
         data = response.json()
     except requests.exceptions.Timeout:
+        # When the request's own time ran out, it answers the deadline's 503, which a client
+        # retries, not this error.
+        request_deadline.raise_if_out_of_time(pass_through=True)
         return CustomResponse(
             general_message="Authentication server timeout"
         ).get_failure_response()
     except requests.exceptions.RequestException as e:
-        # Includes a body that is not JSON (requests' JSONDecodeError).
+        # Includes a body that is not JSON (requests' JSONDecodeError), and a read of the body that
+        # timed out (ConnectionError).
+        request_deadline.raise_if_out_of_time(pass_through=True)
         return CustomResponse(
             general_message=f"Authentication server error: {str(e)}"
         ).get_failure_response()

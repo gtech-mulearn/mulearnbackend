@@ -242,9 +242,34 @@ def test_the_leaderboard_rebuild_lock_lives_on_state(local_caches):
         return {"rows": []}
 
     assert leaderboard_view.get_or_rebuild_leaderboard("board", build) == {"rows": []}
-    assert seen == {"state": "1", "default": None}
+    assert isinstance(seen["state"], str) and seen["state"]  # the lock's own token
+    assert seen["default"] is None
     assert state.get("lock:board") is None  # released
     assert default.get("board") == '{"rows": []}'  # the board itself is cache
+
+
+def test_the_leaderboard_lock_lasts_as_long_as_the_builds_claim_and_only_its_holder_lets_go(local_caches, monkeypatch):
+    from api.leaderboard import leaderboard_view
+    from building_blocks import request_deadline
+
+    default, state = local_caches
+    timeouts = []
+    real_claim = leaderboard_view.claim
+
+    def recording_claim(store, key, timeout):
+        timeouts.append(timeout)
+        return real_claim(store, key, timeout)
+
+    monkeypatch.setattr(leaderboard_view, "claim", recording_claim)
+
+    def build():
+        # The build outran the lock: it lapsed, and another request holds it now.
+        state.set("lock:board", "another request's token")
+        return {"rows": []}
+
+    assert leaderboard_view.get_or_rebuild_leaderboard("board", build) == {"rows": []}
+    assert timeouts == [request_deadline.FILL_CLAIM_SECONDS]
+    assert state.get("lock:board") == "another request's token"
 
 
 def test_the_external_api_rate_limit_counts_on_state(local_caches):

@@ -25,6 +25,7 @@ from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiRespo
 from rest_framework import serializers as s
 
 from api.common.landing_stats import landing_stats
+from building_blocks import request_deadline
 from building_blocks.api import PublicAPIView
 
 class LcDetailsAPI(APIView):
@@ -711,7 +712,8 @@ class GTASANDSHOREAPI(APIView):
         # only read when the service fails.
         data = None
         try:
-            response = requests.get('https://devfolio.vez.social/rank', timeout=(3, 10))
+            # A read: in a request that can be stopped, no longer than the time left (issue 0033).
+            response = requests.get('https://devfolio.vez.social/rank', timeout=request_deadline.read_timeout((3, 10)))
             if response.status_code == 200:
                 data = response.json()
         except (requests.exceptions.RequestException, ValueError):

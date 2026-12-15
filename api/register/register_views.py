@@ -16,6 +16,7 @@ from utils.permission import CustomizePermission, JWTUtils, request_has_capabili
 from decouple import config
 import requests
 from mu_celery.task import onboard_user
+from building_blocks import request_deadline
 from building_blocks.tasks import safe_enqueue, send_on_commit
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiResponse
 from rest_framework import serializers as s
@@ -51,6 +52,8 @@ class ConnectDiscordAPI(APIView):
             "redirect_uri": redirect_uri,
         }
         headers = {"Content-Type": "application/x-www-form-urlencoded"}
+        # The code works once: after the exchange, run to the end rather than stop (issue 0033).
+        request_deadline.changed_something()
         try:
             token_response = requests.post(
                 token_url,

@@ -8,6 +8,7 @@ from django.core.cache import cache
 from django.db.models import Count, Sum
 from django.db.models.functions import Coalesce
 
+from building_blocks import request_deadline
 from db.learning_circle import LearningCircle
 from db.organization import Organization
 from db.task import InterestGroup, KarmaActivityLog
@@ -89,13 +90,15 @@ class LandingStats:
 
     def refresh(self, part):
         """Recompute one part from the database and store it."""
-        value = self._compute(part)
-        try:
-            cache.set(self.CACHE_PREFIX + part, value, self.CACHE_TTL)
-        except Exception:
-            # The cache is an optimisation; the numbers must still be served
-            # (straight from the database) when Redis is unavailable.
-            pass
+        # Every caller shares the part (issue 0033).
+        with request_deadline.filling(self.CACHE_PREFIX + part):
+            value = self._compute(part)
+            try:
+                cache.set(self.CACHE_PREFIX + part, value, self.CACHE_TTL)
+            except Exception:
+                # The cache is an optimisation; the numbers must still be served
+                # (straight from the database) when Redis is unavailable.
+                pass
         return value
 
     def snapshot(self, parts=None):

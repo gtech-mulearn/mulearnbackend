@@ -1,5 +1,6 @@
 from rest_framework.views import APIView
 from rest_framework import status
+from building_blocks import request_deadline
 from utils.response import CustomResponse
 from utils.permission import CustomizePermission
 from utils.types import RoleType
@@ -50,31 +51,33 @@ class CampusKarmaTrendAPI(APIView):
         cache_key = f"campus_karma_trend_{org.id}_{days}d"
         cached_data = cache.get(cache_key)
         
-        if cached_data:
+        if cached_data is not None:
             return CustomResponse(response=cached_data).get_success_response()
+        # Shared by the campus's staff (issue 0033). One fill per campus, whatever `days` asks for.
+        with request_deadline.filling(f"campus_karma_trend_{org.id}"):
             
-        start_date = DateTimeUtils.get_current_utc_time() - timedelta(days=days)
+            start_date = DateTimeUtils.get_current_utc_time() - timedelta(days=days)
         
-        qs = KarmaActivityLog.objects.filter(
-            user__user_organization_link_user__org=org,
-            user__user_organization_link_user__verified=True,
-            created_at__gte=start_date,
-            appraiser_approved=True,
-        ).annotate(
-            date=TruncDate('created_at')
-        ).values('date').annotate(
-            total_karma=Sum('karma')
-        ).order_by('date')
+            qs = KarmaActivityLog.objects.filter(
+                user__user_organization_link_user__org=org,
+                user__user_organization_link_user__verified=True,
+                created_at__gte=start_date,
+                appraiser_approved=True,
+            ).annotate(
+                date=TruncDate('created_at')
+            ).values('date').annotate(
+                total_karma=Sum('karma')
+            ).order_by('date')
         
-        data = [
-            {
-                "date": item["date"].isoformat() if item["date"] else None,
-                "total_karma": item["total_karma"]
-            }
-            for item in qs
-        ]
+            data = [
+                {
+                    "date": item["date"].isoformat() if item["date"] else None,
+                    "total_karma": item["total_karma"]
+                }
+                for item in qs
+            ]
         
-        cache.set(cache_key, data, 60 * 15) # Cache for 15 minutes
+            cache.set(cache_key, data, 60 * 15) # Cache for 15 minutes
         
         return CustomResponse(response=data).get_success_response()
 
@@ -112,46 +115,48 @@ class CampusGrowthAPI(APIView):
         cached_data = cache.get(cache_key)
         if cached_data:
             return CustomResponse(response=cached_data).get_success_response()
+        # Shared by the campus's staff (issue 0033).
+        with request_deadline.filling(cache_key):
         
-        # True rolling 30-day windows so the "period: 30d" label is accurate
-        # regardless of what day of the month it is (a calendar-month-to-date
-        # window would under-report early in the month).
-        now = timezone.now()
-        current_window_start = now - timedelta(days=30)
-        previous_window_start = now - timedelta(days=60)
+            # True rolling 30-day windows so the "period: 30d" label is accurate
+            # regardless of what day of the month it is (a calendar-month-to-date
+            # window would under-report early in the month).
+            now = timezone.now()
+            current_window_start = now - timedelta(days=30)
+            previous_window_start = now - timedelta(days=60)
 
-        current_members = UserOrganizationLink.objects.filter(
-            org=org, is_alumni=False, verified=True, created_at__gte=current_window_start
-        ).count()
-        prev_members = UserOrganizationLink.objects.filter(
-            org=org, is_alumni=False, verified=True,
-            created_at__gte=previous_window_start, created_at__lt=current_window_start,
-        ).count()
+            current_members = UserOrganizationLink.objects.filter(
+                org=org, is_alumni=False, verified=True, created_at__gte=current_window_start
+            ).count()
+            prev_members = UserOrganizationLink.objects.filter(
+                org=org, is_alumni=False, verified=True,
+                created_at__gte=previous_window_start, created_at__lt=current_window_start,
+            ).count()
 
-        current_lcs = lc_services.get_campus_learning_circles(org.id).filter(created_at__gte=current_window_start).count()
-        prev_lcs = lc_services.get_campus_learning_circles(org.id).filter(
-            created_at__gte=previous_window_start, created_at__lt=current_window_start
-        ).count()
+            current_lcs = lc_services.get_campus_learning_circles(org.id).filter(created_at__gte=current_window_start).count()
+            prev_lcs = lc_services.get_campus_learning_circles(org.id).filter(
+                created_at__gte=previous_window_start, created_at__lt=current_window_start
+            ).count()
         
-        data = [
-            {
-                "key": "members",
-                "label": "Members joined",
-                "value": current_members,
-                "delta": current_members - prev_members,
-                "delta_type": "increase" if current_members >= prev_members else "decrease",
-                "period": "30d"
-            },
-            {
-                "key": "learning_circles",
-                "label": "Learning Circles formed",
-                "value": current_lcs,
-                "delta": current_lcs - prev_lcs,
-                "delta_type": "increase" if current_lcs >= prev_lcs else "decrease",
-                "period": "30d"
-            }
-        ]
+            data = [
+                {
+                    "key": "members",
+                    "label": "Members joined",
+                    "value": current_members,
+                    "delta": current_members - prev_members,
+                    "delta_type": "increase" if current_members >= prev_members else "decrease",
+                    "period": "30d"
+                },
+                {
+                    "key": "learning_circles",
+                    "label": "Learning Circles formed",
+                    "value": current_lcs,
+                    "delta": current_lcs - prev_lcs,
+                    "delta_type": "increase" if current_lcs >= prev_lcs else "decrease",
+                    "period": "30d"
+                }
+            ]
         
-        cache.set(cache_key, data, 60 * 15) # Cache for 15 minutes
+            cache.set(cache_key, data, 60 * 15) # Cache for 15 minutes
         
         return CustomResponse(response=data).get_success_response()

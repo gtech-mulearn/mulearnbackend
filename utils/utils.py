@@ -25,6 +25,8 @@ import string, random
 from django.utils.timezone import now
 from PIL import Image
 
+from building_blocks import request_deadline
+
 # Upper bound for the client-supplied `perPage` query parameter. Applies to
 # every paginated endpoint; callers that genuinely need the full set pass
 # is_pagination=False and are unaffected.
@@ -348,12 +350,14 @@ def cache_view_response(key, timeout: int):
 
                     cached = {**cached, "requestId": current_request_id()}
                 return Response(data=cached, status=200)
-            response = view_method(view, request, *args, **kwargs)
-            if getattr(response, "status_code", None) == 200 and hasattr(response, "data"):
-                try:
-                    _cache.set(cache_key, _json.loads(JSONRenderer().render(response.data)), timeout)
-                except Exception:
-                    pass
+            # A miss builds the response every caller shares (issue 0033).
+            with request_deadline.filling(cache_key):
+                response = view_method(view, request, *args, **kwargs)
+                if getattr(response, "status_code", None) == 200 and hasattr(response, "data"):
+                    try:
+                        _cache.set(cache_key, _json.loads(JSONRenderer().render(response.data)), timeout)
+                    except Exception:
+                        pass
             return response
 
         return wrapper
@@ -646,14 +650,27 @@ def external_json_request(method, url, service_name, **kwargs):
     from utils.response import CustomResponse
 
     kwargs.setdefault("timeout", EXTERNAL_REQUEST_TIMEOUT)
+    reads_only = method.upper() in ("GET", "HEAD")
+    if reads_only:
+        # A read: in a request that can be stopped, no longer than the time left (issue 0033).
+        kwargs["timeout"] = request_deadline.read_timeout(kwargs["timeout"])
+    else:
+        # The other service may act on it: from here the request runs to the end, never stopped
+        # with that service's work done and this one's not.
+        request_deadline.changed_something()
     try:
         response = requests.request(method, url, **kwargs)
         payload = response.json()
     except requests.exceptions.Timeout:
+        if reads_only:
+            # When the request's own time ran out, it answers the deadline's 503 instead.
+            request_deadline.raise_if_out_of_time()
         return None, CustomResponse(
             general_message=f"{service_name} did not respond in time. Please try again."
         ).get_failure_response()
     except (requests.exceptions.RequestException, ValueError):
+        if reads_only:
+            request_deadline.raise_if_out_of_time()
         return None, CustomResponse(
             general_message=f"Could not get a valid response from {service_name}."
         ).get_failure_response()
