@@ -23,6 +23,7 @@ docs/
 tests/
 **/tests/
 !tests/architecture/allowlists/legacy_tx_callers.toml
+loadtest/
 # Tool caches, and local dumps a developer may keep in the checkout.
 .hypothesis/
 .pytest_cache/
