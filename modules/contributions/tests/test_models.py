@@ -2,7 +2,9 @@
 
 import pytest
 
-from modules.contributions.data.models import LedgerEntryRow, WalletRow
+from modules.contributions.data.models import KarmaActivityLogRow, LedgerEntryRow, WalletRow
+from modules.contributions.domain.ledger import EntryType
+from modules.contributions.domain.submission import Status
 
 
 def test_the_wallet_never_maps_the_frozen_coin_column():
@@ -43,3 +45,9 @@ def test_a_bulk_insert_never_upserts_over_an_entry():
             update_fields=["amount"],
             unique_fields=["source", "source_ref"],
         )
+
+
+def test_the_domain_states_are_the_columns_values():
+    # The domain is framework-free, so it declares its own enums; the parity test checks the models'.
+    assert [status.value for status in Status] == KarmaActivityLogRow.Status.values
+    assert [entry_type.value for entry_type in EntryType] == LedgerEntryRow.EntryType.values

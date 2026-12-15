@@ -81,8 +81,8 @@ It is reconsidered only when all external writers are behind the API, a measured
 |---|---|
 | `award` | One per approval generation of a submission |
 | `reversal` | Cancels one specific award or adjustment, at most once |
-| `penalty` | The only entry type that may take karma below zero |
-| `adjustment` | An audited manual correction; a negative adjustment stops at zero |
+| `penalty` | May take karma below zero. A `reversal` may too: it is never refused because of the balance |
+| `adjustment` | An audited manual correction; a negative adjustment that would go below zero is refused |
 | `opening` | One per user: the migrated starting balance |
 
 **Keys:**

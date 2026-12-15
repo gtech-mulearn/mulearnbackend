@@ -39,9 +39,31 @@ Measured at `dev` 7fd66060 with an AST scan of the backend (file and function), 
 
 - **One submission per source reference.** Only an appraiser decides, and nobody approves their own submission.
 - **A replayed reaction or retried request changes nothing:** the state machine plus `UNIQUE(source, source_ref)`.
-- **The balance equals the sum of ledger entries.** Only `penalty` entries may take it below zero; a negative `adjustment` stops at zero.
+- **The balance equals the sum of ledger entries.** Awards and adjustments never take it below zero: a negative `adjustment` that would is refused. Penalties may, and so may a reversal, which is never refused because of the balance (ADR-004): reversing an award that a penalty or a negative adjustment has already spent leaves the balance below zero.
 - **Entries are never edited or deleted.** Removing a submission writes a reversal.
 - **Lock order:** submission row, then wallet row, then ledger rows, in every command.
+
+## Submission states
+
+`domain/submission.py` holds the rules (issue 0082); the commands lock the submission row, ask it, and write what it decides.
+
+```mermaid
+stateDiagram-v2
+  [*] --> submitted: record
+  submitted --> peer_approved: peer_approve
+  submitted --> approved: approve (award)
+  peer_approved --> approved: approve (award)
+  submitted --> rejected: reject
+  peer_approved --> rejected: reject
+  approved --> reversed: reverse_award
+  reversed --> approved: approve (re-award, next generation)
+```
+
+- **Generations.** `award_generation` counts a submission's awards: 0 until the first approval. An appraiser names the generation they mean to decide (`expected_generation`): the next one, `award_generation + 1`, while the submission waits or after a reversal, and the current one once it is approved. Any other generation is stale (`contributions.stale_generation`), so an approval delayed past a reversal never re-awards.
+- **Replays.** Repeating a decision that already took effect changes nothing and publishes nothing. Reversing an entry twice is refused (`contributions.already_reversed`).
+- **Nobody decides their own submission**, whatever their roles (`contributions.self_approval_not_allowed`).
+- **A rejection is final.** Generations count awards, so a rejection leaves the generation where it was, and an approval delayed past a rejection couldn't be told from a change of mind. Undoing a rejection would need its own transition, such as an admin reopening the submission.
+- **A peer approval** only advises the appraiser, and only before the appraiser decides.
 
 ## Public API (public.py)
 
