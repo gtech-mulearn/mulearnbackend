@@ -1,0 +1,18 @@
+# The db-scripts alters this code needs (issue 0052). One alter id per line; # starts a comment.
+# A PR whose code needs a new alter adds its id here. Before the server starts,
+# `manage.py schema_check` compares this list with the database's schema_migration table:
+# SCHEMA_CHECK=warn logs what's missing, enforce refuses to start. See schema/README.md.
+
+# The outbox, inbox, dead-letter and idempotency tables (building_blocks/messaging, issue 0058).
+20261129-2201-messaging-tables
+# user_settings.preferred_mentor_tier (signup stores the chosen mentor type).
+20261215-0307-user-settings-preferred-mentor-tier
+# schedule_run, one row per scheduled job slot (building_blocks/scheduling, issue 0067).
+20261215-0351-schedule-run-table
+# karma_ledger_entry and karma_activity_log's submission columns (modules/contributions, issue 0081).
+20261215-0352-karma-ledger-entry
+# The appraisal queue's index (modules/contributions/selectors, issue 0087).
+20261215-0632-karma-activity-log-status-index
+# alter-1.91's changes that latest.sql lacked: company 'deactivated', job 'Withdrawn', the
+# notification de-duplication keys and others (db-scripts #115).
+20261215-0648-alter-1-91-schema-catch-up

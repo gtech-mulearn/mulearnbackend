@@ -48,6 +48,10 @@ DRAIN_FLAG_PATH = config.get("DRAIN_FLAG_PATH")
 # The X-Health-Token header /healthz/deps requires; while it is unset or blank, /healthz/deps is a 404.
 HEALTH_DEPS_TOKEN = config.get("HEALTH_DEPS_TOKEN")
 
+# warn or enforce: what `manage.py schema_check` does when the database lacks an alter in
+# schema/REQUIRED (building_blocks/health/schema.py).
+SCHEMA_CHECK = config.get("SCHEMA_CHECK")
+
 # @command (building_blocks/persistence/command.py) raises CrossModuleTransaction when this is on,
 # and only logs and counts a violation when it is off. Unset, it follows DEBUG.
 COMMAND_GUARD_STRICT = config.get("COMMAND_GUARD_STRICT")

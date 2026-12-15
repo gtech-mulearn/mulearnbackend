@@ -21,6 +21,10 @@ declare(
     Setting("DRAIN_FLAG_PATH", str, default="/tmp/mulearn-drain"),
     # The X-Health-Token /healthz/deps requires. Unset or blank, /healthz/deps answers 404.
     Setting("HEALTH_DEPS_TOKEN", str, default=None, secret=True),
+    # What `manage.py schema_check` does when the database hasn't applied an alter in
+    # schema/REQUIRED (issue 0052): warn logs it, enforce refuses to start. Stays warn until the
+    # db-scripts runner records applied alters on production (issue 0051).
+    Setting("SCHEMA_CHECK", Choices({"warn", "enforce"}), default="warn"),
     Setting("ENABLE_SWAGGER", bool, default=False),
     # @command raises on a cross-module transaction when on, and logs and counts when off.
     # Unset means DEBUG (building_blocks/persistence/command.py).

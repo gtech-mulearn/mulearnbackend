@@ -16,7 +16,9 @@ services:
       - .:/app
     env_file:
       - .env
-    entrypoint: python manage.py runserver 0.0.0.0:8000
+    # schema_check reports the alters in schema/REQUIRED the database lacks. With SCHEMA_CHECK=warn
+    # (the default) it always exits 0; enforce stops the start (issue 0052).
+    entrypoint: ["sh", "-c", "python manage.py schema_check && exec python manage.py runserver 0.0.0.0:8000"]
   celery:
     build:
       context: .
