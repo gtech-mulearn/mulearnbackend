@@ -36,6 +36,7 @@ class TaskRow(models.Model):
     ig_id = models.CharField(max_length=36, null=True)
     org_id = models.CharField(max_length=36, null=True)
     active = models.BooleanField()
+    is_deleted = models.BooleanField(default=False)
 
     objects = ReadOnlyQuerySet.as_manager()
 
