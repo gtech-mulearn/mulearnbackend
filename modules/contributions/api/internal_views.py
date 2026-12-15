@@ -11,9 +11,14 @@ docs/architecture/modules/contributions.md#internal-api).
   false; a reversal repeated answers 409 ``contributions.already_reversed``.
 - **Thin.** Each view parses the body, calls one command or selector, and maps its result
   (serializers.py).
+- **Documented** in the OpenAPI schema, under the Internal tag (``@extend_schema``), and in
+  docs/architecture/modules/contributions.md with examples and every error code.
 """
 
+from drf_spectacular.utils import OpenApiResponse, extend_schema
+
 from building_blocks.api import InternalAPIView
+from building_blocks.api.schema import ACT_AS_PARAMETER, DRY_RUN_PARAMETER
 from building_blocks.api.service_authentication import ActsForMember, MemberNotLinked, RequireService
 from building_blocks.auth.service_clients import member_for_discord_id
 from modules.contributions.api import serializers as shapes
@@ -23,6 +28,29 @@ from modules.contributions.selectors.submissions import task_by_hashtag, task_id
 from modules.contributions.services import commands
 
 SCOPE = "contributions.write"
+TAG = "Internal"
+
+# Every route's refusals; docs/architecture/modules/contributions.md#internal-api lists each code.
+REFUSALS = {
+    400: OpenApiResponse(description="No member named, an invalid X-Dry-Run, or a field or value refused."),
+    401: OpenApiResponse(description="Not a service client."),
+    403: OpenApiResponse(description="The client lacks the scope or capability, or the member the grant."),
+    404: OpenApiResponse(description="No active member has the Discord id, or nothing to act on."),
+}
+CONFLICT = {409: OpenApiResponse(description="The state doesn't allow it (stale generation, already reversed, ...).")}
+UNAVAILABLE = {422: OpenApiResponse(description="The task takes no submission, or the entry can't be reversed.")}
+
+
+def _documented(summary: str, *, request=None, ok=None, created=False, errors=None):
+    """@extend_schema for a route here: its tag, both headers, and its answers."""
+    responses = {200: ok, **({201: ok} if created else {}), **REFUSALS, **(errors or {})}
+    return extend_schema(
+        tags=[TAG],
+        summary=summary,
+        request=request,
+        responses=responses,
+        parameters=[ACT_AS_PARAMETER, DRY_RUN_PARAMETER],
+    )
 
 
 def _body(serializer_class, request) -> dict:
@@ -43,6 +71,13 @@ class _ForAMember(InternalAPIView):
 
 
 class SubmissionsView(_ForAMember):
+    @_documented(
+        "Record a submission from a Discord message (201; 200 on a retry)",
+        request=shapes.RecordSubmissionRequest,
+        ok=shapes.SubmissionResponse,
+        created=True,
+        errors={**CONFLICT, **UNAVAILABLE},
+    )
     def post(self, request):
         """Record the member's submission of the task with ``hashtag``, from a Discord message: one
         submission per task a message submits, keyed "discord:<message id>:<task id>"."""
@@ -61,12 +96,19 @@ class SubmissionsView(_ForAMember):
 
 
 class PeerApproveView(_ForAMember):
+    @_documented("Peer-approve a submission", ok=shapes.SubmissionResponse, errors=CONFLICT)
     def post(self, request, submission_id):
         result = commands.peer_approve(principal=request.principal, submission_id=submission_id)
         return self.ok(shapes.submission_body(result))
 
 
 class AppraiseView(_ForAMember):
+    @_documented(
+        "Approve or reject a submission",
+        request=shapes.AppraiseRequest,
+        ok=shapes.AwardResponse,
+        errors=CONFLICT,
+    )
     def post(self, request, submission_id):
         body = _body(shapes.AppraiseRequest, request)
         result = commands.appraise(
@@ -80,6 +122,12 @@ class AppraiseView(_ForAMember):
 
 
 class ReverseView(_ForAMember):
+    @_documented(
+        "Reverse an award or adjustment",
+        request=shapes.ReverseRequest,
+        ok=shapes.ReversalResponse,
+        errors={**CONFLICT, **UNAVAILABLE},
+    )
     def post(self, request, entry_id):
         body = _body(shapes.ReverseRequest, request)
         result = commands.reverse_award(principal=request.principal, entry_id=entry_id, reason=body["reason"])
@@ -87,6 +135,13 @@ class ReverseView(_ForAMember):
 
 
 class PenaltiesView(_ForAMember):
+    @_documented(
+        "Penalise a member (201; 200 on a retry)",
+        request=shapes.PenaltyRequest,
+        ok=shapes.EntryResponse,
+        created=True,
+        errors=CONFLICT,
+    )
     def post(self, request):
         """Penalise the member with ``discordUserId``, keyed "discord:<message id>:<their user id>":
         one penalty per member a message penalises."""
@@ -105,6 +160,7 @@ class PenaltiesView(_ForAMember):
 
 
 class TaskByHashtagView(_ForAMember):
+    @_documented("Find the live task with a hashtag (percent-encoded: %23cyber-1)", ok=shapes.TaskResponse)
     def get(self, request, hashtag):
         task = task_by_hashtag(hashtag)
         if task is None:

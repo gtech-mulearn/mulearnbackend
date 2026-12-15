@@ -3,7 +3,9 @@
 Requests are RequestSerializers: an unknown key is ignored and logged, never refused. A field the
 command validates itself, such as a decision, a reason, an amount or a proof, is passed through as
 sent, so its error is the command's own code (``contributions.invalid_decision`` and so on).
-Responses are built from the commands' results, camelCase, by the ``*_body`` functions.
+Responses are built from the commands' results, camelCase, by the ``*_body`` functions. The
+``*Response`` serializers document the same keys in the OpenAPI schema; tests check both agree
+(tests/api/test_internal_api_schema.py).
 """
 
 from rest_framework import serializers
@@ -49,6 +51,45 @@ class PenaltyRequest(RequestSerializer):
     amount = serializers.IntegerField()
     reason = serializers.CharField(allow_blank=True, trim_whitespace=False)
     discordMessageId = DiscordIdField(source="discord_message_id")
+
+
+class SubmissionResponse(serializers.Serializer):
+    submissionId = serializers.CharField()
+    status = serializers.CharField()
+    awardGeneration = serializers.IntegerField()
+    created = serializers.BooleanField(help_text="False when the call repeated one that took effect.")
+
+
+class AwardResponse(serializers.Serializer):
+    submissionId = serializers.CharField()
+    status = serializers.CharField()
+    awardGeneration = serializers.IntegerField()
+    entryId = serializers.CharField(allow_null=True, help_text="Null for a rejection.")
+    amount = serializers.IntegerField()
+    created = serializers.BooleanField()
+
+
+class ReversalResponse(serializers.Serializer):
+    entryId = serializers.CharField()
+    reversedEntryId = serializers.CharField()
+    amount = serializers.IntegerField()
+
+
+class EntryResponse(serializers.Serializer):
+    entryId = serializers.CharField()
+    amount = serializers.IntegerField(help_text="Negative: the karma taken.")
+    created = serializers.BooleanField()
+
+
+class TaskResponse(serializers.Serializer):
+    taskId = serializers.CharField()
+    hashtag = serializers.CharField()
+    karma = serializers.IntegerField(allow_null=True)
+    bonusKarma = serializers.IntegerField(allow_null=True)
+    bonusTime = serializers.DateTimeField(allow_null=True, help_text="RFC 3339, UTC.")
+    variableKarma = serializers.BooleanField()
+    igId = serializers.CharField(allow_null=True)
+    orgId = serializers.CharField(allow_null=True)
 
 
 def submission_body(result: SubmissionResult) -> dict:

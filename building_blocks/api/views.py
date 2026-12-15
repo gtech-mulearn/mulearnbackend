@@ -31,6 +31,7 @@ from rest_framework.views import APIView
 
 from building_blocks.api.authentication import RequireToken, TokenAuthentication
 from building_blocks.api.dry_run import DRY_RUN_HEADER, check_dry_run, is_dry_run
+from building_blocks.api.schema import InternalAutoSchema
 from building_blocks.api.service_authentication import RequireService, ServiceAuthentication, require_service
 from building_blocks.auth.service_clients import SCOPE
 from building_blocks.authz.core import ANONYMOUS, principal_of
@@ -265,3 +266,5 @@ class InternalAPIView(MuLearnAPIView):
     authentication_classes = (ServiceAuthentication,)
     permission_classes = (RequireService,)
     required_scope: str
+    # The OpenAPI schema shows the service-client scheme alone (building_blocks/api/schema.py).
+    schema = InternalAutoSchema()

@@ -38,7 +38,7 @@ Each package exposes a small API, for example:
 | `errors` | `DomainError`, `error_code`, `NotFound`, `Conflict`, `Forbidden` |
 | `ids` | `uuid7_str()` |
 | `clock` | `now()`, `BUSINESS_TZ`, `period_bounds(kind, at)` |
-| `api` | `MuLearnAPIView`, `PublicAPIView`, `InternalAPIView`, `RequestSerializer`, `idempotent`, `parse_query`, `parse_body`, `public_cache` |
+| `api` | `MuLearnAPIView`, `PublicAPIView`, `InternalAPIView`, `RequestSerializer`, `schema` (the OpenAPI service-client scheme and headers), `idempotent`, `parse_query`, `parse_body`, `public_cache` |
 | `authz` | `Principal`, `Grant`, `policy`, `require`, `principal_of` |
 | `persistence` | `command`, `dry_run` |
 | `messaging` | `outbox.publish`, `IntegrationEvent`, `consumer`, `subscribe` |
@@ -88,6 +88,7 @@ Machine callers of the internal API, such as the Discord bot ([ADR-046](../adr/A
 - **The counters** (quota and failed sign-ins) are one-minute windows on the `state` alias. When it is down they count in each process instead: coarser, never open. A count adds what the process couldn't write to what the alias holds, so an alias that answers reads but refuses writes still sees every failure.
 - **A view made for a member** lists `ActsForMember` after `RequireService`: a call that names no member gets 400 `identity_access.act_as_required`. The contributions routes are all made for a member.
 - **Dry runs** (issue 0091). A call to an internal view with `X-Dry-Run: true` runs inside `persistence.dry_run()`, a transaction that is always rolled back, and answers as the real call would, with `X-Dry-Run: true` in the response (`building_blocks/api/dry_run.py`, branching in `MuLearnAPIView.dispatch`). Any value but `false` is a dry run, so a mistyped header never writes; a value that is neither `true` nor `false` is then refused, 400 `platform.invalid_dry_run`. The command guard accepts the dry run's transaction as it accepts a test case's. What isn't in the database isn't rolled back: the call counts against the quota, and its log lines are written. Token views ignore the header.
+- **The OpenAPI schema** shows an internal view under the service-client scheme alone (`serviceAuth`, `Authorization: Service <name>:<secret>`), since the project's default token scheme gets 401 there. Its `@extend_schema` lists the headers `ACT_AS_PARAMETER` and `DRY_RUN_PARAMETER` (`building_blocks/api/schema.py`).
 - **Request bodies** of module views are `RequestSerializer`s (`building_blocks/api/serializers.py`): an unknown key is ignored and logged, where a legacy serializer refuses it ([07-api-standards.md](../07-api-standards.md#the-compatibility-promise)).
 - **Changes** go through `manage.py service_client create|rotate|disable` (and `list`), each logged with `--by` and `--reason`.
 - **Not built yet:** the `audit_event` row ADR-032 asks for on each client change and each act_as use. Until `building_blocks.audit` exists, the log line is the record. The caller's address comes from DRF's `get_ident`, which trusts `X-Forwarded-For` until `NUM_PROXIES` is set to the measured proxy hop count ([08-auth-and-permissions.md](../08-auth-and-permissions.md#abuse-controls-on-authentication)); until then a caller that varies the header escapes the failed sign-in limit.
