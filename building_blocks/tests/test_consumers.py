@@ -315,6 +315,30 @@ def test_a_consumer_dispatch_cant_reach_gets_a_dead_letter_when_the_broker_refus
     assert details["error"].startswith("Dispatch couldn't send the event to registry_probe.notice: the broker refused")
 
 
+def test_a_retry_naming_a_consumer_this_worker_doesnt_have_counts_it_unsent_so_it_is_parked_at_the_end(monkeypatch):
+    sent = Sent(monkeypatch)
+    tries = sends_failing(monkeypatch, failures=lambda consumer, attempt: False)
+    subscribe(Noticed)(a_consumer(name="registry_probe.here"))
+    envelope = Noticed(aggregate_type="probe", aggregate_id="1").to_envelope()
+
+    # A retry from a worker that had registry_probe.gone, reaching one that doesn't.
+    result = dispatch_module.dispatch.apply(
+        args=[envelope], kwargs={"consumers": ["registry_probe.gone", "registry_probe.here"]}
+    )
+
+    assert result.successful()
+    assert tries == ["registry_probe.here"]
+    [(name, details)] = sent.parked
+    assert (name, details["attempts"]) == ("registry_probe.gone", 0)
+    assert details["error"].startswith(
+        f"Dispatch couldn't send the event to registry_probe.gone: it failed {tasks.MAX_RETRIES + 1} times.\n"
+    )
+    assert (
+        "LookupError: registry_probe.gone doesn't subscribe to registry_probe.noticed on this worker"
+        in details["error"]
+    )
+
+
 def test_dispatch_parks_every_consumer_it_cant_reach_then_fails_if_a_dead_letter_cant_be_written(monkeypatch):
     sent = Sent(monkeypatch)
     sends_failing(monkeypatch, failures=lambda consumer, attempt: True)

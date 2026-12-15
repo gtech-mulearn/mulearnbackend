@@ -129,7 +129,7 @@ def on_karma_awarded(envelope: dict) -> None:
 
 - **Where consumers live.** In the module's `tasks.py` ([04-module-rules.md](../04-module-rules.md)). Celery's autodiscovery imports the `tasks.py` of every installed app, and every module is one (`tests/architecture/test_task_routing.py`), so every worker knows every subscription.
 - **Fan-out.** `dispatch` sends the envelope to each subscriber that takes its version, as the task `consumers.<name>` on the consumer's queue, so one consumer's failure never holds up another's. A subscriber that doesn't take the version gets a dead letter at once (attempts 0) and is never called. A type with no subscriber is only logged, at debug.
-  - Each consumer's send is tried on its own, so one that fails doesn't stop the rest. Dispatch retries, sending only to the consumers it couldn't reach, up to 5 times.
+  - Each consumer's send is tried on its own, so one that fails doesn't stop the rest. Dispatch retries, sending only to the consumers it couldn't reach, up to 5 times. A retry that reaches a worker without one of them (a deploy in between) counts it as unsent too.
   - With no retry left, or if the broker refuses the retry, it parks the event for each consumer it couldn't reach (attempts 0). The relay has marked the event published, so a replay is then the only way it arrives.
 - **The inbox.** A consumer's handler runs as a `@command` of the module that owns it (the name's first part), in one transaction that first inserts `inbox_record (consumer, event id)`:
   - A duplicate key means the event was handled, and the delivery does nothing.

@@ -52,13 +52,21 @@ def dispatch(self, envelope: dict, consumers: list[str] | None = None) -> None:
     """Send one event to each consumer of its type that accepts its version; park it for the rest.
 
     ``consumers`` is set on a retry: the consumers the last attempt couldn't reach, the only ones
-    tried again."""
+    tried again. A retry can reach a worker whose code doesn't have one of them (a deploy in
+    between): that one counts as unsent too, so it is tried again and, at the end, parked."""
     event_type, version = parse_type(envelope["type"])
     if not is_canonical_uuid(envelope.get("id")):
         raise ValueError(f"the envelope's id must be a lowercase, hyphenated UUID, not {envelope.get('id')!r}")
     subscribed = registry.subscriptions(event_type)
+    unsent = {}
     if consumers is not None:
-        subscribed = [subscription for subscription in subscribed if subscription.consumer in consumers]
+        current = {subscription.consumer: subscription for subscription in subscribed}
+        subscribed = [current[name] for name in consumers if name in current]
+        unsent = {
+            name: LookupError(f"{name} doesn't subscribe to {event_type} on this worker")
+            for name in consumers
+            if name not in current
+        }
     elif not subscribed:
         logger.debug(
             "no consumer for %s v%s: event %s",
@@ -68,7 +76,6 @@ def dispatch(self, envelope: dict, consumers: list[str] | None = None) -> None:
             extra={"event_type": event_type, "event_version": version, "event_id": envelope["id"]},
         )
         return
-    unsent = {}
     for subscription in subscribed:
         try:
             _send(subscription, envelope, event_type, version)
