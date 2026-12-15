@@ -39,3 +39,14 @@ A maintainer with access to `db-scripts` refreshes it after alters merge there. 
 - **Exit codes:** 0 when there are no differences, 1 when there are, and 2 when it couldn't compare (no snapshot, a database that isn't MySQL, a database error, bad arguments).
 - **Read-only:** it opens the connection first, then sends four plain `SELECT` statements. Any other statement is refused before it reaches the server, including a second statement after a `;`, `SELECT … INTO` and locking reads (`FOR UPDATE`, `FOR SHARE`, `LOCK IN SHARE MODE`). The guard covers statements sent through Django, so run it with a database user that can only `SELECT` as well.
 - **Not compared yet:** column `EXTRA` (`auto_increment`, `ON UPDATE CURRENT_TIMESTAMP`), `CHECK` constraints, index sort order (`ASC`/`DESC`) and visibility, table options (engine, table collation), views, triggers and routines. A difference in any of these isn't reported.
+
+## Required alters
+
+`REQUIRED` lists the ids of the `db-scripts` alters this code needs, one per line (`#` starts a comment). A PR whose code needs a new alter adds its id there, after the alter has merged in `db-scripts` and been vendored here (issue 0052).
+
+- **The check.** `python manage.py schema_check` compares `REQUIRED` with the database's `schema_migration` table, where the `db-scripts` runner records every alter it applies (issue 0050). The compose entrypoints run it before the server starts. `python manage.py config_check --env-file <path> --schema` runs it in a deploy's pre-flight, against the database the process is configured for.
+- **`SCHEMA_CHECK`.**
+  - `warn` (the default) logs the missing ids, and the server starts anyway. Nothing about the check can stop the server in this mode: a database without `schema_migration`, a database that can't be read, even a broken `REQUIRED`, is only logged.
+  - `enforce` refuses to start, naming the missing ids, unless it's shown that every required alter is applied. A database without `schema_migration`, or one that can't be read, fails too.
+- **Until the runner exists** no database has `schema_migration`, so nothing can be checked, and the check logs a warning saying so. `enforce` is for after the runner records applied alters on production (issue 0051).
+- **Not readiness.** `/healthz/ready` doesn't check the schema, and no `AppConfig.ready()` queries the database ([ADR-048](../docs/architecture/adr/ADR-048-typed-configuration.md)).
