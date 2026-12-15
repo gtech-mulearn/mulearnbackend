@@ -22,13 +22,15 @@ What is stopped, and what never is:
 - **Once a request changes something, it runs to the end.** Stopping it between two changes would
   leave half its work behind. A change is any SQL statement other than SELECT, SHOW, SET, EXPLAIN,
   DESCRIBE and the savepoint statements, any building_blocks.http call other than GET, HEAD and
-  OPTIONS, external_json_request's POST, and any other outbound call marked with
-  changed_something().
-- **The request filling a shared cache runs to the end while it builds** (filling()). Stopped at
+  OPTIONS, external_json_request's POST, a task sent with safe_enqueue or send_on_commit, and any
+  other outbound call marked with changed_something().
+- **The request filling a shared cache gets up to a minute for the build** (filling()). Stopped at
   9 s every time, a slow build would never be stored, and every request after it would be stopped
-  as well. One request at a time, across every server, claims the fill in the state Redis and
-  finishes it; the others that miss meanwhile build as before and are stopped, so a burst of misses
-  can't hold every thread. Once the build is stored, the request can be stopped again.
+  as well. One request at a time, across every server, claims the fill in the cache the build is
+  stored in, and its SELECTs then carry the minute's limit instead of the request's; the others
+  that miss meanwhile build as before and are stopped, so a burst of misses can't hold every
+  thread. With that cache down nobody claims: nothing could be stored. Once the build is stored,
+  the request can be stopped again.
 - **POST, PUT, PATCH and DELETE requests are never stopped once started.** Many of them call
   another service before their first write here: the auth server at sign-up, KKEM, Discord. They
   call it with `requests` directly, where no hook can see the call. Stopping them could leave this
@@ -145,11 +147,22 @@ class _Budget:
     stoppable: bool  # a GET or HEAD request
     changed: bool = False
     filling: int = 0  # shared caches this request is filling right now
+    fill_ends_at: float = 0.0  # while filling: when the fill is stopped, on time.monotonic()'s clock
     filled: bool = False  # it has filled one: for the overrun log
 
 
-def _runs_to_end(budget: _Budget) -> bool:
-    return budget.changed or budget.filling > 0
+def _stops_at(budget: _Budget, *, pass_through: bool = False) -> float | None:
+    """When this request is stopped, on time.monotonic()'s clock, or None if it can't be.
+
+    A request that changed something runs to the end. One filling a shared cache is stopped when
+    its fill's time is up. Otherwise a GET or HEAD is stopped at its deadline, and so is any
+    request when ``pass_through`` (an answer nginx would drop anyway).
+    """
+    if budget.changed:
+        return None
+    if budget.filling:
+        return budget.fill_ends_at
+    return budget.ends_at if budget.stoppable or pass_through else None
 
 
 # The budget object is shared, not copied, by contexts copied from the request's, so a change made
@@ -188,16 +201,17 @@ def remaining() -> float | None:
 def time_to_stop() -> float | None:
     """Seconds until this request is stopped (negative once due), or None if it can't be stopped."""
     budget = _budget.get()
-    if budget is None or not budget.stoppable or _runs_to_end(budget):
-        return None
-    return budget.ends_at - time.monotonic()
+    stops_at = None if budget is None else _stops_at(budget)
+    return None if stops_at is None else stops_at - time.monotonic()
 
 
 def _note_change(budget: _Budget, *, may_stop: bool = True) -> None:
     # A request that can still be stopped and whose time is up is stopped before its first change,
     # while nothing has happened: nginx has stopped waiting for it.
-    if may_stop and budget.stoppable and not _runs_to_end(budget) and budget.ends_at <= time.monotonic():
-        raise RequestStopped()
+    if may_stop:
+        stops_at = _stops_at(budget)
+        if stops_at is not None and stops_at <= time.monotonic():
+            raise RequestStopped()
     budget.changed = True
 
 
@@ -213,29 +227,44 @@ def changed_something() -> None:
         _note_change(budget)
 
 
-# How long a claim to fill a shared cache lasts if the request holding it never lets go.
-FILL_CLAIM_SECONDS = 120
+# Seconds a claimed fill may take from its claim; then it is stopped like any other request.
+FILL_SECONDS = 60
+# How long a claim lasts if the request holding it never lets go: longer than the fill may take,
+# so two claims on one cache never overlap.
+FILL_CLAIM_SECONDS = 90
+# A request lets go of its claim only this long before the claim lapses, so it never deletes a claim
+# another request took after its own lapsed.
+_RELEASE_MARGIN_SECONDS = 10
 _FILL_KEY = "deadline-fill:"
 
 
-def _claim_fill(name: str) -> bool:
-    # Imported here: settings.py imports this module before Django is set up.
-    from building_blocks.cache import state
+def _claims():
+    """Where fills are claimed: the default cache, which the fills are stored in.
 
+    So a request claims only when it could store what it builds. With that Redis down, cache.add()
+    returns nothing (IGNORE_EXCEPTIONS, building_blocks/cache.py) and nobody claims, even while the
+    state Redis is up. An evicted claim only lets a second request fill at the same time.
+    """
+    # Imported here: settings.py imports this module before Django is set up.
+    from django.core.cache import caches
+
+    return caches["default"]
+
+
+def _claim_fill(name: str) -> bool:
     try:
-        return bool(state.add(_FILL_KEY + name, 1, timeout=FILL_CLAIM_SECONDS))
+        return bool(_claims().add(_FILL_KEY + name, 1, timeout=FILL_CLAIM_SECONDS))
     except Exception:
-        # The state Redis can't be reached. Unless REDIS_STATE_URL is set it is the cache's Redis
-        # too, so the build likely couldn't be stored: no request claims, and none outlives its
-        # deadline for it.
+        # A cache that raises instead: it can't be reached, so nothing could be stored either.
         return False
 
 
-def _release_fill(name: str) -> None:
-    from building_blocks.cache import state
-
+def _release_fill(name: str, claimed_at: float) -> None:
+    if time.monotonic() - claimed_at >= FILL_CLAIM_SECONDS - _RELEASE_MARGIN_SECONDS:
+        # The claim lapses about now, or has: the key may already be another request's.
+        return
     try:
-        state.delete(_FILL_KEY + name)
+        _claims().delete(_FILL_KEY + name)
     except Exception as error:
         logger.warning(
             "Couldn't let go of the claim to fill %s (%s); it lapses after %s s",
@@ -247,36 +276,40 @@ def _release_fill(name: str) -> None:
 
 @contextmanager
 def filling(name: str):
-    """Build and store the shared cache ``name`` in this block, finishing it past the deadline if
-    this request is the one filling it.
+    """Build and store the shared cache ``name`` in this block, with up to FILL_SECONDS for it if this
+    request is the one filling it.
 
     Use it on a miss, around both the build and the cache.set, for a cache every caller shares.
-    One request at a time, across every server, claims ``name`` and runs to the end of the block,
-    even past its deadline; nginx still answers 504 at its limit. Every other request that misses
-    meanwhile builds as before and can be stopped. No request claims while the state Redis is down.
-    After the block the request can be stopped again, unless it changed something. A request that
-    can't be stopped, or is already running to the end, claims nothing. One whose time is up is
-    stopped here, before the build.
+    One request at a time, across every server, claims ``name``; until the end of the block it is
+    stopped FILL_SECONDS after its claim instead of at its deadline, and its SELECTs carry that limit.
+    nginx still answers 504 at its own limit. Every other request that misses meanwhile builds as
+    before and can be stopped. No request claims while the cache is down (_claims()). After the
+    block the request can be stopped at its deadline again, unless it changed something. A request
+    that can't be stopped, or is already filling, claims nothing. One whose time is up is stopped
+    here, before the build.
 
     Yields whether this request claimed the fill.
     """
+    budget = _budget.get()
     left = time_to_stop()
-    if left is None:
+    if left is None or budget.filling:
+        # A fill inside a fill keeps the outer one's claim and limit.
         yield False
         return
     if left <= 0:
         raise RequestStopped()
+    claimed_at = time.monotonic()
     if not _claim_fill(name):
         yield False
         return
-    budget = _budget.get()
     budget.filling += 1
+    budget.fill_ends_at = claimed_at + FILL_SECONDS
     budget.filled = True
     try:
         yield True
     finally:
         budget.filling -= 1
-        _release_fill(name)
+        _release_fill(name, claimed_at)
 
 
 def raise_if_out_of_time(*, pass_through: bool = False) -> None:
@@ -287,9 +320,8 @@ def raise_if_out_of_time(*, pass_through: bool = False) -> None:
     deadline's 503, not the view's own error for the failed call.
     """
     budget = _budget.get()
-    if budget is None or _runs_to_end(budget) or not (budget.stoppable or pass_through):
-        return
-    if budget.ends_at - time.monotonic() <= 0:
+    stops_at = None if budget is None else _stops_at(budget, pass_through=pass_through)
+    if stops_at is not None and stops_at <= time.monotonic():
         raise RequestStopped()
 
 
@@ -323,9 +355,8 @@ def pass_through_timeout(timeout):
     else ``timeout`` comes back unchanged.
     """
     budget = _budget.get()
-    if budget is None or _runs_to_end(budget):
-        return timeout
-    return _shortened(timeout, budget.ends_at - time.monotonic())
+    stops_at = None if budget is None else _stops_at(budget, pass_through=True)
+    return timeout if stops_at is None else _shortened(timeout, stops_at - time.monotonic())
 
 
 def with_execution_time(sql: str, milliseconds: int) -> str:

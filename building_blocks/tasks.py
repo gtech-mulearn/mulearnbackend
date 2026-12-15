@@ -50,7 +50,7 @@ from celery import Task, shared_task
 from dateutil.parser import isoparse
 from django.db import transaction
 
-from building_blocks import clock
+from building_blocks import clock, request_deadline
 
 logger = logging.getLogger(__name__)
 
@@ -256,11 +256,21 @@ def _plain_copy(caller: str, task, args: tuple, kwargs: dict) -> tuple[list, dic
 
 
 def _after_commit(send) -> None:
-    """Call send once the current transaction commits, or now outside one."""
-    if transaction.get_connection().in_atomic_block:
-        transaction.on_commit(send)
-    else:
+    """Call send once the current transaction commits, or now outside one.
+
+    A task sent is a change (issue 0033, building_blocks/request_deadline.py): from then on the
+    request runs to the end, and a GET whose time is already up is stopped before it sends one, so a
+    client's retry can't send it twice.
+    """
+
+    def send_as_a_change() -> None:
+        request_deadline.changed_something()
         send()
+
+    if transaction.get_connection().in_atomic_block:
+        transaction.on_commit(send_as_a_change)
+    else:
+        send_as_a_change()
 
 
 def _not_plain_json(value, where: str) -> str | None:

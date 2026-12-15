@@ -464,8 +464,8 @@ def test_outside_a_request_marking_a_change_does_nothing(clock):
 # Filling a shared cache.
 
 
-class FakeState:
-    """building_blocks.cache.state: add() and delete(), or down."""
+class FakeClaims:
+    """The default cache, where request_deadline.filling() claims: add() and delete(), or down."""
 
     def __init__(self):
         self.keys = {}
@@ -476,7 +476,7 @@ class FakeState:
     def add(self, key, value, timeout=None):
         self.calls.append(("add", key, timeout))
         if self.down:
-            raise ConnectionError("state Redis down")
+            raise ConnectionError("cache Redis down")
         if key in self.keys:
             return False
         self.keys[key] = value
@@ -485,31 +485,32 @@ class FakeState:
     def delete(self, key):
         self.calls.append(("delete", key))
         if self.down or self.delete_fails:
-            raise ConnectionError("state Redis down")
+            raise ConnectionError("cache Redis down")
         self.keys.pop(key, None)
 
 
 @pytest.fixture
 def fills(monkeypatch):
-    from building_blocks import cache
-
-    fake = FakeState()
-    monkeypatch.setattr(cache, "state", fake)
+    fake = FakeClaims()
+    monkeypatch.setattr(request_deadline, "_claims", lambda: fake)
     return fake
 
 
 CLAIM = "deadline-fill:board"
+FILL = request_deadline.FILL_SECONDS
 
 
-def test_the_request_filling_a_shared_cache_runs_to_the_end_of_the_build(clock, fills):
+def test_the_request_filling_a_shared_cache_gets_the_fills_time_for_the_build(clock, fills):
     sent = []
     with budget(clock, 1) as state:
         with request_deadline.filling("board") as claimed:
             assert fills.keys == {CLAIM: 1}
             clock.advance(5)
+            # Past the request's deadline, its SELECTs carry the fill's time left instead.
             DeadlineWrapper("mysql")(recording_execute(sent), "SELECT 1", None, False, ready())
-            assert time_to_stop() is None
+            assert time_to_stop() == FILL - 5
             assert read_timeout(10) == 10
+            assert read_timeout(90) == FILL - 5
             assert pass_through_timeout(10) == 10
             raise_if_out_of_time()
             raise_if_out_of_time(pass_through=True)
@@ -517,16 +518,69 @@ def test_the_request_filling_a_shared_cache_runs_to_the_end_of_the_build(clock, 
         assert claimed is True
         assert state.changed is False
         assert state.filling == 0
-        # The cache is stored: from here the request can be stopped again.
+        # The cache is stored: from here the request is held to its deadline again.
         with pytest.raises(RequestStopped):
             DeadlineWrapper("mysql")(recording_execute(sent), "SELECT 2", None, False, ready())
 
-    assert sent == ["SELECT 1"]
+    assert sent == [f"SELECT /*+ MAX_EXECUTION_TIME({(FILL - 5) * 1000}) */ 1"]
     assert fills.calls == [
         ("add", CLAIM, request_deadline.FILL_CLAIM_SECONDS),
         ("delete", CLAIM),
     ]
     assert fills.keys == {}
+
+
+def test_a_fill_that_runs_out_of_its_time_is_stopped_and_lets_go(clock, fills):
+    sent = []
+    with budget(clock, 1) as state:
+        with pytest.raises(RequestStopped), request_deadline.filling("board"):
+            clock.advance(FILL)
+            DeadlineWrapper("mysql")(recording_execute(sent), "SELECT 1", None, False, ready())
+
+        assert state.filling == 0
+        with pytest.raises(RequestStopped):
+            raise_if_out_of_time()
+
+    assert sent == []
+    assert fills.keys == {}
+
+
+@pytest.mark.parametrize("check", ["changed_something", "raise_if_out_of_time", "read_timeout"])
+def test_every_check_holds_a_fill_to_its_time(clock, fills, check):
+    calls = {
+        "changed_something": request_deadline.changed_something,
+        "raise_if_out_of_time": raise_if_out_of_time,
+        "read_timeout": lambda: read_timeout(10),
+    }
+    with budget(clock, 1) as state, request_deadline.filling("board"):
+        clock.advance(FILL - 1)
+        calls[check]()
+        clock.advance(1)
+        if check == "changed_something":
+            # A change made runs to the end: no longer held to the fill's time.
+            calls[check]()
+            assert state.changed is True
+        else:
+            with pytest.raises(RequestStopped):
+                calls[check]()
+
+
+def test_a_claim_outlasts_the_fill_it_guards_with_room_to_let_go():
+    # A fill is stopped FILL_SECONDS after its claim and lets go of it then. That must come before
+    # the release margin, or every fill would leave its claim to lapse, and before the claim lapses,
+    # or a second request could claim the cache while the first still builds it.
+    assert FILL < request_deadline.FILL_CLAIM_SECONDS - request_deadline._RELEASE_MARGIN_SECONDS
+
+
+def test_a_claim_about_to_lapse_isnt_let_go_it_may_be_another_requests_by_then(clock, fills):
+    with budget(clock, 1):
+        with request_deadline.filling("board"):
+            # Python work between statements isn't held to the fill's time: the claim lapses.
+            clock.advance(request_deadline.FILL_CLAIM_SECONDS - 5)
+            fills.keys[CLAIM] = "another request's"
+
+    assert fills.keys == {CLAIM: "another request's"}
+    assert ("delete", CLAIM) not in fills.calls
 
 
 def test_a_change_during_a_fill_past_the_deadline_is_made(clock, fills):
@@ -553,14 +607,35 @@ def test_while_another_request_fills_it_a_miss_builds_and_can_be_stopped(clock, 
     assert ("delete", CLAIM) not in fills.calls
 
 
-def test_with_the_state_redis_down_no_request_claims_a_fill(clock, fills):
-    """Its cache is likely down too: a build that can't be stored mustn't outlive the deadline."""
+def test_with_the_cache_down_no_request_claims_a_fill(clock, fills):
+    """A build that can't be stored mustn't outlive the deadline."""
     fills.down = True
     with budget(clock, 1), request_deadline.filling("board") as claimed:
         assert time_to_stop() == 1
 
     assert claimed is False
     assert fills.calls == [("add", CLAIM, request_deadline.FILL_CLAIM_SECONDS)]
+
+
+def test_fills_are_claimed_in_the_cache_they_are_stored_in_not_the_state_redis(monkeypatch):
+    from building_blocks import cache as redis_roles
+
+    class StateUp:
+        def add(self, *args, **kwargs):
+            raise AssertionError("a fill is never claimed in the state Redis")
+
+    monkeypatch.setattr(redis_roles, "state", StateUp())
+    # Nothing listens on port 1: the default alias ignores the error, as in production (ADR-043).
+    down = redis_roles.redis_caches("redis://127.0.0.1:1/1", "redis://127.0.0.1:1/2")
+    with override_settings(CACHES=down):
+        assert request_deadline._claims().add("probe", 1) is None
+        assert request_deadline._claim_fill("board") is False
+
+
+def test_the_claims_are_the_default_cache():
+    from django.core.cache import caches
+
+    assert request_deadline._claims() is caches["default"]
 
 
 @pytest.mark.parametrize(("stoppable", "changed"), [(False, False), (True, True)])
@@ -617,7 +692,7 @@ def test_a_claim_that_cant_be_let_go_lapses_on_its_own(clock, fills, caplog):
 
     assert claimed is True
     assert fills.keys == {CLAIM: 1}
-    assert "Couldn't let go of the claim to fill board (ConnectionError); it lapses after 120 s" in caplog.text
+    assert "Couldn't let go of the claim to fill board (ConnectionError); it lapses after 90 s" in caplog.text
 
 
 def test_the_stop_is_not_an_exception_so_except_exception_cant_catch_it():

@@ -1,11 +1,11 @@
-"""The request filling a shared cache finishes the build past its deadline (issue 0033).
+"""The request filling a shared cache gets a minute for the build, past its deadline (issue 0033).
 
 Stopped at 9 s every time, a slow build would never be stored, and every later request would build
 and be stopped too. Each shared cache builds inside request_deadline.filling(name) on a miss: one
-request at a time claims the fill and runs to the end of the build; the others, and every request
-while the state Redis is down, can still be stopped. A hit claims nothing. Each test runs inside a
-request that can be stopped and records, when the build starts, whether the request could still be
-stopped and which fills were claimed.
+request at a time claims the fill and gets FILL_SECONDS for the build; the others, and every request
+while the cache is down, are stopped at their deadline. A hit claims nothing. Each test runs inside
+a request with 5 s left and records, when the build starts, how long it had left and which fills
+were claimed.
 """
 
 from contextlib import contextmanager
@@ -19,8 +19,8 @@ from building_blocks import request_deadline
 CLAIM = "deadline-fill:"
 
 
-class FakeState:
-    """building_blocks.cache.state for request_deadline.filling(): add() and delete(), or down."""
+class FakeClaims:
+    """The default cache, as request_deadline.filling() claims in it: add() and delete(), or down."""
 
     def __init__(self):
         self.keys = {}
@@ -28,7 +28,7 @@ class FakeState:
 
     def add(self, key, value, timeout=None):
         if self.down:
-            raise ConnectionError("state Redis down")
+            raise ConnectionError("cache Redis down")
         if key in self.keys:
             return False
         self.keys[key] = value
@@ -36,29 +36,35 @@ class FakeState:
 
     def delete(self, key):
         if self.down:
-            raise ConnectionError("state Redis down")
+            raise ConnectionError("cache Redis down")
         self.keys.pop(key, None)
 
 
 @pytest.fixture(autouse=True)
 def fills(monkeypatch):
-    from building_blocks import cache
-
-    fake = FakeState()
-    monkeypatch.setattr(cache, "state", fake)
+    fake = FakeClaims()
+    monkeypatch.setattr(request_deadline, "_claims", lambda: fake)
     Built.fills = fake
     return fake
 
 
 class Built(Exception):
-    """Raised where the build starts: could the request still be stopped, and what was claimed."""
+    """Raised where the build starts: the seconds the request had left, and what was claimed."""
 
-    fills: FakeState
+    fills: FakeClaims
 
     def __init__(self):
         super().__init__()
-        self.stoppable = request_deadline.time_to_stop() is not None
+        self.left = request_deadline.time_to_stop()
         self.claims = sorted(key.removeprefix(CLAIM) for key in self.fills.keys)
+
+    @property
+    def given_the_fills_time(self) -> bool:
+        return self.left is not None and self.left > 5
+
+    @property
+    def held_to_its_deadline(self) -> bool:
+        return self.left is not None and 0 < self.left <= 5
 
 
 def build(*args, **kwargs):
@@ -88,9 +94,10 @@ def at_the_build(call) -> Built:
     return raised.value
 
 
-def claimed_unstoppable(call, name) -> bool:
+def claimed(call, name) -> bool:
+    """Whether the build claimed ``name`` and had the fill's time, not the request's 5 s."""
     built = at_the_build(call)
-    return not built.stoppable and built.claims == [name]
+    return built.given_the_fills_time and built.claims == [name]
 
 
 def a_hit(call):
@@ -126,7 +133,7 @@ def test_the_ig_lists(monkeypatch):
 
     monkeypatch.setattr(ig_members, "ig_list_cache_key", lambda base_key: f"{base_key}:v2")
     monkeypatch.setattr(ig_members, "cache", Cache())
-    assert claimed_unstoppable(lambda: ig_members.cached_ig_list("igs", build, 60), "igs")
+    assert claimed(lambda: ig_members.cached_ig_list("igs", build, 60), "igs")
 
     monkeypatch.setattr(ig_members, "cache", Cache(value=["cached"]))
     assert a_hit(lambda: ig_members.cached_ig_list("igs", not_built, 60)) == ["cached"]
@@ -143,7 +150,7 @@ def test_cache_view_response(monkeypatch):
     def view(self, request):
         raise Built()
 
-    assert claimed_unstoppable(lambda: view(None, None), "shared")
+    assert claimed(lambda: view(None, None), "shared")
 
     monkeypatch.setattr(django.core.cache, "cache", Cache(value={"ok": True}))
 
@@ -159,7 +166,7 @@ def test_the_leaderboard(monkeypatch):
 
     monkeypatch.setattr(leaderboard_view, "safe_cache_get", lambda key: None)
     monkeypatch.setattr(leaderboard_view, "state", Cache())
-    assert claimed_unstoppable(lambda: leaderboard_view.get_or_rebuild_leaderboard("board", build), "board")
+    assert claimed(lambda: leaderboard_view.get_or_rebuild_leaderboard("board", build), "board")
 
     monkeypatch.setattr(leaderboard_view, "safe_cache_get", lambda key: '["cached"]')
     assert a_hit(lambda: leaderboard_view.get_or_rebuild_leaderboard("board", not_built)) == ["cached"]
@@ -175,10 +182,10 @@ def test_the_leaderboards_waiters_fallback_can_be_stopped(monkeypatch):
     monkeypatch.setattr(leaderboard_view, "state", taken)
     monkeypatch.setattr(leaderboard_view.time, "sleep", lambda seconds: None)
     built = at_the_build(lambda: leaderboard_view.get_or_rebuild_leaderboard("board", build))
-    assert built.stoppable and built.claims == []
+    assert built.held_to_its_deadline and built.claims == []
 
 
-def test_with_the_state_redis_down_the_leaderboard_builds_but_can_be_stopped(monkeypatch, fills):
+def test_with_redis_down_the_leaderboard_builds_but_can_be_stopped(monkeypatch, fills):
     """Its lock fails open, and filling() claims nothing: the build can't be stored anyway."""
     from api.leaderboard import leaderboard_view
 
@@ -186,7 +193,7 @@ def test_with_the_state_redis_down_the_leaderboard_builds_but_can_be_stopped(mon
     monkeypatch.setattr(leaderboard_view, "safe_cache_get", lambda key: None)
     monkeypatch.setattr(leaderboard_view, "state", fills)
     built = at_the_build(lambda: leaderboard_view.get_or_rebuild_leaderboard("board", build))
-    assert built.stoppable and built.claims == []
+    assert built.held_to_its_deadline and built.claims == []
 
 
 def test_the_landing_stats(monkeypatch):
@@ -195,14 +202,14 @@ def test_the_landing_stats(monkeypatch):
     stats = landing_stats.LandingStats()
     monkeypatch.setattr(landing_stats, "cache", Cache())
     monkeypatch.setattr(stats, "_compute", build)
-    assert claimed_unstoppable(lambda: stats.snapshot(["members"]), stats.CACHE_PREFIX + "members")
+    assert claimed(lambda: stats.snapshot(["members"]), stats.CACHE_PREFIX + "members")
 
     monkeypatch.setattr(landing_stats, "cache", Cache(value=42))
     monkeypatch.setattr(stats, "_compute", not_built)
     assert a_hit(lambda: stats.snapshot(["members"])) == {"members": 42}
 
 
-def test_with_the_state_redis_down_a_miss_builds_but_can_be_stopped(monkeypatch, fills):
+def test_with_the_cache_down_a_miss_builds_but_can_be_stopped(monkeypatch, fills):
     from api.common import landing_stats
 
     fills.down = True
@@ -210,7 +217,7 @@ def test_with_the_state_redis_down_a_miss_builds_but_can_be_stopped(monkeypatch,
     monkeypatch.setattr(landing_stats, "cache", Cache())
     monkeypatch.setattr(stats, "_compute", build)
     built = at_the_build(lambda: stats.snapshot(["members"]))
-    assert built.stoppable and built.claims == []
+    assert built.held_to_its_deadline and built.claims == []
 
 
 def test_while_another_request_fills_it_a_miss_builds_but_can_be_stopped(monkeypatch, fills):
@@ -222,7 +229,7 @@ def test_while_another_request_fills_it_a_miss_builds_but_can_be_stopped(monkeyp
     monkeypatch.setattr(stats, "_compute", build)
     with in_a_read(), pytest.raises(Built) as raised:
         stats.snapshot(["members"])
-    assert raised.value.stoppable
+    assert raised.value.held_to_its_deadline
 
 
 @pytest.mark.parametrize(
@@ -241,7 +248,7 @@ def test_the_district_and_zone_rankings(monkeypatch, module, serializer, key):
     monkeypatch.setattr(django.core.cache, "cache", Cache())
     monkeypatch.setattr(found.UserOrganizationLink, "objects", SimpleNamespace(filter=build))
     get_rank = getattr(found, serializer)().get_rank
-    assert claimed_unstoppable(lambda: get_rank(None), f"dashboard:{key}_karma_ranking")
+    assert claimed(lambda: get_rank(None), f"dashboard:{key}_karma_ranking")
 
     monkeypatch.setattr(django.core.cache, "cache", Cache(value=[5, 3]))
     monkeypatch.setattr(found.UserOrganizationLink, "objects", SimpleNamespace(filter=not_built))
@@ -254,7 +261,7 @@ def test_the_active_user_count(monkeypatch):
 
     monkeypatch.setattr(profile_serializer, "cache", Cache())
     monkeypatch.setattr(profile_serializer.User, "objects", SimpleNamespace(all=build))
-    assert claimed_unstoppable(profile_serializer.get_active_user_count, profile_serializer.ACTIVE_USER_COUNT_CACHE_KEY)
+    assert claimed(profile_serializer.get_active_user_count, profile_serializer.ACTIVE_USER_COUNT_CACHE_KEY)
 
     monkeypatch.setattr(profile_serializer, "cache", Cache(value=1234))
     monkeypatch.setattr(profile_serializer.User, "objects", SimpleNamespace(all=not_built))
@@ -284,7 +291,7 @@ def test_the_campus_analytics(monkeypatch, campus_lead, view, model, query, name
     monkeypatch.setattr(campus_lead, "cache", Cache())
     monkeypatch.setattr(getattr(campus_lead, model), "objects", SimpleNamespace(filter=build))
     get = getattr(campus_lead, view).get
-    assert claimed_unstoppable(lambda: get(None, SimpleNamespace(query_params=query)), name)
+    assert claimed(lambda: get(None, SimpleNamespace(query_params=query)), name)
 
 
 def test_a_campus_trend_cached_empty_is_a_hit(monkeypatch, campus_lead):
@@ -303,7 +310,7 @@ def test_the_karma_feed(monkeypatch):
     monkeypatch.setattr(profile_view, "cache", Cache())
     monkeypatch.setattr(profile_view.KarmaActivityLog, "objects", SimpleNamespace(filter=build))
     get = profile_view.KarmaFeedAPI.get
-    assert claimed_unstoppable(lambda: get(None, None), f"karma_feed_{datetime.now().date()}")
+    assert claimed(lambda: get(None, None), f"karma_feed_{datetime.now().date()}")
 
     monkeypatch.setattr(profile_view, "cache", Cache(value={"top_user": {}, "top_college": {}}))
     monkeypatch.setattr(profile_view.KarmaActivityLog, "objects", SimpleNamespace(filter=not_built))
@@ -328,7 +335,7 @@ def test_the_mentor_scope_metrics(monkeypatch):
     )
     monkeypatch.setattr(helper, "cache", Cache())
     monkeypatch.setattr(helper, "_compute_campus_metrics", build)
-    assert claimed_unstoppable(lambda: helper.get_mentor_overview("u1"), "mentor_dash_scope:CAMPUS_MENTOR:7")
+    assert claimed(lambda: helper.get_mentor_overview("u1"), "mentor_dash_scope:CAMPUS_MENTOR:7")
 
     monkeypatch.setattr(helper, "cache", Cache(value={"members": 3}))
     monkeypatch.setattr(helper, "_compute_campus_metrics", not_built)

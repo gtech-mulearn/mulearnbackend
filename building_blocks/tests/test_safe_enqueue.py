@@ -9,13 +9,14 @@ import re
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
 
 import pytest
 from kombu.exceptions import OperationalError as BrokerError
 
-from building_blocks import tasks
+from building_blocks import request_deadline, tasks
 from building_blocks.messaging import dispatch as dispatch_module
 from building_blocks.messaging import enqueue, relay, replay
 from building_blocks.messaging.models import DeadLetter
@@ -119,6 +120,40 @@ def test_a_broker_that_never_answers_fails_the_send_in_seconds_and_the_task_is_s
     assert outcome["seconds"] < relay.LONGEST_SEND_SECONDS + 1
     assert stored == [("enqueue_rules.record", ["u-1"], {})]
     assert outcome["kept"] is None  # the next send connects afresh
+
+
+# ── a sent task is a change (issue 0033, building_blocks/request_deadline.py) ──
+
+
+@contextmanager
+def in_a_read(left):
+    """Inside a GET with ``left`` seconds to its deadline."""
+    token = request_deadline._budget.set(request_deadline._Budget(ends_at=time.monotonic() + left, stoppable=True))
+    try:
+        yield request_deadline._budget.get()
+    finally:
+        request_deadline._budget.reset(token)
+
+
+@pytest.mark.parametrize("send", [safe_enqueue, send_on_commit], ids=["safe_enqueue", "send_on_commit"])
+def test_a_read_that_sends_a_task_runs_to_the_end_from_then(broker, send):
+    with in_a_read(5) as budget:
+        send(record, "u-1")
+
+        assert budget.changed is True
+        assert request_deadline.time_to_stop() is None
+
+    assert broker.sent == [(["u-1"], {})]
+
+
+@pytest.mark.parametrize("send", [safe_enqueue, send_on_commit], ids=["safe_enqueue", "send_on_commit"])
+def test_a_read_whose_time_is_up_is_stopped_before_it_sends_a_task(broker, send):
+    # Its client retries the 503: a task sent now would be sent twice.
+    with in_a_read(-1) as budget, pytest.raises(request_deadline.RequestStopped):
+        send(record, "u-1")
+
+    assert broker.sent == []
+    assert budget.changed is False
 
 
 # ── send_on_commit ──────────────────────────────────────────────────────────
