@@ -109,7 +109,9 @@ class SchemaCheck:
             return "The database has applied every alter in schema/REQUIRED."
         if self.mode == WARN:
             return f"{text} (SCHEMA_CHECK=warn, so the server starts anyway)."
-        return f"{text}. SCHEMA_CHECK=enforce: apply them with the db-scripts runner, then start again."
+        if self.missing:
+            return f"{text}. SCHEMA_CHECK=enforce: apply them with the db-scripts runner, then start again."
+        return f"{text}. SCHEMA_CHECK=enforce: the server starts only once the check can show every alter is applied."
 
 
 def check(mode: str, using: str = "default", path: Path | None = None) -> SchemaCheck:
