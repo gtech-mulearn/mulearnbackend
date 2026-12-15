@@ -538,6 +538,11 @@ PENALTY_SOURCE = "penalty"
 ADJUSTMENT_SOURCE = "adjustment"
 
 
+def _held(source: str, source_ref: str) -> LedgerEntryRow | None:
+    """The entry that holds a key, read with a lock: the latest committed row at any isolation level."""
+    return LedgerEntryRow.objects.select_for_update().filter(source=source, source_ref=source_ref).first()
+
+
 def _append_once(
     *,
     source: str,
@@ -563,7 +568,7 @@ def _append_once(
     if not_for is not None and user_id == not_for:
         raise SelfAdjustmentNotAllowed()
     # A locking read: entries for one member queue on their wallet, and each sees the one before.
-    existing = LedgerEntryRow.objects.select_for_update().filter(source=source, source_ref=source_ref).first()
+    existing = _held(source, source_ref)
     if existing is not None:
         return _replayed_entry(existing, user_id, entry_type, amount)
     if within_balance is not None:
@@ -587,7 +592,7 @@ def _append_once(
             entry.save()
     except IntegrityError:
         # The same key for another member: their wallet lock didn't queue this entry behind theirs.
-        existing = LedgerEntryRow.objects.select_for_update().filter(source=source, source_ref=source_ref).first()
+        existing = _held(source, source_ref)
         if existing is None:
             raise
         return _replayed_entry(existing, user_id, entry_type, amount)

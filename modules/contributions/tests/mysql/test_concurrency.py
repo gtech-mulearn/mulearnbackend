@@ -190,10 +190,13 @@ def test_one_discord_message_recorded_twice_at_once_is_one_submission(world, mon
     barrier = threading.Barrier(2, timeout=WAIT)
     arrivals = itertools.count()
     real = commands._recorded
+    fallbacks = []
 
     def read_then_wait(source, source_ref, lock=False):
         found = real(source, source_ref, lock=lock)
-        if not lock and next(arrivals) < 2:
+        if lock:
+            fallbacks.append(found)
+        elif next(arrivals) < 2:
             barrier.wait()
         return found
 
@@ -205,6 +208,7 @@ def test_one_discord_message_recorded_twice_at_once_is_one_submission(world, mon
     outcomes = race(record, record)
 
     assert met(barrier)
+    assert len(fallbacks) == 1 and fallbacks[0] is not None  # the loser's insert hit the key
     assert sorted(outcome.created for outcome in outcomes) == [False, True], outcomes
     assert len({outcome.submission_id for outcome in outcomes}) == 1
     assert KarmaActivityLogRow.objects.filter(source="discord", source_ref=ref).count() == 1
@@ -296,7 +300,19 @@ def test_two_awards_to_one_member_at_once_both_count(world, monkeypatch, run):
 def test_one_system_award_key_for_two_members_at_once_is_one_award(world, monkeypatch, run):
     first, second = world.principal(wallet=True), world.principal(wallet=True)
     key = f"voucher:{uuid.uuid4()}"
-    barrier = meet_inside(monkeypatch, "_locked_wallet")
+    # Both threads read "no entry holds the key", each under its own wallet's lock, before either
+    # inserts: one insert then loses to the UNIQUE key, and its fallback read finds the winner's.
+    barrier = threading.Barrier(2, timeout=WAIT)
+    reads = itertools.count()
+    real = commands._held
+
+    def read_then_wait(source, source_ref):
+        found = real(source, source_ref)
+        if next(reads) < 2:
+            barrier.wait()
+        return found
+
+    monkeypatch.setattr(commands, "_held", read_then_wait)
 
     def award(member):
         return lambda: public.award_direct(source="voucher", source_ref=key, user_id=member.user_id, amount=10)
@@ -304,6 +320,8 @@ def test_one_system_award_key_for_two_members_at_once_is_one_award(world, monkey
     outcomes = race(award(first), award(second))
 
     assert met(barrier)
+    # A third read: the loser's fallback after its insert hit the key, or a deadlock retry's.
+    assert next(reads) >= 3
     created = [outcome for outcome in outcomes if not isinstance(outcome, Exception)]
     refused = [outcome for outcome in outcomes if isinstance(outcome, Exception)]
     assert len(created) == 1 and created[0].created, outcomes
