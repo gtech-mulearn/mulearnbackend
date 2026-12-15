@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from building_blocks.authz.core import GLOBAL_SCOPE, IG_SCOPE, MEMBER, Principal, policy, scope_covers
 
 APPRAISER = "Appraiser"  # the role's title (utils.types.RoleType.APPRAISER)
+ADMINS = "Admins"  # utils.types.RoleType.ADMIN
 
 
 @policy("contributions.record_submission")
@@ -25,6 +26,12 @@ def can_appraise(grant, submission) -> bool:
     """An Appraiser grant covers submissions for tasks in its interest group, or every submission if
     it is global. ``submission.ig_id`` is its task's interest group, None if the task has none."""
     return grant.role == APPRAISER and scope_covers(grant, IG_SCOPE, submission.ig_id)
+
+
+@policy("contributions.reverse")
+def can_reverse(grant, entry=None) -> bool:
+    """Only an admin reverses an award or an adjustment: a global Admins grant."""
+    return grant.role == ADMINS and grant.scope_type == GLOBAL_SCOPE
 
 
 @dataclass(frozen=True)

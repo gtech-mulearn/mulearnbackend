@@ -4,16 +4,25 @@ It imports its parameter and return types from contracts.py and never defines th
 
 from modules.contributions.selectors.ledger import get_balance, get_balances, ledger_balance, list_entries
 from modules.contributions.selectors.submissions import appraisal_queue, submission_status, task_id_for_hashtag
-from modules.contributions.services.commands import peer_approve, record_submission
+from modules.contributions.services.commands import (
+    appraise,
+    award_direct,
+    peer_approve,
+    record_submission,
+    reverse_award,
+)
 
 __all__ = [
     "appraisal_queue",
+    "appraise",
+    "award_direct",
     "get_balance",
     "get_balances",
     "ledger_balance",
     "list_entries",
     "peer_approve",
     "record_submission",
+    "reverse_award",
     "submission_status",
     "task_id_for_hashtag",
 ]

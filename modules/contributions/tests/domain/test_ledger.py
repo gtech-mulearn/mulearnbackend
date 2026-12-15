@@ -1,4 +1,6 @@
-"""The ledger's balance rules and the module's error codes (issue 0082). No database."""
+"""The ledger's balance rules and the module's error codes (issues 0082 and 0085). No database."""
+
+import datetime
 
 import pytest
 
@@ -9,6 +11,7 @@ from modules.contributions.domain.ledger import (
     MAX_AMOUNT,
     EntryType,
     adjustment_amount,
+    approval_amount,
     award_amount,
     penalty_amount,
     reversal_amount,
@@ -23,6 +26,53 @@ def test_an_award_adds_its_karma():
 def test_an_award_is_a_whole_amount_above_zero(karma):
     with pytest.raises(InvalidAmount):
         award_amount(karma)
+
+
+SUBMITTED = datetime.datetime(2026, 12, 1, 9, 0, tzinfo=datetime.timezone.utc)
+HOUR = datetime.timedelta(hours=1)
+
+
+def approval(**task):
+    values = {"karma": 200, "variable": False, "bonus_karma": None, "bonus_until": None, "chosen": None}
+    return approval_amount(submitted_at=SUBMITTED, **{**values, **task})
+
+
+def test_an_approval_awards_the_tasks_karma():
+    assert approval() == 200
+
+
+@pytest.mark.parametrize(
+    ("bonus_until", "amount"), [(SUBMITTED + HOUR, 250), (SUBMITTED, 200), (SUBMITTED - HOUR, 200)]
+)
+def test_a_submission_before_the_bonus_closes_earns_the_bonus(bonus_until, amount):
+    # The bot's rule: task.bonus_time > submission.created_at.
+    assert approval(bonus_karma=50, bonus_until=bonus_until) == amount
+
+
+def test_a_bonus_without_bonus_karma_adds_nothing():
+    assert approval(bonus_until=SUBMITTED + HOUR) == 200
+
+
+def test_a_variable_karma_task_awards_the_appraisers_amount():
+    assert approval(karma=None, variable=True, chosen=75) == 75
+
+
+@pytest.mark.parametrize("chosen", [None, 0, -5, True])
+def test_a_variable_karma_task_needs_an_amount_above_zero(chosen):
+    with pytest.raises(InvalidAmount):
+        approval(variable=True, chosen=chosen)
+
+
+def test_a_fixed_karma_task_takes_no_chosen_amount():
+    with pytest.raises(InvalidAmount):
+        approval(chosen=200)
+
+
+@pytest.mark.parametrize("karma", [0, None, -10])
+def test_an_approval_that_would_award_nothing_is_refused(karma):
+    # A legacy approval at karma 0 gets no entry (backfill, issue 0094); a new one is refused.
+    with pytest.raises(InvalidAmount):
+        approval(karma=karma)
 
 
 def test_a_penalty_is_a_negative_entry():

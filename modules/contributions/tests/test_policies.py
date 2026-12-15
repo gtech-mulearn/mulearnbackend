@@ -1,4 +1,5 @@
-"""contributions.appraise and the appraiser scope the queue uses (issue 0087). No database."""
+"""contributions.appraise and the appraiser scope the queue uses (issue 0087), and
+contributions.reverse (issue 0085). No database."""
 
 from types import SimpleNamespace
 
@@ -6,7 +7,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from building_blocks.authz.core import CHAPTER_SCOPE, GLOBAL_SCOPE, IG_SCOPE, Grant, Principal, allows
-from modules.contributions.policies import APPRAISER, appraiser_scope
+from modules.contributions.policies import ADMINS, APPRAISER, appraiser_scope
 
 IGS = ["ig-a", "ig-b", "IG-A"]
 
@@ -60,3 +61,13 @@ def test_no_verified_appraiser_grant_is_an_empty_scope():
     principal = Principal("u", (grant(status="pending"), grant("Mentor")))
 
     assert appraiser_scope(principal).empty
+
+
+def test_only_a_global_admin_reverses():
+    def reverses(*held):
+        return allows(Principal("u", held), "contributions.reverse")
+
+    assert reverses(grant(ADMINS))
+    assert not reverses(grant(ADMINS, status="pending"))
+    assert not reverses(grant(ADMINS, IG_SCOPE, "ig-a"))
+    assert not reverses(grant(), grant("Mentor"), grant("admins"))

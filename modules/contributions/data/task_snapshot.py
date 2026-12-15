@@ -33,6 +33,11 @@ class TaskRow(models.Model):
     id = models.CharField(primary_key=True, max_length=36)
     hashtag = models.CharField(max_length=75)
     karma = models.IntegerField(null=True)
+    # A submission made before bonus_time also earns bonus_karma; a variable-karma task's appraiser
+    # chooses the karma (domain/ledger.approval_amount).
+    bonus_time = models.DateTimeField(null=True)
+    bonus_karma = models.IntegerField(null=True)
+    variable_karma = models.BooleanField(default=False)
     ig_id = models.CharField(max_length=36, null=True)
     org_id = models.CharField(max_length=36, null=True)
     active = models.BooleanField()

@@ -71,6 +71,38 @@ class SubmissionResult:
 
 
 @dataclass(frozen=True)
+class AwardResult:
+    """A submission after an appraisal. An approval that ``created`` an award names its entry and
+    amount; a rejection, and a replay (``created`` False), name none."""
+
+    submission_id: str
+    status: str
+    award_generation: int
+    entry_id: str | None
+    amount: int
+    created: bool
+
+
+@dataclass(frozen=True)
+class ReversalResult:
+    """The reversal entry ``entry_id`` that cancels ``reversed_entry_id``; ``amount`` is negative for
+    an award's reversal."""
+
+    entry_id: str
+    reversed_entry_id: str
+    amount: int
+
+
+@dataclass(frozen=True)
+class EntryResult:
+    """A ledger entry a command wrote, or found for its key (``created`` False)."""
+
+    entry_id: str
+    amount: int
+    created: bool
+
+
+@dataclass(frozen=True)
 class SubmissionStatusDTO:
     """A submission's state. ``status`` is None until the row is classified (issue 0093)."""
 
@@ -107,3 +139,61 @@ class SubmissionPeerApproved(IntegrationEvent):
     user_id: str
     task_id: str
     approver_id: str
+
+
+@dataclass(frozen=True)
+class SubmissionApproved(IntegrationEvent):
+    """An appraiser approved a submission, awarding ``amount`` as its ``generation``-th award."""
+
+    EVENT_TYPE = "contributions.submission_approved"
+    VERSION = 1
+    PRODUCER = "contributions"
+
+    user_id: str
+    task_id: str
+    generation: int
+    amount: int
+
+
+@dataclass(frozen=True)
+class SubmissionRejected(IntegrationEvent):
+    """An appraiser rejected a submission. A rejection is final and awards nothing."""
+
+    EVENT_TYPE = "contributions.submission_rejected"
+    VERSION = 1
+    PRODUCER = "contributions"
+
+    user_id: str
+    task_id: str
+
+
+# Ledger events. The subject is "karma_entry:<entry_uuid>".
+
+
+@dataclass(frozen=True)
+class KarmaAwarded(IntegrationEvent):
+    """``amount`` karma was added to a member's balance, for a submission or a system award."""
+
+    EVENT_TYPE = "contributions.karma_awarded"
+    VERSION = 1
+    PRODUCER = "contributions"
+
+    user_id: str
+    amount: int
+    period: str
+    submission_id: str | None
+
+
+@dataclass(frozen=True)
+class KarmaReversed(IntegrationEvent):
+    """An award or adjustment was reversed: ``amount`` (negative for an award) changed the balance."""
+
+    EVENT_TYPE = "contributions.karma_reversed"
+    VERSION = 1
+    PRODUCER = "contributions"
+
+    user_id: str
+    amount: int
+    period: str
+    reversed_entry_id: str
+    submission_id: str | None

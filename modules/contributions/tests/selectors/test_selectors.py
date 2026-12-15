@@ -196,6 +196,20 @@ def test_the_queue_is_pending_submissions_oldest_first_never_your_own(world):
     assert page.items[1] == QueueItemDTO(second.id, learner, task, "peer_approved", 0, second.created_at)
 
 
+def test_the_queue_leaves_out_pending_submissions_the_bot_has_approved(world):
+    learner, _ = world["learners"]
+    task = world["tasks"][0]
+    waiting = a_submission(task, learner, status="submitted")
+    refused = a_submission(task, learner, status="peer_approved")
+    decided = a_submission(task, learner, status="submitted")
+    KarmaActivityLogRow.objects.filter(id=refused.id).update(appraiser_approved=False)
+    KarmaActivityLogRow.objects.filter(id=decided.id).update(appraiser_approved=True)
+
+    page = public.appraisal_queue(appraiser((GLOBAL_SCOPE, "")))
+
+    assert sorted(queue_ids(page)) == sorted([waiting.id, refused.id])
+
+
 def test_an_interest_group_appraiser_sees_their_groups_tasks_only(world):
     learner, _ = world["learners"]
     in_group, out_group, no_group = world["tasks"]

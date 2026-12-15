@@ -62,3 +62,23 @@ class TaskNotAvailable(Unprocessable):
 @error_code("contributions.submission_not_found", "Submission not found")
 class SubmissionNotFound(NotFound):
     public_message = "There's no such submission."
+
+
+@error_code("contributions.entry_not_found", "Ledger entry not found")
+class EntryNotFound(NotFound):
+    public_message = "There's no such ledger entry."
+
+
+@error_code("contributions.invalid_decision", "Invalid decision")
+class InvalidDecision(ValidationFailed):
+    public_message = 'The decision must be "approve" or "reject".'
+
+
+@error_code("contributions.invalid_reason", "Invalid reason")
+class InvalidReason(ValidationFailed):
+    public_message = "Give a reason of at most 255 characters."
+
+
+@error_code("contributions.wallet_missing", "No wallet")
+class WalletMissing(Conflict):
+    public_message = "This member has no wallet, so no karma can be added or taken. Signup creates one."
