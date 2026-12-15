@@ -42,7 +42,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from django.db import IntegrityError, connection
-from django.db.models import Q, Sum
+from django.db.models import OuterRef, Q, Subquery, Sum
 
 from building_blocks import clock
 from building_blocks.ids import uuid7_str
@@ -214,7 +214,6 @@ def _plan(user_id: str, *, lock: bool) -> _Opened | _Held | _Skipped:
     except InvalidSourceRef as error:
         return _Held(f"A row's key isn't valid: {error}")
     held, mine = _holders(user_id, [key for _, key in keyed])
-    tasks = _attribution({row.task_id for row in rows})
     now = clock.now()
     entries, already = [], 0
     for row, key in keyed:
@@ -224,7 +223,7 @@ def _plan(user_id: str, *, lock: bool) -> _Opened | _Held | _Skipped:
         if key in held:
             return _Held(f"Row {row.id}'s key {key[0]} {key[1]} is held by another member's entry.")
         try:
-            entries.append(_entry(row, key, user_id, tasks.get(row.task_id, (None, None)), now))
+            entries.append(_entry(row, key, user_id, now))
         except InvalidAmount as error:
             return _Held(f"Row {row.id}'s karma {row.karma} can't be an entry: {error}")
 
@@ -254,14 +253,18 @@ def _plan(user_id: str, *, lock: bool) -> _Opened | _Held | _Skipped:
 
 
 def _rows(user_id: str):
-    """The user's classified rows that moved their wallet: approvals with karma, and penalties."""
+    """The user's classified rows that moved their wallet, approvals with karma and penalties, each
+    with its task's organization and interest group. task_list.id folds case and accents, so the
+    database matches a row to its task, as it does for the row's foreign key."""
     approved = Q(status=Status.APPROVED.value, award_generation__gte=1, karma__gt=0)
     penalized = Q(status=Status.REJECTED.value, karma__lt=0)
+    task = TaskRow.objects.filter(id=OuterRef("task_id"))
     return (
         KarmaActivityLogRow.objects.filter(user_id=user_id, source__isnull=False)
         .filter(approved | penalized)
+        .annotate(task_org_id=Subquery(task.values("org_id")[:1]), task_ig_id=Subquery(task.values("ig_id")[:1]))
         .order_by("created_at", "id")
-        .only("id", "task_id", "karma", "source", "source_ref", "status", "award_generation", "created_at")
+        .only("id", "karma", "source", "source_ref", "status", "award_generation", "created_at")
     )
 
 
@@ -288,20 +291,11 @@ def _holders(user_id: str, keys: list[tuple[str, str]]) -> tuple[set, set]:
     return held, mine
 
 
-def _attribution(task_ids: set[str]) -> dict[str, tuple[str | None, str | None]]:
-    """Each task's (organization, interest group), for the entries of its rows."""
-    if not task_ids:
-        return {}
-    rows = TaskRow.objects.filter(id__in=task_ids).values_list("id", "org_id", "ig_id")
-    return {task_id: (org_id, ig_id) for task_id, org_id, ig_id in rows}
-
-
-def _entry(row: KarmaActivityLogRow, key: tuple[str, str], user_id: str, attribution: tuple, now) -> LedgerEntryRow:
+def _entry(row: KarmaActivityLogRow, key: tuple[str, str], user_id: str, now) -> LedgerEntryRow:
     if row.status == Status.APPROVED.value:
         entry_type, amount, reason = EntryType.AWARD, award_amount(row.karma), None
     else:
         entry_type, amount, reason = EntryType.PENALTY, penalty_amount(-row.karma), PENALTY_REASON
-    org_id, ig_id = attribution
     source, source_ref = key
     return LedgerEntryRow(
         entry_uuid=uuid7_str(),
@@ -312,8 +306,8 @@ def _entry(row: KarmaActivityLogRow, key: tuple[str, str], user_id: str, attribu
         source=source,
         source_ref=source_ref,
         period=clock.period_key(row.created_at),
-        org_id=org_id,
-        ig_id=ig_id,
+        org_id=row.task_org_id,
+        ig_id=row.task_ig_id,
         reason=reason,
         created_at=now,
     )

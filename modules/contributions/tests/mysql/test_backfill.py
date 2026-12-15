@@ -262,6 +262,16 @@ def test_rows_and_entries_under_another_spelling_of_the_user_id_are_the_user_s(w
     every_wallet_matches_its_ledger()
 
 
+def test_an_entry_takes_its_task_s_groups_whatever_the_spelling_of_the_task_id(world):
+    learner = a_wallet(karma=40)
+    row = a_row(learner, world["task"].upper(), karma=40, status="approved", generation=1)  # task ids fold case
+
+    backfill_ledger(dry_run=False)
+
+    award = LedgerEntryRow.objects.get(submission_id=row.id)
+    assert (award.amount, award.org_id, award.ig_id) == (40, world["org"], world["ig"])
+
+
 def test_a_key_taken_while_it_runs_holds_the_user_and_writes_none_of_their_entries(world, monkeypatch):
     task = world["task"]
     learner, other = a_wallet(karma=70), a_wallet()
