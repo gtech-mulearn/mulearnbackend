@@ -220,6 +220,35 @@ def test_nobody_adjusts_their_own_balance(people, wallets):
     assert balance(admin.user_id) == 0
 
 
+def respelled(user_id, how):
+    """Another spelling of ``user_id`` that wallet.user_id's collation (ai_ci) matches."""
+    if how == "upper":
+        return user_id.upper()
+    accented = user_id.translate(str.maketrans({"a": "á", "c": "ç", "e": "é"}))
+    return accented if accented != user_id else user_id.upper()
+
+
+@pytest.mark.parametrize("how", ["upper", "accents"])
+def test_no_spelling_of_ones_own_id_adjusts_it(people, wallets, how):
+    admin = people["admin"]
+    wallets(admin.user_id)
+
+    with pytest.raises(SelfAdjustmentNotAllowed):
+        adjust(people, 500, user_id=respelled(admin.user_id, how))
+
+    assert balance(admin.user_id) == 0
+
+
+@pytest.mark.parametrize("how", ["upper", "accents"])
+def test_an_entry_is_stored_under_the_wallets_own_id(people, how):
+    learner = people["learner"]
+
+    result = penalize(people, user_id=respelled(learner, how))
+
+    assert the_entry(result).user_id == learner
+    assert penalize(people, user_id=learner) == EntryResult(result.entry_id, -30, created=False)
+
+
 def test_only_an_admin_adjusts(people):
     for principal in (people["moderator"], holding(APPRAISER), holding(ADMINS, IG_SCOPE, str(uuid.uuid4()))):
         with pytest.raises(NotAllowed):

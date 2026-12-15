@@ -468,7 +468,8 @@ def test_nobody_reverses_an_entry_on_their_own_account(world, wallets):
     # Else an admin could undo a negative adjustment of their own: the self-adjustment adjust refuses.
     admin = world["admin"]
     wallets(admin.user_id)
-    award = public.award_direct(source="voucher", source_ref="voucher:own", user_id=admin.user_id, amount=10)
+    # Recorded under another spelling of the admin's id, which the wallet's collation matches.
+    award = public.award_direct(source="voucher", source_ref="voucher:own", user_id=admin.user_id.upper(), amount=10)
 
     with pytest.raises(SelfAdjustmentNotAllowed):
         reverse(world, award.entry_id)

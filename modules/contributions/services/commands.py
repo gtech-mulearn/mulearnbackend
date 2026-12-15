@@ -299,8 +299,11 @@ def _reason(reason: str | None, *, required: bool) -> str | None:
 
 
 def _locked_wallet(user_id: str) -> WalletRow:
-    """The member's wallet, locked: every balance change in this module happens under it."""
-    wallet = WalletRow.objects.select_for_update().filter(user_id=user_id).only("id", "karma").first()
+    """The member's wallet, locked: every balance change in this module happens under it.
+
+    wallet.user_id folds case and accents, so the user id given may be another spelling of the
+    one stored. Compare and store ``wallet.user_id``, never the id given."""
+    wallet = WalletRow.objects.select_for_update().filter(user_id=user_id).only("id", "karma", "user_id").first()
     if wallet is None:
         raise WalletMissing()
     return wallet
@@ -464,13 +467,13 @@ def reverse_award(*, principal: Principal, entry_id: str, reason: str) -> Revers
     entry = LedgerEntryRow.objects.filter(entry_uuid=entry_id).first() if isinstance(entry_id, str) else None
     if entry is None:
         raise EntryNotFound()
-    if entry.user_id == principal.user_id:
-        # Reversing a negative adjustment of one's own would be the self-adjustment adjust refuses.
-        raise SelfAdjustmentNotAllowed()
     row = None
     if entry.submission_id is not None:
         row = KarmaActivityLogRow.objects.select_for_update().filter(id=entry.submission_id).first()
     wallet = _locked_wallet(entry.user_id)
+    if wallet.user_id == principal.user_id:
+        # Reversing a negative adjustment of one's own would be the self-adjustment adjust refuses.
+        raise SelfAdjustmentNotAllowed()
     # A locking read: this transaction's snapshot, taken by the entry read, may predate a reversal
     # another admin committed while this one waited for the locks.
     reversed_by = LedgerEntryRow.objects.select_for_update().filter(reverses_entry_id=entry.id).values_list("id")
@@ -544,14 +547,19 @@ def _append_once(
     actor_id: str | None,
     event: Callable[..., IntegrationEvent],
     within_balance: Callable[[int], int] | None = None,
+    not_for: str | None = None,
 ) -> EntryResult:
     """Append one entry with no submission, idempotent on (source, source_ref), and publish
     ``event`` for it. ``amount`` is the entry's signed amount; ``within_balance(balance)``, if given,
     checks it against the balance read under the wallet lock, after a replay has been answered.
+    An entry for ``not_for``'s own wallet is refused (SelfAdjustmentNotAllowed).
 
     Locks the wallet, then reads the ledger under it. A replay is the same member, type and amount
     under the key; any other use of the key is refused (SourceRefTaken)."""
     wallet = _locked_wallet(user_id)
+    user_id = wallet.user_id  # the stored spelling (_locked_wallet)
+    if not_for is not None and user_id == not_for:
+        raise SelfAdjustmentNotAllowed()
     # A locking read: entries for one member queue on their wallet, and each sees the one before.
     existing = LedgerEntryRow.objects.select_for_update().filter(source=source, source_ref=source_ref).first()
     if existing is not None:
@@ -656,8 +664,6 @@ def adjust(*, principal: Principal, user_id: str, delta: int, reason: str, sourc
     (keys.direct_key), such as "admin:<request id>": the same correction again returns its entry.
     Publishes KarmaAdjusted."""
     require(principal, "contributions.adjust")
-    if user_id == principal.user_id:
-        raise SelfAdjustmentNotAllowed()
     _direct_ref(ADJUSTMENT_SOURCE, source_ref)
     delta = adjustment_delta(delta)
     reason = _reason(reason, required=True)
@@ -671,4 +677,5 @@ def adjust(*, principal: Principal, user_id: str, delta: int, reason: str, sourc
         actor_id=principal.user_id,
         event=KarmaAdjusted,
         within_balance=lambda balance: adjustment_amount(balance=balance, delta=delta),
+        not_for=principal.user_id,  # compared with the wallet's stored id, under its lock
     )
