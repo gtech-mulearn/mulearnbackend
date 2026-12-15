@@ -40,7 +40,7 @@ def summary(report: Report) -> list[str]:
     if report.finished:
         lines.append("Reached the end of the table.")
     else:
-        lines.append(f"Stopped before the end of the table. Resume with --after-id {report.last_id}")
+        lines.append(f"Stopped at --max-batches. Resume with --after-id {report.last_id}")
     lines.append(f"Already classified, left alone: {report.already_classified}")
 
     verb = "Would classify" if report.dry_run else "Classified"
