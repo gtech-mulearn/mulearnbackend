@@ -1,7 +1,20 @@
+from datetime import timedelta
+
+import jwt
 import pytest
+from django.conf import settings
 from rest_framework.test import APIClient
 from db.user import User
 from db.projects import Project
+from utils.utils import DateTimeUtils
+
+
+def _bearer(user_id):
+    # The views read the user id from the JWT header (JWTUtils.fetch_user_id),
+    # so force_authenticate alone is not enough.
+    expiry = (DateTimeUtils.get_current_utc_time() + timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S%z")
+    token = jwt.encode({"id": user_id, "expiry": expiry, "roles": []}, settings.SECRET_KEY, algorithm="HS256")
+    return f"Bearer {token}"
 
 
 @pytest.fixture
@@ -18,6 +31,7 @@ def other_user_fixture(db):
 def auth_client(user_fixture):
     client = APIClient()
     client.force_authenticate(user=user_fixture)
+    client.credentials(HTTP_AUTHORIZATION=_bearer(user_fixture.id))
     return client
 
 
@@ -25,6 +39,7 @@ def auth_client(user_fixture):
 def other_auth_client(other_user_fixture):
     client = APIClient()
     client.force_authenticate(user=other_user_fixture)
+    client.credentials(HTTP_AUTHORIZATION=_bearer(other_user_fixture.id))
     return client
 
 

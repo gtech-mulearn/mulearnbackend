@@ -4,6 +4,28 @@
 Base path: `/api/register/`
 
 
+## Endpoint: create account
+- `POST /api/v1/register/` creates the account. (`validate/` is not routed: its line in `api/register/urls.py` is commented out.)
+- Optional `user.preferred_mentor_tier`: the mentor type picked at signup.
+  - Allowed values: `"IG_MENTOR"`, `"COMPANY_MENTOR"`. Missing, `null` and `""` all mean "not chosen".
+  - Only with the Mentor role in `user.role`. Any other role, or no role, gets `400 {"user": {"preferred_mentor_tier": ["Only mentors can choose a mentor type."]}}`.
+  - `"CAMPUS_MENTOR"` gets `400 ... ["Campus Mentor is assigned by your Campus Lead and can't be chosen here."]`. Other values (e.g. `"MENTOR"`, `"ig_mentor"`, `"IG Mentor"`) get a "not a valid choice" 400.
+  - Stored on `user_settings.preferred_mentor_tier` and returned as `preferred_mentor_tier` by `GET /api/v1/dashboard/user/info/`.
+  - Google signup (`tempToken`) takes it the same way. On a retry for an account left over from a failed Google signup, it is stored only if none is stored yet.
+- Request example:
+```json
+{
+  "user": {
+    "full_name": "Jane Doe",
+    "email": "jane@example.com",
+    "password": "********",
+    "role": "<Mentor role id>",
+    "preferred_mentor_tier": "IG_MENTOR"
+  }
+}
+```
+
+
 ## Endpoint: `validate/`
 - Brief: Collection endpoint.
 - Request body example (JSON):

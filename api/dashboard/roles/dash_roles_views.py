@@ -7,7 +7,15 @@ from db.user import Role, User, UserRoleLink
 from utils.intern_permissions import (
     MEMBER_ROLES, OnboardError, deactivate_members, import_intern, parse_date, record_lead_removed,
 )
-from utils.permission import CustomizePermission, role_required, JWTUtils
+from utils.permission import (
+    CustomizePermission,
+    JWTUtils,
+    includes_caller,
+    invalidate_verified_roles,
+    refuse_own_role_change,
+    request_list,
+    verified_role_required,
+)
 from utils.response import CustomResponse
 from utils.types import InternActorRole, RoleType, WebHookActions, WebHookCategory
 from utils.utils import CommonUtils, DateTimeUtils, DiscordWebhooks, ImportCSV
@@ -21,10 +29,11 @@ from django.db.models import Count, Q
 from drf_spectacular.utils import extend_schema, OpenApiResponse
 
 
+
 class RoleAPI(APIView):
     authentication_classes = [CustomizePermission]
 
-    @role_required([RoleType.ADMIN.value])
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(
         tags=['Dashboard - Roles'],
         description="Retrieve Role.",
@@ -74,7 +83,7 @@ class RoleAPI(APIView):
             data=serializer.data, pagination=queryset.get("pagination")
         )
 
-    @role_required([RoleType.ADMIN.value])
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(
         tags=['Dashboard - Roles'],
         description="Partially update Role.",
@@ -110,7 +119,7 @@ class RoleAPI(APIView):
                 general_message="Database integrity error",
             ).get_failure_response()
 
-    @role_required([RoleType.ADMIN.value])
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(tags=['Dashboard - Roles'], description="Delete Role.",
         responses={200: dash_roles_serializer.RoleDashboardSerializer},
     )
@@ -125,7 +134,7 @@ class RoleAPI(APIView):
             general_message="Role deleted successfully"
         ).get_success_response()
 
-    @role_required([RoleType.ADMIN.value])
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(
         tags=['Dashboard - Roles'],
         description="Create Role.",
@@ -156,7 +165,7 @@ class RoleAPI(APIView):
 class RoleManagementCSV(APIView):
     authentication_classes = [CustomizePermission]
 
-    @role_required([RoleType.ADMIN.value])
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(
         tags=['Dashboard - Roles'],
         description="Retrieve Role Management C S V.",
@@ -174,7 +183,7 @@ class RoleManagementCSV(APIView):
 class UserRoleSearchAPI(APIView):
     authentication_classes = [CustomizePermission]
 
-    @role_required([RoleType.ADMIN.value])
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(
         tags=['Dashboard - Roles'],
         description="Retrieve User Role Search.",
@@ -209,7 +218,7 @@ class UserRoleLinkManagement(APIView):
     - Giving a lot of users a specific role
     """
 
-    @role_required([RoleType.ADMIN.value])
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(
         tags=['Dashboard - Roles'],
         description="Retrieve User Role Link Management.",
@@ -236,7 +245,7 @@ class UserRoleLinkManagement(APIView):
             pagination=paginated_queryset.get("pagination"),
         )
 
-    @role_required([RoleType.ADMIN.value])
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(
         tags=['Dashboard - Roles'],
         description="Update User Role Link Management.",
@@ -266,7 +275,7 @@ class UserRoleLinkManagement(APIView):
             pagination=paginated_queryset.get("pagination"),
         )
 
-    @role_required([RoleType.ADMIN.value])
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(
         tags=['Dashboard - Roles'],
         description=(
@@ -308,13 +317,21 @@ class UserRoleLinkManagement(APIView):
             data=request_data
         )
         if serialized_users.is_valid():
+            # Self-check on the users the serializer resolved and will save:
+            # every repeated value, in any UUID spelling.
+            if serialized_users.validated_data["users"].filter(
+                pk=JWTUtils.fetch_user_id(request)
+            ).exists():
+                return refuse_own_role_change()
             users, role = serialized_users.save()
+            for link in users:
+                invalidate_verified_roles(link.user_id)
             return CustomResponse(
                 general_message=f"Successfully gave {len(users)} users '{role.title}' role"
             ).get_success_response()
         return CustomResponse(response=serialized_users.errors).get_failure_response()
 
-    @role_required([RoleType.ADMIN.value])
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(tags=['Dashboard - Roles'], description="Partially update User Role Link Management.",
         responses={200: dash_roles_serializer.UserRoleLinkManagementSerializer},
     )
@@ -325,10 +342,12 @@ class UserRoleLinkManagement(APIView):
         try:
             role = Role.objects.get(pk=role_id)
             user_role_links = UserRoleLink.objects.filter(
-                user__pk__in=request.data.get("users"),
+                user__pk__in=request_list(request, "users"),
                 role=role,
             )
             user_ids = list(user_role_links.values_list("user_id", flat=True))
+            if includes_caller(request, user_ids):
+                return refuse_own_role_change()
             number = len(user_ids)
 
             with transaction.atomic():
@@ -339,6 +358,8 @@ class UserRoleLinkManagement(APIView):
                     deactivate_members(user_ids, JWTUtils.fetch_user_id(request), role=InternActorRole.ADMIN.value)
                 elif role.title == RoleType.INTERN_LEAD.value:
                     record_lead_removed(user_ids, JWTUtils.fetch_user_id(request), role=InternActorRole.ADMIN.value)
+            for removed_id in user_ids:
+                invalidate_verified_roles(removed_id)
             # After the delete, in chunks: the sync used to go out first,
             # so a failed delete still stripped the Discord roles, and past ~53
             # users the single message was too long to reach Discord at all.
@@ -360,7 +381,7 @@ class UserRoleLinkManagement(APIView):
 
     def _assign_members(self, request, role):
         """Intern / Intern Lead for many users: one transaction per user, failures reported."""
-        users = request.data.get("users")
+        users = request_list(request, "users")
         team_id = request.data.get("team_id")
         # One tenure for everyone in the list; required for people who are added, not promoted.
         join_date = parse_date(request.data.get("join_date"))
@@ -386,6 +407,8 @@ class UserRoleLinkManagement(APIView):
 
         actor_id = JWTUtils.fetch_user_id(request)
         users_by_id = {u.id: u for u in User.objects.filter(id__in=user_ids).only("id", "muid")}
+        if includes_caller(request, list(users_by_id)):
+            return refuse_own_role_change()
         succeeded, promoted, failed = [], 0, []
         for user_id in user_ids:
             user = users_by_id.get(user_id)
@@ -420,7 +443,7 @@ class UserRoleLinkManagement(APIView):
 class UserRole(APIView):
     authentication_classes = [CustomizePermission]
 
-    @role_required([RoleType.ADMIN.value])
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(
         tags=['Dashboard - Roles'],
         description="Create User Role.",
@@ -437,10 +460,19 @@ class UserRole(APIView):
                 general_message=serializer.errors
             ).get_failure_response()
 
+        # Self-check on the validated target, resolved through the database the
+        # way the save will use it (the serializer trims the id, and the DB
+        # compares ids without regard to case).
+        target_id = serializer.validated_data["user"]["id"]
+        resolved_id = User.objects.filter(pk=target_id).values_list("id", flat=True).first()
+        if includes_caller(request, [target_id, resolved_id]):
+            return refuse_own_role_change()
+
         try:
             role_link = serializer.save()
         except OnboardError as e:
             return CustomResponse(general_message=str(e)).get_failure_response()
+        invalidate_verified_roles(resolved_id or target_id)
 
         DiscordWebhooks.general_updates(
             WebHookCategory.USER_ROLE.value,
@@ -469,7 +501,7 @@ class UserRole(APIView):
             response=response_data,
         ).get_success_response()
 
-    @role_required([RoleType.ADMIN.value])
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(tags=['Dashboard - Roles'], description="Delete User Role.",
         responses={200: dash_roles_serializer.UserRoleCreateSerializer},
     )
@@ -488,6 +520,8 @@ class UserRole(APIView):
 
         role_title = user_role_link.role.title
         user       = user_role_link.user
+        if includes_caller(request, [user.id]):
+            return refuse_own_role_change()
         admin_id   = JWTUtils.fetch_user_id(request)
         now        = DateTimeUtils.get_current_utc_time()
 
@@ -546,6 +580,7 @@ class UserRole(APIView):
                 if company:
                     _deactivate_company(company, admin_id)
 
+        invalidate_verified_roles(user.id)
         DiscordWebhooks.general_updates(
             WebHookCategory.USER_ROLE.value,
             WebHookActions.DELETE.value,
@@ -559,6 +594,7 @@ class UserRole(APIView):
 class RoleBaseTemplateAPI(APIView):
     authentication_classes = [CustomizePermission]
 
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(tags=['Dashboard - Roles'], description=(
         "Download the role bulk-assign template: columns muid, role and team (an intern team "
         "code, needed on Intern / Intern Lead rows). 'Data Definitions' lists roles and team codes."
@@ -601,7 +637,7 @@ class RoleBaseTemplateAPI(APIView):
 class UserRoleBulkAssignAPI(APIView):
     authentication_classes = [CustomizePermission]
 
-    @role_required([RoleType.ADMIN.value])
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(
         tags=['Dashboard - Roles'],
         description="Create User Role Bulk Assign.",
@@ -689,7 +725,12 @@ class UserRoleBulkAssignAPI(APIView):
 
             user_id = users_dict.get(user)
             role_id = roles_dict.get(role)
-            if not user_id:
+            if user_id and user_id == request_user_id:
+                row["muid"] = user
+                row["role"] = role
+                row["error"] = "You can't change your own roles. Ask another admin."
+                error_rows.append(row)
+            elif not user_id:
                 row["muid"] = user
                 row["role"] = role
                 row["error"] = f"Invalid user muid: {user}"
@@ -748,6 +789,8 @@ class UserRoleBulkAssignAPI(APIView):
         )
         if user_roles_serializer.is_valid():
             user_roles_serializer.save()
+            for row in valid_rows:
+                invalidate_verified_roles(row["user_id"])
             for user_role_data in user_roles_serializer.data:
                 success_data.append(
                     {

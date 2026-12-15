@@ -34,13 +34,13 @@ def other_campus_fixture(db):
     return Organization.objects.create(id="org-campus-2", title="Campus 2", org_type=Organization.OrganizationType.COLLEGE.value, code="CMP2")
 
 @pytest.mark.django_db
-@patch('utils.permission.JWTUtils.fetch_role')
+@patch('utils.permission.current_roles')
 @patch('utils.permission.JWTUtils.fetch_user_id')
 @patch('utils.permission.CustomizePermission.has_permission')
 def test_campus_scope_validation_success(mock_has_perm, mock_fetch_user_id, mock_fetch_role, auth_client, user_fixture, campus_fixture, category_fixture):
     mock_has_perm.return_value = True
     mock_fetch_user_id.return_value = user_fixture.id
-    mock_fetch_role.return_value = [RoleType.CAMPUS_LEAD.value]
+    mock_fetch_role.return_value = frozenset([RoleType.CAMPUS_LEAD.value])
 
     payload = {
         "title": "Campus Event",
@@ -61,13 +61,13 @@ def test_campus_scope_validation_success(mock_has_perm, mock_fetch_user_id, mock
     assert resp.json().get("statusCode") == 200
 
 @pytest.mark.django_db
-@patch('utils.permission.JWTUtils.fetch_role')
+@patch('utils.permission.current_roles')
 @patch('utils.permission.JWTUtils.fetch_user_id')
 @patch('utils.permission.CustomizePermission.has_permission')
 def test_campus_scope_validation_failure(mock_has_perm, mock_fetch_user_id, mock_fetch_role, auth_client, user_fixture, campus_fixture, other_campus_fixture, category_fixture):
     mock_has_perm.return_value = True
     mock_fetch_user_id.return_value = user_fixture.id
-    mock_fetch_role.return_value = [RoleType.CAMPUS_LEAD.value]
+    mock_fetch_role.return_value = frozenset([RoleType.CAMPUS_LEAD.value])
 
     payload = {
         "title": "Cross Campus Event",
@@ -92,7 +92,7 @@ def test_campus_scope_validation_failure(mock_has_perm, mock_fetch_user_id, mock
 @pytest.mark.django_db
 @patch('api.dashboard.events.manage_views._resolve_publish_authority')
 @patch('api.dashboard.events.event_image_utils.save_uploaded_event_image')
-@patch('utils.permission.JWTUtils.fetch_role')
+@patch('utils.permission.current_roles')
 @patch('utils.permission.JWTUtils.fetch_user_id')
 @patch('utils.permission.CustomizePermission.has_permission')
 def test_failed_revival_reschedule_rolls_back_fields_status_and_media(
@@ -109,7 +109,7 @@ def test_failed_revival_reschedule_rolls_back_fields_status_and_media(
     """
     mock_has_perm.return_value = True
     mock_fetch_user_id.return_value = user_fixture.id
-    mock_fetch_role.return_value = [RoleType.CAMPUS_LEAD.value]
+    mock_fetch_role.return_value = frozenset([RoleType.CAMPUS_LEAD.value])
 
     event = Event.objects.create(
         id="evt-rollback-1",

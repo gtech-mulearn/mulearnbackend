@@ -15,6 +15,7 @@ from rest_framework import serializers
 
 from db.comic import Comic, Genre, ComicContributorLink, ComicGenreLink
 from db.user import User
+from api.muComics.uploads import UploadRejected, clean_media_key
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -142,6 +143,14 @@ class ComicWriteSerializer(serializers.ModelSerializer):
         if not value or not value.strip():
             raise serializers.ValidationError('Title must not be blank.')
         return value.strip()
+
+    def validate_cover_image_key(self, value):
+        if value is None or not str(value).strip():
+            return value
+        try:
+            return clean_media_key(value)
+        except UploadRejected as exc:
+            raise serializers.ValidationError(str(exc))
 
     def validate_creator_muid(self, value):
         try:

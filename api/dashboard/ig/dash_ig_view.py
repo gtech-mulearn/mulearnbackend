@@ -9,6 +9,13 @@ from db.campus import CampusExecomRole
 from utils.permission import CustomizePermission
 from utils.permission import JWTUtils, role_required
 from utils.ig_limits import get_max_interest_groups
+from utils.ig_members import (
+    ACTIVE_LEARNER_FILTER,
+    IG_LIST_KEY_DASHBOARD_ANON,
+    IG_LIST_KEY_DASHBOARD_MEMBERS,
+    IG_LIST_KEY_PUBLIC,
+    cached_ig_list,
+)
 from utils.response import CustomResponse
 from utils.types import RoleType, WebHookActions, WebHookCategory, InterestGroupStatus
 from utils.utils import CommonUtils, DiscordWebhooks
@@ -1229,7 +1236,9 @@ def get_ig_list_context(ig_queryset):
 # Both IG list endpoints take no parameters and return the same payload to every
 # caller. They used cache_page, whose key includes the full query string, so
 # ?x=<anything> stored a new copy of the whole list in Redis (unbounded keys).
-# They now use one fixed key each with the same 10-minute TTL.
+# They now use one fixed key each (plus the list version, see
+# utils/ig_members.py) with the same 10-minute TTL. Learner-link changes bump
+# the version, so the TTL only bounds how long unread old copies stay in Redis.
 IG_LIST_CACHE_TTL = 60 * 10
 
 
@@ -1295,15 +1304,15 @@ def ig_serializer_prefetches():
 
 
 def _ig_member_count():
-    """Every user_ig_link row of the IG (any type, active or not), as
-    InterestGroupSerializer.get_members counted. A per-row subquery, so the
-    page's IGs are counted without loading their member links."""
+    """Active learner links of the IG (ACTIVE_LEARNER_FILTER), the same rule
+    as InterestGroupSerializer.get_members. A per-row subquery, so the page's
+    IGs are counted without loading their member links."""
     from django.db.models import IntegerField, OuterRef, Subquery
     from django.db.models.functions import Coalesce
 
     return Coalesce(
         Subquery(
-            UserIgLink.objects.filter(ig_id=OuterRef("pk"))
+            UserIgLink.objects.filter(ig_id=OuterRef("pk"), **ACTIVE_LEARNER_FILTER)
             .order_by()
             .values("ig_id")
             .annotate(n=Count("id"))
@@ -1315,17 +1324,9 @@ def _ig_member_count():
 
 
 def _cached_ig_list(key, build):
-    try:
-        data = cache.get(key)
-    except Exception:
-        data = None
-    if data is None:
-        data = build()
-        try:
-            cache.set(key, data, IG_LIST_CACHE_TTL)
-        except Exception:
-            pass
-    return data
+    # Versioned key, bumped after every committed learner-link change: see
+    # utils/ig_members.py for why a plain delete could bring old counts back.
+    return cached_ig_list(key, build, IG_LIST_CACHE_TTL)
 
 
 class InterestGroupListApi(APIView):
@@ -1335,12 +1336,17 @@ class InterestGroupListApi(APIView):
         responses={200: InterestGroupSerializer},
     )
     def get(self, request):
-        return CustomResponse(
-            response={"interestGroup": _cached_ig_list("ig:list:dashboard", self._build)}
-        ).get_success_response()
+        # Lead/mentor/thinktank emails are for logged-in users only. The two
+        # audiences are cached under separate keys, so an anonymous request
+        # can never be served a cached copy that still has emails in it.
+        if JWTUtils.is_logged_in(request):
+            data = _cached_ig_list(IG_LIST_KEY_DASHBOARD_MEMBERS, lambda: self._build(strip_emails=False))
+        else:
+            data = _cached_ig_list(IG_LIST_KEY_DASHBOARD_ANON, lambda: self._build(strip_emails=True))
+        return CustomResponse(response={"interestGroup": data}).get_success_response()
 
     @staticmethod
-    def _build():
+    def _build(strip_emails=True):
         from utils.types import InterestGroupStatus
         ig = list(
             InterestGroup.objects.filter(status=InterestGroupStatus.ACTIVE.value)
@@ -1350,6 +1356,7 @@ class InterestGroupListApi(APIView):
         )
 
         context = get_ig_list_context(ig)
+        context["strip_emails"] = strip_emails
         serializer = InterestGroupSerializer(ig, many=True, context=context)
         return json.loads(json.dumps(serializer.data, default=str))
 
@@ -1362,7 +1369,7 @@ class PublicInterestGroupListApi(APIView):
     )
     def get(self, request):
         return CustomResponse(
-            response={"interestGroups": _cached_ig_list("ig:list:public", self._build)}
+            response={"interestGroups": _cached_ig_list(IG_LIST_KEY_PUBLIC, self._build)}
         ).get_success_response()
 
     @staticmethod
@@ -1449,6 +1456,8 @@ class InterestGroupMembershipAPI(APIView):
                     assigned_by_id=user_id,
                     created_by_id=user_id,
                 )
+            # Saving the learner link refreshes the cached IG lists (post_save
+            # receiver in utils/apps.py), so the next list shows the new count.
 
             # ensure level-1 IG link exists
             level_1 = Level.objects.filter(level_order=1).first()
@@ -1485,7 +1494,7 @@ class InterestGroupMembershipAPI(APIView):
 
         link.is_active = False
         link.unassigned_at = DateTimeUtils.get_current_utc_time()
+        # Refreshes the cached IG lists via the post_save receiver (utils/apps.py).
         link.save(update_fields=["is_active", "unassigned_at"])
 
-       
         return CustomResponse(general_message="Left Interest Group successfully").get_success_response()

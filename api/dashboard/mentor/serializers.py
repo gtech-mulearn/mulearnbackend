@@ -1,9 +1,25 @@
+from utils.meeting_links import MeetingLinkPrivacyMixin
 import uuid
 from datetime import timedelta
 from rest_framework import serializers
 import re
 from db.user import Socials, UserMentor, UserRoleLink, Role, MentorScopeGrant, MentorApplication, UserSettings, User
 from utils.validators import validate_safe_text, enforce_max_length
+
+# Campus Mentor is never self-service: a Campus Lead nominates (or an admin
+# assigns) it. The applicant's own register/update endpoints refuse it.
+CAMPUS_MENTOR_SELF_SERVICE_ERROR = (
+    "Campus Mentor is assigned by your Campus Lead and can't be applied for."
+)
+
+
+def is_nominated_application(application):
+    """
+    True when someone other than the applicant created the application: a
+    Campus Lead nomination or an admin assignment. Self-applied rows have
+    created_by == user.
+    """
+    return str(application.created_by_id) != str(application.user_id)
 
 
 def _existing_ig_ids(ig_ids):
@@ -160,6 +176,11 @@ class MentorRegisterSerializer(serializers.ModelSerializer):
             linkedin_pattern = r'^(https?://)?(www\.)?linkedin\.com/in/[\w\d\-._~:/?#\[\]@!$&\'()*+,;=]+/?$'
             if not re.match(linkedin_pattern, value):
                 raise serializers.ValidationError("Invalid LinkedIn profile URL format. It should be like https://www.linkedin.com/in/your-profile-name.")
+        return value
+
+    def validate_mentor_tier(self, value):
+        if value == MentorApplication.MentorTier.CAMPUS_MENTOR.value:
+            raise serializers.ValidationError(CAMPUS_MENTOR_SELF_SERVICE_ERROR)
         return value
 
     def validate(self, attrs):
@@ -403,8 +424,24 @@ class MentorUpdateSerializer(serializers.ModelSerializer):
                 {"preferred_ig_ids": "You must mentor at least one Interest Group."}
             )
 
-        # If neither is in payload, nothing to validate
-        if 'mentor_tier' not in attrs and 'org' not in attrs:
+        # Campus Mentor can't be self-applied. An update may leave an
+        # application as CAMPUS_MENTOR only when it was a nomination (created
+        # by a Campus Lead or admin). This refuses switching to Campus and
+        # resubmitting an old self-applied Campus application alike, so it
+        # runs before the early return below (a resubmit may omit the tier).
+        final_tier = attrs.get('mentor_tier', instance.mentor_tier if instance else None)
+        if final_tier == MentorApplication.MentorTier.CAMPUS_MENTOR.value and not (
+            instance
+            and instance.mentor_tier == MentorApplication.MentorTier.CAMPUS_MENTOR.value
+            and is_nominated_application(instance)
+        ):
+            raise serializers.ValidationError({'mentor_tier': CAMPUS_MENTOR_SELF_SERVICE_ERROR})
+
+        # If neither is in payload, nothing to validate, unless this resubmits
+        # a REJECTED application: it turns PENDING again, so it must not
+        # duplicate another pending/approved application of the same tier.
+        resubmitting = bool(instance) and instance.status == MentorApplication.Status.REJECTED
+        if 'mentor_tier' not in attrs and 'org' not in attrs and not resubmitting:
             return attrs
 
         mentor_tier = attrs.get('mentor_tier', instance.mentor_tier if instance else None)
@@ -415,25 +452,31 @@ class MentorUpdateSerializer(serializers.ModelSerializer):
         else:
             org = attrs.get('org', instance.org if instance else None)
 
-        # Prevent duplicate PENDING or APPROVED applications on update.
+        # Prevent a second PENDING application of the same tier on update.
+        # An APPROVED one of the same tier does not block: a pending
+        # application next to an approval of its tier is a change request
+        # (IG change, company change), and approving it supersedes the old
+        # approval (MentorVerifySerializer revokes other approved apps of the
+        # tier). Counting approvals here blocked resubmitting a rejected
+        # change request and editing a pending one with its tier in the body.
         if instance:
             qs = MentorApplication.objects.filter(
                 user=instance.user,
                 mentor_tier=mentor_tier,
-                status__in=[MentorApplication.Status.PENDING, MentorApplication.Status.APPROVED]
+                status__in=[MentorApplication.Status.PENDING],
             ).exclude(pk=instance.id)
 
             if mentor_tier == MentorApplication.MentorTier.IG_MENTOR.value:
                 if qs.exists():
                     raise serializers.ValidationError(
-                        "You already have an active or pending IG mentor application."
+                        "You already have a pending IG mentor application."
                     )
             elif mentor_tier in [MentorApplication.MentorTier.COMPANY_MENTOR.value, MentorApplication.MentorTier.CAMPUS_MENTOR.value]:
                 qs = qs.filter(org=org)
                 if qs.exists():
                     tier_name = str(mentor_tier).replace('_', ' ').title()
                     raise serializers.ValidationError(
-                        f"You already have an active or pending {tier_name} application for this organization."
+                        f"You already have a pending {tier_name} application for this organization."
                     )
 
         if mentor_tier == MentorApplication.MentorTier.COMPANY_MENTOR.value:
@@ -1313,7 +1356,7 @@ class SessionUpdateSerializer(serializers.ModelSerializer):
         instance.save()
         return instance
 
-class SessionListSerializer(serializers.ModelSerializer):
+class SessionListSerializer(MeetingLinkPrivacyMixin, serializers.ModelSerializer):
     created_by_name = serializers.CharField(source='created_by.full_name', read_only=True)
     entity_name = serializers.SerializerMethodField()
     parent_session_id = serializers.CharField(read_only=True, allow_null=True)

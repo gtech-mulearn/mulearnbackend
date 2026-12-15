@@ -6,7 +6,7 @@ from utils.permission import CustomizePermission, JWTUtils, role_required
 from utils.response import CustomResponse
 from utils.types import RoleType, OrganizationType
 from utils.utils import CommonUtils, DateTimeUtils
-from db.user import UserMentor, Socials, MentorApplication, MentorScopeGrant
+from db.user import UserMentor, Socials, MentorApplication, MentorScopeGrant, UserSettings
 from db.mentor import MentorshipSession
 from db.organization import Organization
 from db.task import KarmaActivityLog
@@ -17,6 +17,35 @@ from . import serializers
 from .dash_mentor_helper import get_mentor_overview, get_mentor_scopes, is_mentor_active
 
 NOMINATION_EXPIRY_DAYS = 14
+
+# The applicant may edit an application only while it waits for review
+# (PENDING) or after it was sent back (REJECTED; editing resubmits it).
+EDITABLE_APPLICATION_STATUSES = (
+    MentorApplication.Status.PENDING,
+    MentorApplication.Status.REJECTED,
+)
+
+
+def _own_application_data(application, user_id):
+    """
+    Everything the applicant's form needs for one of their own applications:
+    the application fields, the profile fields (about/expertise/hours, from
+    UserMentor), LinkedIn (from Socials), the organization name, the review
+    state and whether it can still be edited.
+    """
+    data = serializers.MentorRegisterSerializer(application).data
+    socials = Socials.objects.filter(user_id=user_id).first()
+    rejected = application.status == MentorApplication.Status.REJECTED
+    data.update({
+        "status": application.status,
+        "editable": application.status in EDITABLE_APPLICATION_STATUSES,
+        "rejection_reason": application.verification_note if rejected else None,
+        "company": application.org.title if application.org_id and application.org else None,
+        "linkedin": socials.linkedin if socials else None,
+        "created_at": application.created_at,
+        "updated_at": application.updated_at,
+    })
+    return data
 
 
 class MentorRegistrationAPI(APIView):
@@ -31,18 +60,37 @@ class MentorRegistrationAPI(APIView):
     def post(self, request):
         user_id = JWTUtils.fetch_user_id(request)
 
-        mentor_tier = request.data.get('mentor_tier')
-        org_id = request.data.get('org')
+        # Copy: a form/multipart body is an immutable QueryDict.
+        data = request.data.copy()
 
-        # Prevent duplicate PENDING or APPROVED applications.
+        # No tier sent (missing, null or ""): use the mentor type the user
+        # picked at signup. An explicitly sent tier always wins and the stored
+        # preference is left as it is.
+        if not data.get('mentor_tier'):
+            preferred = (
+                UserSettings.objects.filter(user_id=user_id)
+                .values_list('preferred_mentor_tier', flat=True)
+                .first()
+            )
+            if preferred in (
+                MentorApplication.MentorTier.IG_MENTOR.value,
+                MentorApplication.MentorTier.COMPANY_MENTOR.value,
+            ):
+                data['mentor_tier'] = preferred
+
+        mentor_tier = data.get('mentor_tier')
+        org_id = data.get('org')
+
+        # Prevent duplicate PENDING or APPROVED applications. CAMPUS_MENTOR is
+        # not checked here: the serializer refuses it (Campus Lead nominates).
         if mentor_tier == MentorApplication.MentorTier.IG_MENTOR.value:
             # A user can only have one active/pending IG_MENTOR application, regardless of org.
             if MentorApplication.objects.filter(user_id=user_id, mentor_tier=mentor_tier, status__in=[MentorApplication.Status.PENDING, MentorApplication.Status.APPROVED]).exists():
                 return CustomResponse(
                     general_message="You already have an active or pending IG mentor application."
                 ).get_failure_response()
-        elif mentor_tier in [MentorApplication.MentorTier.COMPANY_MENTOR.value, MentorApplication.MentorTier.CAMPUS_MENTOR.value]:
-            # For Company/Campus mentors, the org is part of the unique scope.
+        elif mentor_tier == MentorApplication.MentorTier.COMPANY_MENTOR.value:
+            # For Company mentors, the org is part of the unique scope.
             if not org_id:
                 # This will be caught by the serializer, but good to have a check here too.
                 return CustomResponse(general_message="Organization is required for this mentor tier.").get_failure_response()
@@ -54,7 +102,7 @@ class MentorRegistrationAPI(APIView):
                 ).get_failure_response()
 
         serializer = serializers.MentorRegisterSerializer(
-            data=request.data, context={"user_id": user_id}
+            data=data, context={"user_id": user_id}
         )
 
         if serializer.is_valid():
@@ -67,6 +115,48 @@ class MentorRegistrationAPI(APIView):
             ).get_success_response()
             
         return CustomResponse(message=serializer.errors).get_failure_response()
+
+    @extend_schema(
+        tags=['Dashboard - Mentor'],
+        description=(
+            "The caller's own mentor application, with every form field, so it "
+            "can be shown and edited while it waits for review or after a "
+            "rejection. Without ?id: the newest PENDING application, else the "
+            "newest application if it is REJECTED, else 404. With ?id: that "
+            "application, if it is the caller's (any status). Needs no Mentor "
+            "role: it only ever returns the caller's own data."
+        ),
+        parameters=[OpenApiParameter("id", OpenApiTypes.STR, OpenApiParameter.QUERY, required=False)],
+        responses={200: serializers.MentorRegisterSerializer},
+    )
+    def get(self, request):
+        user_id = JWTUtils.fetch_user_id(request)
+        applications = MentorApplication.objects.filter(user_id=user_id).select_related('org')
+
+        application_id = request.query_params.get('id')
+        if application_id:
+            application = applications.filter(id=application_id).first()
+        else:
+            # Waiting for review comes first. Otherwise only the newest
+            # application counts: an old rejection that was followed by a
+            # newer (e.g. approved) application is not shown.
+            application = (
+                applications.filter(status=MentorApplication.Status.PENDING)
+                .order_by('-created_at', '-id').first()
+            )
+            if application is None:
+                newest = applications.order_by('-created_at', '-id').first()
+                if newest is not None and newest.status == MentorApplication.Status.REJECTED:
+                    application = newest
+
+        if application is None:
+            return CustomResponse(
+                general_message="No mentor application found for your account."
+            ).get_failure_response(status_code=404)
+
+        return CustomResponse(
+            response=_own_application_data(application, user_id)
+        ).get_success_response()
 
     @extend_schema(
         tags=['Dashboard - Mentor'],
@@ -83,23 +173,40 @@ class MentorRegistrationAPI(APIView):
                 general_message="Mentor application ID ('id') is required for an update."
             ).get_failure_response()
 
-        application = MentorApplication.objects.filter(id=mentor_id, user_id=user_id).first()
+        # Lock the row for the whole edit: an admin decision landing between
+        # reading and saving would otherwise be overwritten (the save writes
+        # the whole row, status included), e.g. an approval turned back into
+        # PENDING. The status is checked under the lock.
+        with transaction.atomic():
+            application = (
+                MentorApplication.objects.select_for_update()
+                .filter(id=mentor_id, user_id=user_id).first()
+            )
 
-        if not application:
-            return CustomResponse(
-                general_message="No mentor registration request found for your account with the given ID."
-            ).get_failure_response(status_code=404)
+            if not application:
+                return CustomResponse(
+                    general_message="No mentor registration request found for your account with the given ID."
+                ).get_failure_response(status_code=404)
 
-        if application.status == MentorApplication.Status.APPROVED:
-            return CustomResponse(
-                general_message="Your mentor application is already approved. Please use the profile endpoint to update your details."
-            ).get_failure_response()
+            if application.status == MentorApplication.Status.APPROVED:
+                return CustomResponse(
+                    general_message="Your mentor application is already approved. Please use the profile endpoint to update your details."
+                ).get_failure_response()
 
-        serializer = serializers.MentorUpdateSerializer(
-            application, data=request.data, partial=True, context={"user_id": user_id}
-        )
+            # Only an application waiting for review (PENDING) or sent back
+            # (REJECTED) can be edited. A revoked grant is closed: apply again.
+            if application.status not in EDITABLE_APPLICATION_STATUSES:
+                return CustomResponse(
+                    general_message="This mentor application can no longer be edited. Please submit a new application."
+                ).get_failure_response()
 
-        if serializer.is_valid():
+            serializer = serializers.MentorUpdateSerializer(
+                application, data=request.data, partial=True, context={"user_id": user_id}
+            )
+
+            if not serializer.is_valid():
+                return CustomResponse(message=serializer.errors).get_failure_response()
+
             if 'linkedin' in serializer.validated_data:
                 linkedin_url = serializer.validated_data.get('linkedin')
                 socials, created = Socials.objects.get_or_create(user_id=user_id)
@@ -107,22 +214,24 @@ class MentorRegistrationAPI(APIView):
                 socials.save(update_fields=['linkedin'])
 
             if application.status == MentorApplication.Status.REJECTED:
-                serializer.save(status=MentorApplication.Status.PENDING, verification_note=None)
+                extra = {"status": MentorApplication.Status.PENDING, "verification_note": None}
+                # A resubmitted nomination that had expired would be
+                # auto-rejected again on the next expiry run: restart its clock.
+                if application.nomination_expires_at is not None:
+                    extra["nomination_expires_at"] = (
+                        DateTimeUtils.get_current_utc_time() + timedelta(days=NOMINATION_EXPIRY_DAYS)
+                    )
+                serializer.save(**extra)
                 msg = "Mentor registration updated and resubmitted successfully."
             else:
                 serializer.save()
                 msg = "Mentor application updated successfully."
 
-            response_data = serializer.data
-            socials = Socials.objects.filter(user_id=user_id).first()
-            response_data['linkedin'] = socials.linkedin if socials else None
-
-            return CustomResponse(
-                general_message=msg,
-                response=response_data
-            ).get_success_response()
-            
-        return CustomResponse(message=serializer.errors).get_failure_response()
+        response_data = _own_application_data(serializer.instance, user_id)
+        return CustomResponse(
+            general_message=msg,
+            response=response_data
+        ).get_success_response()
 
 class MentorStatusAPI(APIView):
     authentication_classes = [CustomizePermission]
