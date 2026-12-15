@@ -57,11 +57,17 @@ class LandingStats:
     # karma_activity_log, so they must not run once per websocket client.
     #
     # Invalidation: a create/delete of the model behind a part recomputes just
-    # that part (see db_signals below). `karma_pow_count` has no signal on
-    # purpose (karma is written far too often), so it is refreshed by TTL only
-    # and can lag by up to CACHE_TTL.
+    # that part (see db_signals in api/common/signals.py), after the write
+    # commits. `karma_pow_count` has no signal on purpose (karma is written far
+    # too often), so it is refreshed by TTL only and can lag by up to CACHE_TTL.
+    #
+    # The prefix carries a version: change it when a part's shape changes, so a
+    # deploy never serves a value cached in the old shape.
     CACHE_TTL = 60 * 5
-    CACHE_PREFIX = "landing_stats:"
+    CACHE_PREFIX = "landing_stats:v1:"
+    # GET /api/v1/public/landing-stats/ (issue 0031) may be cached this long by
+    # browsers and shared caches: none of the numbers is personal.
+    HTTP_MAX_AGE = 60
     PARTS = {
         'members': 'members_count',
         'org_type_counts': 'org_type_counts',

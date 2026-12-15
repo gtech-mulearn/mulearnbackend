@@ -6,3 +6,4 @@
 #
 # tests/architecture/test_public_views.py fails when a PublicAPIView subclass is missing here, or a line
 # names a class that is no longer a PublicAPIView. Adding a line makes an endpoint public: review it as such.
+api.common.common_views.LandingStatsAPI: The landing page shows platform totals (members, organizations, interest groups, learning circles, karma) to every visitor; none is personal (issue 0031).
