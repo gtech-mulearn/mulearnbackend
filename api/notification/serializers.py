@@ -1,3 +1,4 @@
+from django.db.models import Q
 from rest_framework import serializers
 
 from db.notification import Notification, BroadcastNotification
@@ -77,6 +78,29 @@ def broadcast_source(row) -> str:
     return "system"
 
 
+BROADCAST_SOURCES = ("team", "learning_circle", "event", "project", "system")
+
+
+def broadcast_source_q(source: str) -> Q:
+    """The rows broadcast_source() labels `source`, as a query filter. Keep
+    the two in step."""
+    team = Q(notif_type="ADMIN_BROADCAST") | Q(notif_type__isnull=True, target_type="global")
+    learning_circle = Q(notif_type__startswith="LC_") | Q(
+        notif_type__isnull=True, target_type="campus"
+    )
+    event = Q(notif_type__startswith="EVENT_")
+    project = Q(notif_type__isnull=True, target_type="interest_group")
+    named = {
+        "team": team,
+        "learning_circle": learning_circle,
+        "event": event,
+        "project": project,
+    }
+    if source == "system":
+        return ~(team | learning_circle | event | project)
+    return named[source]
+
+
 class BroadcastNotificationAdminSerializer(serializers.ModelSerializer):
     """
     Extended serializer for admin CRUD on BroadcastNotification.
@@ -152,5 +176,9 @@ class BroadcastNotificationWriteSerializer(serializers.ModelSerializer):
 class AdminBroadcastDispatchSerializer(serializers.Serializer):
     title           = serializers.CharField(max_length=100)
     description     = serializers.CharField(max_length=300)
-    redirect_url    = serializers.CharField(max_length=255, required=False, allow_null=True)
+    # 100, not 255: a send to everyone (at or over
+    # NOTIFICATION_BROADCAST_THRESHOLD recipients) stores the link in
+    # broadcast_notification.url, a varchar(100), and editing it later is
+    # already held to 100 (BroadcastNotificationWriteSerializer).
+    redirect_url    = serializers.CharField(max_length=100, required=False, allow_null=True)
     expires_in_days = serializers.IntegerField(required=False, min_value=1, max_value=90)
