@@ -23,6 +23,7 @@ from utils.permission import (
     verified_role_required,
 )
 from utils.response import CustomResponse
+from utils.exception import hidden_error
 from utils.types import InternActorRole, OrganizationType, RoleType, WebHookActions, WebHookCategory
 from utils.utils import CommonUtils, DateTimeUtils, DiscordWebhooks, send_template_mail
 from . import dash_user_serializer
@@ -94,14 +95,14 @@ class UserGetPatchDeleteAPI(APIView):
             return CustomResponse(
                 general_message="User deleted successfully"
             ).get_success_response()
-        except User.DoesNotExist as e:
-            return CustomResponse(general_message=str(e)).get_failure_response()
+        except User.DoesNotExist:
+            return CustomResponse(general_message="User not found.").get_failure_response()
         except (ProtectedError, IntegrityError) as e:
             return CustomResponse(
                 general_message="Cannot delete user as they are linked to other data."
             ).get_failure_response()
-        except Exception as e:
-            return CustomResponse(general_message=str(e)).get_failure_response()
+        except Exception:
+            return CustomResponse(general_message=hidden_error("user_delete")).get_failure_response()
 
     @role_required([RoleType.ADMIN.value])
     @extend_schema(

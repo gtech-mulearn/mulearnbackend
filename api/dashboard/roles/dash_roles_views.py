@@ -374,8 +374,8 @@ class UserRoleLinkManagement(APIView):
                     f"Successfully removed the '{role.title}' role from {number} users"
                 )
             ).get_success_response()
-        except Role.DoesNotExist as e:
-            return CustomResponse(general_message=str(e)).get_failure_response()
+        except Role.DoesNotExist:
+            return CustomResponse(general_message="Role not found.").get_failure_response()
 
     MAX_BULK_MEMBERS = 200
 

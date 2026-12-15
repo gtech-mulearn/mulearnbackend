@@ -7,6 +7,7 @@ from rest_framework.views import APIView
 
 from utils.permission import CustomizePermission, role_required
 from utils.response import CustomResponse
+from utils.exception import hidden_error
 from utils.types import RoleType
 
 from .log_helper import get_log_handler
@@ -151,7 +152,7 @@ class LoggerAPI(APIView):
         try:
             log_handler = get_log_handler(error_log)
         except IOError as e:
-            return CustomResponse(response=str(e)).get_failure_response()
+            return CustomResponse(general_message=hidden_error("error_log", "Could not read the log file.")).get_failure_response()
 
         formatted_errors = log_handler.parse_logs()
         return CustomResponse(response=formatted_errors).get_success_response()
@@ -246,7 +247,7 @@ class ErrorGraphAPI(APIView):
             return CustomResponse(response=formatted_errors).get_success_response()
 
         except IOError as e:
-            return CustomResponse(response=str(e)).get_failure_response()
+            return CustomResponse(general_message=hidden_error("error_log", "Could not read the log file.")).get_failure_response()
 
 
 class ErrorTabAPI(APIView):
@@ -298,4 +299,4 @@ class ErrorTabAPI(APIView):
             return CustomResponse(response=parsed_errors).get_success_response()
 
         except IOError as e:
-            return CustomResponse(response=str(e)).get_failure_response()
+            return CustomResponse(general_message=hidden_error("error_log", "Could not read the log file.")).get_failure_response()

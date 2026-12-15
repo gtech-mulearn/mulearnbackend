@@ -23,6 +23,8 @@ from decouple import config
 from django.conf import settings
 from PIL import Image
 
+from utils.exception import hidden_error
+
 MAX_BYTES = 5 * 1024 * 1024
 ALLOWED_EXT = frozenset({'png', 'jpg', 'jpeg', 'gif', 'webp'})
 FETCH_TIMEOUT = 15
@@ -322,9 +324,11 @@ def fetch_image_from_url(url: str, subdir: str) -> tuple[str | None, str | None]
                 headers={'User-Agent': 'mulearnbackend-media-image/1.0'},
             )
         except requests.ConnectionError:
-            return None, 'URL is not allowed'
+            # Also raised by the IP guard for a blocked address: logged so an
+            # SSRF attempt or a real outage can be told apart.
+            return None, hidden_error("media_image_fetch_blocked_or_unreachable", 'URL is not allowed')
         except requests.RequestException:
-            return None, 'Failed to download image: connection error'
+            return None, hidden_error("media_image_fetch", 'Failed to download image: connection error')
 
         if resp.status_code in (301, 302, 303, 307, 308):
             loc = resp.headers.get('Location')
