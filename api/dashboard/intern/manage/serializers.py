@@ -79,8 +79,8 @@ class OnboardInternSerializer(serializers.Serializer):
     mu_id = serializers.CharField(required=False, allow_blank=False)
     user_id = serializers.CharField(required=False, allow_blank=False)
     team_id = serializers.CharField(required=True)
-    # The tenure: join_date can't be in the past, end_date not before join_date
-    # (checked in onboard_intern).
+    # The tenure: end_date not in the past and not before join_date
+    # (checked in onboard_intern; join_date may be in the past).
     join_date = serializers.DateField(required=True)
     end_date = serializers.DateField(required=True)
 
