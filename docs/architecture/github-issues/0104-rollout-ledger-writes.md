@@ -19,6 +19,7 @@ With the writers moved and the backfill tooling ready, the ledger is turned on i
 
 - Maintainer-only: it needs production access.
 - Issues 0094, 0096, 0097, 0098, 0099 and 0100 must be merged.
+- If the bot still appraises, step 1 leaves the submissions it decides afterwards marked pending: see the open question about them in `docs/architecture/modules/contributions.md`.
 
 ## What to do
 

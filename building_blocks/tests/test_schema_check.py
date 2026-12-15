@@ -9,7 +9,8 @@ import re
 from pathlib import Path
 
 import pytest
-from django.core.management import call_command
+from django.core import checks
+from django.core.management import call_command, load_command_class
 from django.db import OperationalError, connection
 
 from building_blocks.health import schema
@@ -193,6 +194,18 @@ def test_schema_check_with_warn_survives_any_failure(required, settings, monkeyp
         call_command("schema_check")
 
     assert "the server starts anyway" in caplog.text
+
+
+def test_schema_check_with_warn_starts_even_when_a_system_check_fails(
+    required, migration_table, settings, monkeypatch, capsys
+):
+    # As manage.py runs it: from the command line the system checks aren't skipped.
+    settings.SCHEMA_CHECK = schema.WARN
+    monkeypatch.setattr(checks, "run_checks", lambda *args, **kwargs: [checks.Error("broken", id="probe.E001")])
+
+    load_command_class("building_blocks", "schema_check").execute(force_color=False, no_color=False, skip_checks=False)
+
+    assert MISSING in capsys.readouterr().err
 
 
 def test_schema_check_with_enforce_lets_an_unexpected_failure_stop_the_start(required, settings, monkeypatch):

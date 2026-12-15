@@ -21,6 +21,9 @@ log = logging.getLogger("building_blocks.health.schema")
 
 class Command(BaseCommand):
     help = "Check the database has applied every alter in schema/REQUIRED. SCHEMA_CHECK=enforce exits 1 if not."
+    # Django's system checks are runserver's to report. Run here, a failing one would exit 1 before
+    # handle() starts, even with warn, and the entrypoint's && would never reach the server.
+    requires_system_checks = []
 
     def handle(self, *args, **options):
         mode = settings.SCHEMA_CHECK

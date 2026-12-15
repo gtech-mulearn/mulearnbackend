@@ -29,6 +29,15 @@ Who may run a claimed slot:
   the row over and runs again. Once the slot has succeeded, nothing runs it again.
 - No other run: another beat's message for the same slot has another task id, so it is skipped.
 
+The takeover can't tell a dead worker from a live one: it takes over a row that is still running.
+So a message redelivered while its first run is still going (an acks_late run that outlasts the
+broker's visibility timeout, or one restored when the worker lost its broker connection) runs the
+body a second time, alongside the first. Refusing running rows instead would lose the slot when a
+killed worker process's message is requeued at once (reject_on_worker_lost). Only
+mu_task(idempotent=True) makes a task acks_late, so a scheduled task declared that way must also be
+safe to run twice at once. Every @scheduled task today is a plain shared_task, acknowledged on
+receipt and never redelivered.
+
 A run without the header (a .delay() by hand, or a beat that isn't using SlotScheduler) claims the
 minute it started in, and logs a warning. Calling the function directly, outside a Celery run
 (a test, a management command), claims nothing and runs the body.

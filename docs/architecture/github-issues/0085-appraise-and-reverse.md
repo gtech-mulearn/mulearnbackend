@@ -19,6 +19,7 @@ Appraisal is the step that awards karma. It must award exactly once per approval
 
 - Issue 0084 must be merged.
 - Issue 0016 must also be merged.
+- Settle the open question about submissions the bot decides after they are classified (`docs/architecture/modules/contributions.md`, Open questions): until the bot's appraisal switch, `status` can say `submitted` for a submission the bot has already approved.
 
 ## What to do
 

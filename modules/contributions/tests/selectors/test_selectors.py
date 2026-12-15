@@ -258,6 +258,22 @@ def test_an_unknown_queue_cursor_is_refused(world):
         public.appraisal_queue(appraiser((GLOBAL_SCOPE, "")), cursor=str(uuid.uuid4()))
 
 
+def test_a_queue_cursor_is_a_submission_the_appraiser_could_be_shown(world):
+    learner, _ = world["learners"]
+    in_group, out_group, _ = world["tasks"]
+    reviewer = appraiser((IG_SCOPE, world["groups"][0]))
+    outside = a_submission(out_group, learner, status="submitted")
+    own = a_submission(in_group, reviewer.user_id, status="submitted")
+    decided = a_submission(in_group, learner, status="approved", generation=1)
+    later = a_submission(in_group, learner, status="submitted", created_at=T0 + datetime.timedelta(minutes=1))
+
+    for cursor in (outside.id, own.id):
+        with pytest.raises(ValidationFailed, match="cursor"):
+            public.appraisal_queue(reviewer, cursor=cursor)
+    # Decided since the page was read, it still ends that page.
+    assert queue_ids(public.appraisal_queue(reviewer, cursor=decided.id)) == [later.id]
+
+
 def test_each_pending_status_is_read_in_index_order(world):
     learner, _ = world["learners"]
     task = world["tasks"][0]
@@ -338,7 +354,8 @@ def test_each_selector_runs_as_many_queries_at_one_row_as_at_a_hundred(world):
     entries = [an_entry(learner, 10) for _ in range(5)]
     for index in range(6):
         a_submission(world["tasks"][index % 2], other, status=("submitted", "peer_approved")[index % 2])
-    first = KarmaActivityLogRow.objects.order_by("created_at", "id").first()
+    # In both reviewers' scope: the group appraiser sees tasks[0] only.
+    first = KarmaActivityLogRow.objects.filter(task_id=world["tasks"][0]).order_by("created_at", "id").first()
     reviewers = [appraiser((GLOBAL_SCOPE, "")), appraiser((IG_SCOPE, world["groups"][0]))]
 
     for limit_one, limit_hundred in [
