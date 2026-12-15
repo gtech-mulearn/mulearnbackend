@@ -5,7 +5,7 @@ Two [k6](https://grafana.com/docs/k6/latest/) scenarios gate the gunicorn cut-ov
 | Scenario | What it does | Passes when |
 |---|---|---|
 | [`k6/steady_state.js`](k6/steady_state.js) | Signed-in learners read the busiest routes (profile, leaderboard, task list, interest groups) at `RATE` requests a second for 30 minutes. Each virtual user renews its session through the backend every 10 minutes from its sign-in, and at once when a read is refused for its token, as the dashboard does. | p95 of learner reads < 300 ms; fewer than 0.5% of requests fail |
-| [`k6/slow_dependency.js`](k6/slow_dependency.js) | Learners read at 60% of `RATE` while toxiproxy holds every auth server answer back 5 s, and sessions are renewed at `AUTH_RATE`. The toxic is then removed; after 60 s with no renewals, renewals must work again. | p99 of learner reads < 1 s, while auth is slow and after; every renewal while auth is slow ends within 2.5 s as a 503; renewals work from 60 s after recovery |
+| [`k6/slow_dependency.js`](k6/slow_dependency.js) | Learners read at 60% of `RATE` while toxiproxy holds every auth server answer back 5 s, and sessions are renewed at `AUTH_RATE`. The toxic is then removed; after 60 s with no renewals, renewals must work again. | p99 of learner reads < 1 s and fewer than 0.5% of them failed, while auth is slow and after; every renewal while auth is slow ends within 2.5 s as a 503; renewals work from 60 s after recovery |
 
 Use k6 1.0 or later. The scripts are plain JavaScript; [`tests/test_loadtest.py`](../tests/test_loadtest.py) runs them under node with k6 stubbed, so CI checks what they send and refuse without k6.
 

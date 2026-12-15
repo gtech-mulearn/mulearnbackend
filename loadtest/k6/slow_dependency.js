@@ -20,7 +20,8 @@
  *                  15 minutes the access tokens from the sign-in last.
  *
  * Passes when:
- *   - learner requests answer within 1 s at the 99th percentile, while auth is slow and after;
+ *   - learner requests answer within 1 s at the 99th percentile, while auth is slow and after, and
+ *     fewer than 0.5% of them fail (a fast 500 or 403 still fails);
  *   - every renewal while auth is slow ends within 2.5 s, as a 503 (fail fast, never a 30 s hang);
  *   - renewals work again from 60 s after auth recovers.
  */
@@ -113,6 +114,9 @@ export const options = {
   },
   thresholds: {
     "http_req_duration{kind:learner}": ["p(99)<1000"],
+    // A fast error passes the duration threshold, so learner reads must also succeed, as in the
+    // steady-state run (k6 counts any answer outside 200-399 as failed).
+    "http_req_failed{kind:learner}": ["rate<0.005"],
     "http_req_duration{scenario:auth_slow}": ["max<2500"],
     auth_failed_fast: ["rate>=0.99"],
     auth_recovered: ["rate>=0.99"],

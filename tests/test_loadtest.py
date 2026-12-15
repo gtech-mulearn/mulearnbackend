@@ -572,6 +572,7 @@ def test_slow_dependency_runs_the_issue_s_thresholds_and_timeline():
     assert lift["startTime"] == "124s"
     assert options["thresholds"] == {
         "http_req_duration{kind:learner}": ["p(99)<1000"],
+        "http_req_failed{kind:learner}": ["rate<0.005"],
         "http_req_duration{scenario:auth_slow}": ["max<2500"],
         "auth_failed_fast": ["rate>=0.99"],
         "auth_recovered": ["rate>=0.99"],
@@ -676,6 +677,23 @@ def test_learners_read_with_their_sessions_while_auth_is_slow():
     assert read["url"] == f"{LOCAL}/api/v1/leaderboard/students/"
     assert read["headers"] == {"Authorization": "Bearer A1"}
     assert read["tags"] == {"kind": "learner", "name": "leaderboard"}
+
+
+@pytest.mark.parametrize("status", [500, 403, 401])
+def test_a_learner_read_that_fails_fast_counts_against_the_run(status):
+    """Greptile on #3586: fast errors met the duration threshold, so broken routes could pass."""
+    result = slow(
+        responses=[*setup_ok(), {"method": "GET", "url": "/api/v1/", "status": status, "body": {}}],
+        random=[0.35],
+        steps=[{"call": "setup"}, {"call": "learner", "vu": 1}],
+    )
+    read = result["requests"][-1]
+    # No responseCallback: k6's own rule (200-399) applies, so http_req_failed{kind:learner} counts
+    # this read, and the run fails past 0.5% of them.
+    assert read["tags"]["kind"] == "learner"
+    assert read["expected"] is None
+    assert result["options"]["thresholds"]["http_req_failed{kind:learner}"] == ["rate<0.005"]
+    assert result["checks"] == [{"name": "learner route answered 200", "ok": False}]
 
 
 # ── what never leaves the machine ───────────────────────────────────────────
