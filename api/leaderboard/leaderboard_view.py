@@ -60,9 +60,9 @@ def get_or_rebuild_leaderboard(cache_key, builder_fn, timeout=TTL):
         return json.loads(cached)
 
     # 2. Try acquiring atomic rebuild lock. The lock is state; the board it guards stays on the
-    # evictable cache. It lasts as long as the build's claim (issue 0033): a shorter lock would lapse
-    # while the build still runs, and the next request would build beside it. Only its holder lets
-    # go of it.
+    # evictable cache. It lasts as long as the build's claim (issue 0033), so it lapses only under a
+    # build that runs longer than that, and the next request then builds beside it. Only its holder
+    # lets go of it.
     lock_key = f"lock:{cache_key}"
     lock = None
     try:
