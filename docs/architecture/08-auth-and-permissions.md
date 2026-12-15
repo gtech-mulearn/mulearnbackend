@@ -11,7 +11,7 @@ How callers prove who they are, and how the backend decides what they may do. Th
 - The authserver is already a separate service.
 - The backend validates tokens itself. Each view declares its own permission classes (`utils/permission.py`).
 - Role links (`user_role_link`) carry a `verified` flag and, for some roles, an interest group.
-- None of the grant, policy or service-client machinery below exists yet.
+- Since issue 0027, `building_blocks/authz/core.py` has grants, principals and the policy registry. `MuLearnAPIView` sets `request.principal`, loaded from active, verified, unrevoked role links: global, or scoped to the link's interest group. The other scope types, the grant cache and the service clients below don't exist yet.
 
 ## Who is who
 
@@ -92,13 +92,14 @@ Target code; none of it is in the repository yet.
 
 ```python
 # modules/contributions/policies.py
-from building_blocks.authz.core import policy, scope_covers
+from building_blocks.authz.core import IG_SCOPE, policy, scope_covers
 
 
 @policy("contributions.appraise")
 def can_appraise(grant, submission) -> bool:
-    # One grant at a time. An Appraiser grant covers submissions for tasks in its scope.
-    return grant.role == "Appraiser" and scope_covers(grant, submission.task_scope_path)
+    # One grant at a time. An Appraiser grant covers submissions for tasks in its interest group,
+    # or every submission if it is global.
+    return grant.role == "Appraiser" and scope_covers(grant, IG_SCOPE, submission.ig_id)
 
 
 # modules/contributions/services/commands.py
