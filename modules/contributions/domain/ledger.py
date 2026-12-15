@@ -1,6 +1,7 @@
 """The ledger's balance rules (ADR-004): the amount each kind of entry adds to a balance.
 
-- An award adds its task's karma, more than zero.
+- An award adds its task's karma, more than zero: the task's karma, plus its bonus for a submission
+  made before the bonus closed, or the amount the appraiser chooses for a variable-karma task.
 - A reversal cancels one award or adjustment exactly, at most once.
 - Only a penalty takes a balance below zero. Penalties and reversals are never refused because of
   the balance.
@@ -10,6 +11,7 @@ Framework-free: a command passes the balance it read under the wallet lock and a
 with the amount returned here.
 """
 
+from datetime import datetime
 from enum import Enum
 
 from modules.contributions.domain.errors import AdjustmentBelowZero, AlreadyReversed, InvalidAmount, NotReversible
@@ -45,6 +47,32 @@ def _positive(amount: int) -> int:
 def award_amount(karma: int) -> int:
     """An award's amount: its task's karma, which must be above zero."""
     return _positive(karma)
+
+
+def approval_amount(
+    *,
+    karma: int | None,
+    variable: bool,
+    bonus_karma: int | None,
+    bonus_until: datetime | None,
+    submitted_at: datetime,
+    chosen: int | None,
+) -> int:
+    """What approving a submission of a task awards, as the Discord bot computes it.
+
+    A variable-karma task's appraiser chooses the amount, and must. Any other task awards its
+    karma, plus its bonus karma when the submission was made before the bonus closed; no amount may
+    be chosen for it. Either way the award must be above zero."""
+    if variable:
+        if chosen is None:
+            raise InvalidAmount("This task's karma is chosen by its appraiser: give an amount above zero.")
+        return award_amount(chosen)
+    if chosen is not None:
+        raise InvalidAmount("This task awards a fixed karma: leave the amount out.")
+    amount = _whole(karma or 0)
+    if bonus_until is not None and submitted_at < bonus_until:
+        amount += _whole(bonus_karma or 0)
+    return award_amount(amount)
 
 
 def penalty_amount(amount: int) -> int:

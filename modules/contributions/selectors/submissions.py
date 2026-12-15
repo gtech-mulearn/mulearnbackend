@@ -15,7 +15,8 @@ QUEUE_FIELDS = ("id", "user_id", "task_id", "status", "award_generation", "creat
 
 
 def appraisal_queue(principal: Principal, cursor: str | None = None, limit: int = 50) -> QueuePage:
-    """Pending submissions the principal may appraise, oldest first, never the principal's own.
+    """Pending submissions the principal may appraise, oldest first, never the principal's own, and
+    never one the Discord bot has already approved (its appraiser_approved is TRUE).
 
     "May appraise" is contributions.appraise (policies.can_appraise): a global Appraiser grant covers
     every submission, an interest-group one the submissions for its group's tasks. ``cursor`` is the
@@ -49,7 +50,9 @@ def appraisal_queue(principal: Principal, cursor: str | None = None, limit: int 
 
     rows = []
     for status in sorted(state.value for state in PENDING):
-        rows += pending.filter(status=status).order_by("created_at", "id").values_list(*QUEUE_FIELDS)[: limit + 1]
+        # A pending row the Discord bot has approved is decided (commands._not_decided_by_the_bot).
+        waiting = pending.filter(status=status).exclude(appraiser_approved=True)
+        rows += waiting.order_by("created_at", "id").values_list(*QUEUE_FIELDS)[: limit + 1]
     # The same order MySQL used: ids compare case-insensitively under the column's collation.
     rows.sort(key=lambda row: (row[5], row[0].lower()))
     page = tuple(QueueItemDTO(*row) for row in rows[:limit])
