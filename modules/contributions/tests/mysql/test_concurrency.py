@@ -14,6 +14,7 @@ made. Every test ends by checking that each wallet it made equals the sum of its
 import itertools
 import random
 import threading
+import time
 import uuid
 
 import pytest
@@ -23,7 +24,7 @@ from modules.contributions import public
 from modules.contributions.data.models import KarmaActivityLogRow, LedgerEntryRow
 from modules.contributions.domain.errors import EntryNotFound, SourceRefTaken, StaleGeneration
 from modules.contributions.policies import ADMINS, APPRAISER
-from modules.contributions.services import commands
+from modules.contributions.services import backfill, commands
 from modules.contributions.tests.services.support import a_member, audit, balance, holding, insert
 
 pytestmark = [pytest.mark.mysql, pytest.mark.django_db(transaction=True, available_apps=["building_blocks"])]
@@ -328,3 +329,49 @@ def test_one_system_award_key_for_two_members_at_once_is_one_award(world, monkey
     assert len(refused) == 1 and isinstance(refused[0], SourceRefTaken), outcomes
     assert LedgerEntryRow.objects.filter(source="voucher", source_ref=key).count() == 1
     assert balance(first.user_id) + balance(second.user_id) == 10
+
+
+def lock_waits():
+    """How many lock requests wait now. information_schema.INNODB_TRX can miss a SELECT ... FOR UPDATE
+    that waits while the optimizer reads a unique key's row; performance_schema shows it."""
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT COUNT(*) FROM performance_schema.data_lock_waits")
+        return cursor.fetchone()[0]
+
+
+@pytest.mark.parametrize("run", RUNS)
+def test_an_award_during_its_member_s_backfill_waits_for_it(world, monkeypatch, run):
+    # The backfill locks the wallet before it reads the user's rows and ledger, so an award that
+    # comes in between waits and lands after the opening: the ledger still adds up to the wallet.
+    learner = world.principal(wallet=True)
+    with connection.cursor() as cursor:
+        cursor.execute("UPDATE wallet SET karma = 100 WHERE user_id = %s", [learner.user_id])
+    holding, awarded = threading.Event(), threading.Event()
+    blocked = []
+    real = backfill._rows
+
+    def rows_once_the_award_waits(user_id):
+        holding.set()
+        deadline = time.monotonic() + WAIT
+        while not (awarded.is_set() or lock_waits()) and time.monotonic() < deadline:
+            time.sleep(0.005)
+        blocked.append(not awarded.is_set() and lock_waits() > 0)
+        return real(user_id)
+
+    def award():
+        try:
+            assert holding.wait(WAIT), "the backfill never reached the user's rows"
+            ref = f"voucher:{uuid.uuid4()}"
+            return public.award_direct(source="voucher", source_ref=ref, user_id=learner.user_id, amount=50)
+        finally:
+            awarded.set()
+
+    monkeypatch.setattr(backfill, "_rows", rows_once_the_award_waits)
+
+    report, result = race(lambda: backfill.backfill_ledger(dry_run=False), award)
+
+    assert blocked == [True], (report, result)
+    assert (report.opened, report.held, result.created) == (1, {}, True)
+    written = LedgerEntryRow.objects.filter(user_id=learner.user_id).order_by("id")
+    assert [(entry.entry_type, entry.amount) for entry in written] == [("opening", 100), ("award", 50)]
+    assert balance(learner.user_id) == 150

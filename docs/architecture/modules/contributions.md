@@ -95,6 +95,22 @@ stateDiagram-v2
 - **Collisions are reported, never written.** `(source, source_ref)` is UNIQUE, and one message has two rows for one task when the bot recorded it twice. All the rows of a colliding reference stay unclassified, and the report groups them by kind: duplicate rows of one member, or rows of different members.
 - **A dry run by default** (`--no-dry-run` writes). Rows are read in id order, `--batch` at a time (5,000; at most 10,000). Each batch is one transaction that locks its rows and commits before the next, and each prints the id to resume after (`--after-id`). A classified row is never changed again, because from then on the state machine owns it, so a second run writes nothing.
 
+## Backfilling the ledger
+
+`manage.py contributions_backfill` (issue 0094) starts the ledger out equal to the wallets, after `contributions_classify`. `services/backfill.py` holds it. For each user with a wallet, in user-id order, it appends:
+
+- an `award` entry for each classified `approved` row with karma above zero whose award the ledger doesn't hold yet, keyed as `appraise` keys it, `award_key(source_ref, award_generation)`;
+- a `penalty` entry for each row the classifier made `rejected` because its karma is negative. That legacy penalty took the karma from the wallet; without its entry, every penalized user's opening would come out negative. It is keyed with the row's own reference, which no award can take, as a rejection is final;
+- one `opening` entry, `opening` / `opening:<user id>`, equal to `wallet.karma` minus the user's ledger sum with those entries, so the sum equals the balance exactly. It is the karma no row explains: rows the classifier left out, intern karma, and changes no row records.
+
+More rules:
+
+- **Months.** An award or penalty carries its row's IST month, from `created_at` as the legacy monthly board counts it, and its task's organization and interest group. An opening carries the month the backfill ran. Its karma was earned in no month the ledger knows, so period totals (Phase 6) leave `opening` entries out.
+- **One transaction per user,** which first locks the wallet, as every command does before it appends an entry. An award or reversal that comes during it waits, and lands after the opening. Entries the ledger already holds, written by `appraise` or a system award, count toward the opening.
+- **Held for review.** A user whose opening would be below zero gets no entries and is listed with the numbers (see *Decisions*). So is a user whose row's key another member's entry holds.
+- **Idempotent.** A user with an opening entry is left alone, so a second run writes nothing. Drift that appears later is corrected with `adjust`, never by changing the opening. The backfill moves no balance and publishes no event: its entries describe karma already in the wallets.
+- **Dry run and batches.** It is a dry run by default (`--no-dry-run` writes). It reads `--batch` wallets at a time (1,000; at most 5,000); `--after-user-id` resumes and `--max-batches` stops early. Before each batch it reads `Threads_running`. Above `--max-threads-running` (25) it pauses 30 seconds, and after three pauses in a row it stops and prints the user id to resume after.
+
 ## Public API (public.py)
 
 | Commands | Queries |
@@ -160,7 +176,8 @@ DTOs and events are defined in `contracts.py`. The queries exist (issue 0087, `s
 ## Tests this module needs
 
 - Hypothesis property tests of the ledger rules: generations, reversals, penalties (issue 0083).
-- MySQL-tier concurrency tests (issue 0088, `tests/mysql/test_concurrency.py`): two appraisers at once, one Discord message recorded twice at once, an approval racing a reversal, a reversal before its award commits, two awards to one member at once, and one system award key for two members at once. Each runs 20 times; a barrier inside the commands proves each race overlaps.
+- MySQL-tier concurrency tests (issue 0088, `tests/mysql/test_concurrency.py`): two appraisers at once, one Discord message recorded twice at once, an approval racing a reversal, a reversal before its award commits, two awards to one member at once, and one system award key for two members at once. Each runs 20 times; a barrier inside the commands proves each race overlaps. An award during its member's backfill (issue 0094) must wait on the wallet lock, which the test sees in `performance_schema.data_lock_waits`.
+- Backfill tests (issue 0094, `tests/mysql/test_backfill.py`): every wallet equals its ledger after a run, a second run writes nothing, and the dry run writes nothing.
 - Characterization tests for every legacy writer before it moves (issues 0095–0099).
 - The reconciliation report is empty for backend sources for 14 days before ledger writes go to 100%.
 
@@ -172,4 +189,4 @@ The owner's decisions of 2026-12-15, which settled the open questions about the 
 - **A Discord submission is keyed by message and task,** `discord:<message id>:<task id>` (`keys.discord_ref`). A skip-level submission is a submission per task, recorded and imported one by one.
 - **What the bot decides after classification is never decided again.** Two rules. Issue 0104 runs `contributions_classify` only after the bot's appraisal switch, so no submission is left waiting in `status` after the bot decided it. And until then, no command changes a submission whose `status` waits but whose `appraiser_approved` is TRUE, and `appraisal_queue` leaves it out (issue 0085), so `appraise` can't award it twice.
 - **An approval with karma 0 has no award entry.** The classifier keeps such a row `approved` at generation 1, and the backfill (issue 0094) writes no award for it: an award must be above zero, and karma 0 changes no balance. A reversal of it finds no entry and changes nothing.
-- **A negative opening entry is held for review.** When a user's opening entry would be below zero (their wallet is negative, or the awards found add up to more than it), the backfill skips the user and lists them. Someone corrects the wallet, and the backfill runs again for them.
+- **A negative opening entry is held for review.** When a user's opening entry would be below zero (their wallet is negative, or the awards found, less the penalties, add up to more than it), the backfill skips the user and lists them. Someone corrects the wallet, and the backfill runs again for them.

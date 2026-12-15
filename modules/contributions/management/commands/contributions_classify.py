@@ -11,24 +11,11 @@ from collections import Counter
 
 from django.core.management.base import BaseCommand, CommandError
 
+from modules.contributions.management.options import whole_number
 from modules.contributions.services.classify import Report, classify_karma_log
 
 MAX_BATCH = 10_000  # a batch holds its rows' locks until it commits
 LISTED = 200  # collisions and invalid rows listed one by one; the counts cover them all
-
-
-def whole_number(low: int, high: int | None = None):
-    def parse(value: str) -> int:
-        try:
-            number = int(value)
-        except ValueError:
-            raise argparse.ArgumentTypeError(f"{value!r} isn't a whole number") from None
-        if number < low or (high is not None and number > high):
-            limit = f"{low} to {high}" if high is not None else f"at least {low}"
-            raise argparse.ArgumentTypeError(f"must be {limit}, not {number}")
-        return number
-
-    return parse
 
 
 def summary(report: Report) -> list[str]:
