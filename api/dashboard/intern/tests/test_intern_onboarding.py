@@ -1,6 +1,7 @@
-"""Intern onboarding tenure validation: past join_date is allowed while end_date must remain >= today and >= join_date."""
+"""Intern onboarding tenure validation: past join_date is allowed while end_date must remain >= today and >= join_date, and new stints cannot overlap earlier stints."""
 import contextlib
 import re
+import uuid
 from datetime import date, timedelta
 from types import SimpleNamespace
 from unittest import mock
@@ -8,11 +9,12 @@ from unittest import mock
 import pytest
 
 from api.dashboard.intern.manage import interns_views
-from db.intern import InternTeam
-from db.user import User
+from db.intern import InternHistory, InternTeam, UserInternTeamLink
+from db.user import Role, User, UserRoleLink
 from utils import intern_permissions
 from utils.intern_permissions import OnboardError, onboard_intern, validate_tenure
-from utils.types import InternActorRole, RoleType
+from utils.tests.unmanaged_db import UnmanagedDbTestCase, make_user
+from utils.types import InternActorRole, InternStatus, RoleType
 
 TODAY = date(2026, 12, 15)
 
@@ -51,6 +53,7 @@ def test_onboard_intern_accepts_past_join_date():
             mock.patch.object(intern_permissions, "current_membership", return_value=None), \
             mock.patch.object(intern_permissions, "_lock_active_team") as lock_team, \
             mock.patch.object(intern_permissions, "user_role_titles", return_value=set()), \
+            mock.patch.object(intern_permissions, "_overlapping_stint", return_value=None), \
             mock.patch.object(intern_permissions, "_join_team", return_value=created_link) as join_team, \
             mock.patch.object(intern_permissions, "grant_roles") as grant_roles, \
             mock.patch.object(intern_permissions, "record_history") as record_history:
@@ -111,6 +114,7 @@ def test_manage_intern_post_allows_past_join_date():
             mock.patch.object(intern_permissions, "current_membership", return_value=None), \
             mock.patch.object(intern_permissions, "_lock_active_team"), \
             mock.patch.object(intern_permissions, "user_role_titles", return_value=set()), \
+            mock.patch.object(intern_permissions, "_overlapping_stint", return_value=None), \
             mock.patch.object(intern_permissions, "_join_team", return_value=created_link) as join_team, \
             mock.patch.object(intern_permissions, "grant_roles"), \
             mock.patch.object(intern_permissions, "record_history"), \
@@ -148,3 +152,117 @@ def test_manage_intern_post_rejects_past_end_date():
     assert response.status_code == 400
     assert response.data["hasError"] is True
     assert "end_date can't be in the past." in response.data["message"]["general"]
+
+
+class TestOnboardOverlapDb(UnmanagedDbTestCase):
+    MODELS = [User, Role, UserRoleLink, InternTeam, UserInternTeamLink, InternHistory]
+
+    def setUp(self):
+        super().setUp()
+        self.admin = make_user("admin")
+        self.intern = make_user("intern")
+        Role.objects.create(
+            id="role-intern", title=RoleType.INTERN.value,
+            created_by=self.admin, updated_by=self.admin,
+        )
+        self.team_a = InternTeam.objects.create(
+            id="team-a", name="Team A", code="TA", is_active=True,
+            created_by=self.admin, updated_by=self.admin,
+        )
+        self.team_b = InternTeam.objects.create(
+            id="team-b", name="Team B", code="TB", is_active=True,
+            created_by=self.admin, updated_by=self.admin,
+        )
+
+    def _ended_stint(self, team, join_date, end_date, *, is_current=False):
+        return UserInternTeamLink.objects.create(
+            id=str(uuid.uuid4()),
+            user=self.intern,
+            team=team,
+            intern_status=InternStatus.INACTIVE.value,
+            is_current=is_current,
+            exit_reason="Deactivated" if not is_current else None,
+            join_date=join_date,
+            end_date=end_date,
+            created_by=self.admin,
+            updated_by=self.admin,
+        )
+
+    def test_rejects_backdated_onboarding_overlapping_previous_team_stint(self):
+        self._ended_stint(self.team_a, date(2026, 11, 1), date(2026, 12, 1))
+
+        with mock.patch.object(intern_permissions, "ist_today", return_value=TODAY):
+            with self.assertRaises(OnboardError) as ctx:
+                onboard_intern(
+                    self.intern, self.team_b, self.admin.id, role=InternActorRole.ADMIN.value,
+                    join_date=date(2026, 11, 15), end_date=date(2027, 1, 15),
+                )
+
+        self.assertIn("Team A", str(ctx.exception))
+        self.assertIn("01 Dec 2026", str(ctx.exception))
+        self.assertEqual(UserInternTeamLink.objects.filter(user=self.intern).count(), 1)
+        self.assertFalse(UserRoleLink.objects.filter(user=self.intern).exists())
+
+    def test_rejects_backdated_reonboarding_overlapping_same_team_stint(self):
+        self._ended_stint(self.team_a, date(2026, 11, 1), date(2026, 12, 1))
+
+        with mock.patch.object(intern_permissions, "ist_today", return_value=TODAY):
+            with self.assertRaises(OnboardError):
+                onboard_intern(
+                    self.intern, self.team_a, self.admin.id, role=InternActorRole.ADMIN.value,
+                    join_date=date(2026, 11, 20), end_date=date(2027, 1, 15),
+                )
+
+        self.assertEqual(UserInternTeamLink.objects.filter(user=self.intern).count(), 1)
+
+    def test_allows_same_day_handover_and_later_past_join_dates(self):
+        self._ended_stint(self.team_a, date(2026, 11, 1), date(2026, 12, 1))
+
+        with mock.patch.object(intern_permissions, "ist_today", return_value=TODAY):
+            link, created = onboard_intern(
+                self.intern, self.team_b, self.admin.id, role=InternActorRole.ADMIN.value,
+                join_date=date(2026, 12, 1), end_date=date(2027, 1, 15),
+            )
+
+        self.assertTrue(created)
+        self.assertEqual(link.team_id, self.team_b.id)
+        self.assertEqual(link.join_date, date(2026, 12, 1))
+
+    def test_ignores_cancelled_upcoming_stint_when_checking_overlap(self):
+        # Upcoming stint (Dec 20..Jan 20) deactivated on Dec 15 -> end_date clamped to Dec 15.
+        self._ended_stint(self.team_a, date(2026, 12, 20), TODAY)
+
+        with mock.patch.object(intern_permissions, "ist_today", return_value=TODAY):
+            link, created = onboard_intern(
+                self.intern, self.team_b, self.admin.id, role=InternActorRole.ADMIN.value,
+                join_date=date(2026, 12, 10), end_date=date(2027, 1, 15),
+            )
+
+        self.assertTrue(created)
+        self.assertEqual(link.team_id, self.team_b.id)
+
+    def test_leftover_current_row_without_role_blocks_overlap_without_mutating_row(self):
+        leftover = self._ended_stint(self.team_a, date(2026, 11, 1), date(2026, 12, 31), is_current=True)
+
+        with mock.patch.object(intern_permissions, "ist_today", return_value=TODAY):
+            with self.assertRaises(OnboardError):
+                onboard_intern(
+                    self.intern, self.team_b, self.admin.id, role=InternActorRole.ADMIN.value,
+                    join_date=date(2026, 12, 10), end_date=date(2027, 1, 15),
+                )
+
+        leftover.refresh_from_db()
+        self.assertTrue(leftover.is_current)
+        self.assertEqual(leftover.end_date, date(2026, 12, 31))
+
+        with mock.patch.object(intern_permissions, "ist_today", return_value=TODAY):
+            link, created = onboard_intern(
+                self.intern, self.team_b, self.admin.id, role=InternActorRole.ADMIN.value,
+                join_date=TODAY, end_date=date(2027, 1, 15),
+            )
+
+        self.assertTrue(created)
+        leftover.refresh_from_db()
+        self.assertFalse(leftover.is_current)
+        self.assertEqual(leftover.end_date, TODAY)
+        self.assertTrue(link.is_current)
