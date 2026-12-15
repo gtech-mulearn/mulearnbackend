@@ -8,7 +8,7 @@
 
 - `KarmaActivityLogRow` (`karma_activity_log`): the columns the module uses and issue 0080's `source`, `source_ref`, `status` and `award_generation`.
 - `WalletRow` (`wallet`): `id`, `user_id`, `karma`, `karma_last_updated_at` and `updated_at`. It never maps `coin`, which is frozen, and only updates `karma`: signup creates wallets.
-- `LedgerEntryRow` (`karma_ledger_entry`): append-only. An instance's `save()` only inserts and its `delete()` raises; its manager refuses `update()`, `bulk_update()` and `delete()`.
+- `LedgerEntryRow` (`karma_ledger_entry`): append-only. An instance's `save()` only inserts and its `delete()` raises; its manager refuses `update()`, `bulk_update()`, `delete()` and a `bulk_create()` upsert (`update_conflicts=True`).
 
 **A transitional read.** `data/task_snapshot.py` maps `task_list` read-only as `TaskRow`: `id`, `hashtag`, `karma`, `ig_id`, `org_id` and `active`. `save()` and `delete()` raise, and so do its manager's `update()`, `bulk_create()`, `bulk_update()` and `delete()`. `task_list` belongs to `learning`, which doesn't exist yet. The read is listed under `[reads]` in `tests/architecture/allowlists/legacy_writers.toml`, and `tests/architecture/test_legacy_reads.py` checks it can't write. It goes when `learning.public` offers a task snapshot.
 

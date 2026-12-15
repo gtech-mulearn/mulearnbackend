@@ -30,8 +30,11 @@ def resolve(entry: str):
     return getattr(module, name)
 
 
-def test_the_allowlist_names_its_reads():
-    assert read_entries(), "legacy_writers.toml has no [reads] models"
+def test_each_listed_read_is_named_by_its_path():
+    # The list empties as owners' public.py offer the reads; until then each entry must resolve.
+    for entry in read_entries():
+        path, separator, name = entry.partition("::")
+        assert separator and path.endswith(".py") and (ROOT / path).is_file() and name.isidentifier(), entry
 
 
 @pytest.mark.parametrize("entry", read_entries())

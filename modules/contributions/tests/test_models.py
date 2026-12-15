@@ -32,3 +32,14 @@ def test_the_ledger_refuses_bulk_edits_and_deletes():
         LedgerEntryRow.objects.bulk_update([LedgerEntryRow(id=1, amount=0)], ["amount"])
     with pytest.raises(TypeError, match="never deleted"):
         entries.delete()
+
+
+def test_a_bulk_insert_never_upserts_over_an_entry():
+    # ON DUPLICATE KEY UPDATE would rewrite the entry holding the key; raises before any query.
+    with pytest.raises(TypeError, match="never edited"):
+        LedgerEntryRow.objects.bulk_create(
+            [LedgerEntryRow(source="test", source_ref="test:1", amount=0)],
+            update_conflicts=True,
+            update_fields=["amount"],
+            unique_fields=["source", "source_ref"],
+        )

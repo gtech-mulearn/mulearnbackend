@@ -70,10 +70,32 @@ _NEVER_DELETED = "Ledger entries are never deleted: append a reversal instead."
 
 
 class AppendOnlyQuerySet(models.QuerySet):
-    """Refuses the bulk writes that would bypass LedgerEntryRow.save() and delete()."""
+    """Refuses the bulk writes that would bypass LedgerEntryRow.save() and delete().
+
+    bulk_create() still appends, but never as an upsert: with update_conflicts=True, MySQL's
+    ON DUPLICATE KEY UPDATE would overwrite the entry that already holds the key."""
 
     def update(self, **kwargs):
         raise TypeError(_NEVER_EDITED)
+
+    def bulk_create(
+        self,
+        objs,
+        batch_size=None,
+        ignore_conflicts=False,
+        update_conflicts=False,
+        update_fields=None,
+        unique_fields=None,
+    ):
+        if update_conflicts:
+            raise TypeError(_NEVER_EDITED)
+        return super().bulk_create(
+            objs,
+            batch_size=batch_size,
+            ignore_conflicts=ignore_conflicts,
+            update_fields=update_fields,
+            unique_fields=unique_fields,
+        )
 
     def bulk_update(self, objs, fields, batch_size=None):
         raise TypeError(_NEVER_EDITED)
@@ -86,7 +108,8 @@ class LedgerEntryRow(models.Model):
     """One karma change in karma_ledger_entry, append-only (ADR-004).
 
     Entries are never edited or deleted: an instance's save() only inserts, its delete() raises,
-    and its manager refuses update(), bulk_update() and delete(), which would bypass both.
+    and its manager refuses update(), bulk_update(), delete() and a bulk_create() upsert, which
+    would bypass both.
     Removing an award appends a reversal. org_id and ig_id are the task's organization
     and interest group when the entry was written (decision 2, 2026-12-15); scope is derived from
     them when karma_period_total is built.

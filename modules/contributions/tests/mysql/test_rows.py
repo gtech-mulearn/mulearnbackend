@@ -36,6 +36,14 @@ def test_an_entry_is_appended_and_read_back():
     assert (read.amount, read.entry_type, read.ig_id, read.org_id) == (200, "award", appended.ig_id, None)
 
 
+def test_a_bulk_insert_appends_entries():
+    appended = [entry(), entry(amount=50)]
+    LedgerEntryRow.objects.bulk_create(appended)  # MySQL returns no ids, so find them by entry_uuid
+
+    stored = LedgerEntryRow.objects.filter(entry_uuid__in=[row.entry_uuid for row in appended])
+    assert sorted(stored.values_list("amount", flat=True)) == [50, 200]
+
+
 def test_one_source_reference_is_one_entry():
     first = entry()
     first.save()
