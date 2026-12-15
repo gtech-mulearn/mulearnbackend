@@ -3,8 +3,9 @@ Team membership and scoping for the intern module.
 
 Rows in user_intern_team_link: one per stint in a team, never reopened.
 - join_date / end_date: the tenure, set by the Admin or Lead who adds the intern
-  (join_date can't be in the past). While the row is current, end_date is the
-  planned end; once ended (reassign or deactivation) it is the actual last day.
+  (join_date may be in the past; end_date can't be in the past or before join_date).
+  While the row is current, end_date is the planned end; once ended (reassign or
+  deactivation) it is the actual last day.
 - current (is_current=True): the person's team now.
     - ACTIVE or ON_LEAVE while today is inside the tenure;
     - before join_date: added but not started (no access yet);
@@ -41,7 +42,7 @@ Scoping:
 from datetime import date
 
 from django.conf import settings
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Exists, F, OuterRef, Q
 from django.utils import timezone
 
 from db.intern import InternHistory, InternLeaveRequest, InternTeam, UserInternTeamLink
@@ -142,14 +143,14 @@ def parse_date(value):
 
 
 def validate_tenure(join_date, end_date, today=None):
-    """join_date not in the past; end_date on or after join_date. Raises OnboardError."""
+    """join_date may be in the past; end_date not in the past and on or after join_date. Raises OnboardError."""
     today = today or ist_today()
     if not isinstance(join_date, date) or not isinstance(end_date, date):
         raise OnboardError("join_date and end_date are required (YYYY-MM-DD).")
-    if join_date < today:
-        raise OnboardError("join_date can't be in the past.")
     if end_date < join_date:
         raise OnboardError("end_date can't be before join_date.")
+    if end_date < today:
+        raise OnboardError("end_date can't be in the past.")
 
 
 def active_teams():
@@ -469,12 +470,45 @@ def deactivate_membership(link, actor_id, exit_reason, *, role):
     )
 
 
+def _overlapping_stint(user_id, join_date, end_date, *, leftover_link=None, today=None):
+    """
+    Returns (team_name, stint_join, stint_end) for the latest prior stint whose
+    dates overlap join_date..end_date, or None. Allows a same-day handover
+    (join_date == stint_end) and ignores cancelled upcoming rows where
+    join_date > end_date.
+    """
+    today = today or ist_today()
+    qs = UserInternTeamLink.objects.select_related('team').filter(
+        user_id=user_id,
+        join_date__isnull=False,
+        end_date__isnull=False,
+        join_date__lte=end_date,
+        end_date__gt=join_date,
+    ).filter(join_date__lte=F('end_date'))
+    if leftover_link is not None:
+        qs = qs.exclude(id=leftover_link.id)
+    prev = qs.order_by('-end_date', '-join_date').first()
+    if prev is not None:
+        return prev.team.name, prev.join_date, prev.end_date
+
+    if leftover_link is not None and leftover_link.join_date:
+        effective_end = min(leftover_link.end_date, today) if leftover_link.end_date else today
+        if (
+            leftover_link.join_date <= effective_end
+            and leftover_link.join_date <= end_date
+            and effective_end > join_date
+        ):
+            return leftover_link.team.name, leftover_link.join_date, effective_end
+    return None
+
+
 def onboard_intern(user, team, actor_id, make_lead=False, *, role, join_date, end_date):
     """
     Puts `user` into `team` as an intern (and Lead when make_lead) with the tenure
     join_date..end_date. Call inside transaction.atomic().
 
-    - `team` inactive, or bad dates (join_date in the past, end before join): refused.
+    - `team` inactive, bad dates (end_date in the past or before join_date), or
+      dates overlapping a previous stint (before its end_date): refused.
     - No current row (new, or deactivated earlier): a new current ACTIVE row.
     - Current row with an intern role: refused (already an intern, not started yet,
       or tenure ended: extend it or deactivate them first).
@@ -501,6 +535,16 @@ def onboard_intern(user, team, actor_id, make_lead=False, *, role, join_date, en
         if state == 'UPCOMING':
             raise OnboardError(f"{name} is already added to {link.team.name}, starting on {link.join_date:%d %b %Y}.")
         raise OnboardError(f"This user is already an active intern in {link.team.name}.")
+
+    overlap = _overlapping_stint(user.id, join_date, end_date, leftover_link=link)
+    if overlap is not None:
+        team_name, stint_join, stint_end = overlap
+        name = user.full_name or user.muid
+        raise OnboardError(
+            f"Dates overlap {name}'s previous stint in {team_name} "
+            f"({stint_join:%d %b %Y} to {stint_end:%d %b %Y}). "
+            f"Use a join_date on or after {stint_end:%d %b %Y}."
+        )
 
     if link:
         end_membership(link, actor_id, link.exit_reason or EXIT_REASON_ROLE_REMOVED)
