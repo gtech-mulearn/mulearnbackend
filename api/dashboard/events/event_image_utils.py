@@ -188,7 +188,7 @@ def fetch_event_image_from_url(url: str, subdir: str) -> tuple[str | None, str |
                 headers={'User-Agent': 'mulearnbackend-event-image/1.0'},
             )
         except requests.RequestException as exc:
-            return None, f'Failed to download image: {exc}'
+            return None, 'Failed to download image: connection error'
 
         if resp.status_code in (301, 302, 303, 307, 308):
             loc = resp.headers.get('Location')

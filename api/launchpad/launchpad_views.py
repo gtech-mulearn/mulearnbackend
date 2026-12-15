@@ -18,6 +18,7 @@ from api.dashboard.profile.profile_serializer import (
     UserProfileSerializer, LinkSocials, UserLevelSerializer, UserLogSerializer,
 )
 from utils.response import CustomResponse
+from utils.exception import hidden_error
 from utils.utils import CommonUtils, ImportCSV, ranks_for_users
 from utils.types import LaunchPadLevels, LaunchPadRoles
 from utils.permission import JWTUtils
@@ -370,7 +371,7 @@ class RegisterRecruiterAPI(APIView):
           ).get_failure_response()
         else:
           return CustomResponse(
-            message={'detail': ['Database error occurred.' + str(e)]},
+            message={'detail': [hidden_error("launchpad_recruiter_signup", "Database error occurred.")]},
             general_message="Signup failed"
           ).get_failure_response()
 
@@ -430,7 +431,7 @@ class AddJobAPI(APIView):
                     ).get_success_response()
                 except IntegrityError as e:
                     return CustomResponse(
-                        message={'detail': ['Database error occurred.' + str(e)]},
+                        message={'detail': [hidden_error("launchpad_job_create", "Database error occurred.")]},
                         general_message="Job creation failed"
                     ).get_failure_response()
         elif request.data.get('opening_type') == "Task":
@@ -489,7 +490,7 @@ class AddJobAPI(APIView):
                     ).get_success_response()
                 except IntegrityError as e:
                     return CustomResponse(
-                        message={'detail': ['Database error occurred.' + str(e)]},
+                        message={'detail': [hidden_error("launchpad_job_create", "Database error occurred.")]},
                         general_message="Job creation failed"
                     ).get_failure_response()
                
@@ -635,7 +636,7 @@ class JobAPI(APIView):
             ).get_failure_response()
         except Exception as e:
             return CustomResponse(
-                message={'detail': [str(e)]},
+                message={'detail': [hidden_error("launchpad_job_update")]},
                 general_message="Job update failed"
             ).get_failure_response()
         
@@ -799,7 +800,7 @@ class VerifyTaskAPI(APIView):
             
         except Exception as e:
             return CustomResponse(
-                message={'detail': [str(e)]},
+                message={'detail': [hidden_error("launchpad_task_verify")]},
                 general_message="Task verification failed"
             ).get_failure_response()
 
@@ -1201,8 +1202,8 @@ class ListLaunchpadStudentsAPI(APIView):
 
             except LaunchpadJobTasks.DoesNotExist:
                 return CustomResponse(general_message="Job task not found.").get_failure_response()
-            except Exception as e:
-                return CustomResponse(general_message=str(e)).get_failure_response()
+            except Exception:
+                return CustomResponse(general_message=hidden_error("launchpad_job_task")).get_failure_response()
 
         else:
 
@@ -2183,7 +2184,7 @@ class ApplicationFinalDecisionAPI(APIView):
             ).get_failure_response()
         except Exception as e:
             return CustomResponse(
-                message={'detail': [str(e)]},
+                message={'detail': [hidden_error("launchpad_application_decision")]},
                 general_message="Application final decision failed"
             ).get_failure_response()
 

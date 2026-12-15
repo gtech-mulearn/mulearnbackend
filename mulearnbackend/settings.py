@@ -80,6 +80,9 @@ CORS_ALLOW_ALL_ORIGINS = True
 REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": ("rest_framework.renderers.JSONRenderer",),
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    # Security audit P1.4: one error envelope, correct status codes, no
+    # internal exception text in responses.
+    "EXCEPTION_HANDLER": "utils.exception.api_exception_handler",
 }
 
 SPECTACULAR_SETTINGS = {
