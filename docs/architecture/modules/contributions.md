@@ -108,8 +108,16 @@ More rules:
 - **Months.** An award or penalty carries its row's IST month, from `created_at` as the legacy monthly board counts it, and its task's organization and interest group. An opening carries the month the backfill ran. Its karma was earned in no month the ledger knows, so period totals (Phase 6) leave `opening` entries out.
 - **One transaction per user,** which first locks the wallet, as every command does before it appends an entry. An award or reversal that comes during it waits, and lands after the opening. Entries the ledger already holds, written by `appraise` or a system award, count toward the opening.
 - **Held for review.** A user whose opening would be below zero gets no entries and is listed with the numbers (see *Decisions*). So is a user whose row's key another member's entry holds.
-- **Idempotent.** A user with an opening entry is left alone, so a second run writes nothing. Drift that appears later is corrected with `adjust`, never by changing the opening. The backfill moves no balance and publishes no event: its entries describe karma already in the wallets.
+- **Idempotent.** A user with an opening entry is left alone, so a second run writes nothing. Drift that appears later is never closed by changing the opening (see *Reconciliation*). The backfill moves no balance and publishes no event: its entries describe karma already in the wallets.
 - **Dry run and batches.** It is a dry run by default (`--no-dry-run` writes). It reads `--batch` wallets at a time (1,000; at most 5,000); `--after-user-id` resumes and `--max-batches` stops early. Before each batch it reads `Threads_running`. Above `--max-threads-running` (25) it pauses 30 seconds, and after three pauses in a row it stops and prints the user id to resume after.
+
+## Reconciliation
+
+`contributions.reconcile_nightly` (issue 0100) runs on the `bulk` queue at 03:15 IST, and `manage.py contributions_reconcile [--user <id>]` runs the same check by hand. `services/reconciliation.py` holds it. It reads every wallet in user-id order, with its ledger sum from a correlated subquery on `idx_karma_ledger_entry_user_period`, and only reads.
+
+- **Drift by source.** For each user whose wallet differs from their ledger sum, it adds up the karma of the rows that moved the wallet (`appraiser_approved` TRUE, karma not 0) but have no entry, by the row's `source`. Rows with no source are `unattributed`, and the rest of the drift is `unexplained`. A row has an entry when an entry names it as its submission, or holds its legacy key `legacy` / `kal:<id>`. Rows last changed before the user's opening entry are left out, because the opening holds their karma.
+- **The alert.** Each drifting user is a warning log line, and the summary line carries `karma_drift_users` and `alert` (`ticket` until the cut-over). Until issue 0043 wires OpenTelemetry, the alert reads the field from the logs ([runbook](../../runbooks/karma-reconciliation.md)).
+- **Closing a drift is an open question.** `adjust` moves the wallet and the ledger together, so it can't close one. The owner decides between a ledger-only entry and a wallet-only correction before issue 0104.
 
 ## Public API (public.py)
 
@@ -178,6 +186,7 @@ DTOs and events are defined in `contracts.py`. The queries exist (issue 0087, `s
 - Hypothesis property tests of the ledger rules: generations, reversals, penalties (issue 0083).
 - MySQL-tier concurrency tests (issue 0088, `tests/mysql/test_concurrency.py`): two appraisers at once, one Discord message recorded twice at once, an approval racing a reversal, a reversal before its award commits, two awards to one member at once, and one system award key for two members at once. Each runs 20 times; a barrier inside the commands proves each race overlaps. An award during its member's backfill (issue 0094) must wait on the wallet lock, which the test sees in `performance_schema.data_lock_waits`.
 - Backfill tests (issue 0094, `tests/mysql/test_backfill.py`): every wallet equals its ledger after a run, a second run writes nothing, and the dry run writes nothing.
+- Reconciliation tests (issue 0100, `tests/mysql/test_reconciliation.py`): seeded drift is reported with its users, amounts and sources; no drift reports nothing; two beats run the nightly job once.
 - Characterization tests for every legacy writer before it moves (issues 0095–0099).
 - The reconciliation report is empty for backend sources for 14 days before ledger writes go to 100%.
 

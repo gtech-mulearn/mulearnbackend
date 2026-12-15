@@ -28,7 +28,7 @@ wallet holds less than their rows explain. Someone corrects the wallet, and the 
 for them (decision of 2026-12-15). So is a user whose row's key another member's entry holds.
 
 **Idempotent.** A user with an opening entry is done, and a second run writes nothing for them.
-Drift that appears later is corrected with adjust (issue 0086), never by changing the opening. The
+Drift that appears later is never closed by changing the opening (services/reconciliation.py). The
 backfill moves no balance and publishes no event: its entries describe karma already in the wallets.
 
 **Throttled.** Before each batch it reads Threads_running. Above the limit it pauses, and if the
