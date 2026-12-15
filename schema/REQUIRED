@@ -3,20 +3,22 @@
 # `manage.py schema_check` compares this list with the database's schema_migration table:
 # SCHEMA_CHECK=warn logs what's missing, enforce refuses to start. See schema/README.md.
 
-# The outbox, inbox, dead-letter and idempotency tables (building_blocks/messaging, issue 0058).
-20261129-2201-messaging-tables
+# media_asset and media_attachment, uploaded images and where they are used (db/media.py).
+alter-1.96
 # user_settings.preferred_mentor_tier (signup stores the chosen mentor type).
-20261215-0307-user-settings-preferred-mentor-tier
+alter-1.97
+# The outbox, inbox, dead-letter and idempotency tables (building_blocks/messaging, issue 0058).
+alter-1.98
 # schedule_run, one row per scheduled job slot (building_blocks/scheduling, issue 0067).
-20261215-0351-schedule-run-table
+alter-1.99
 # karma_ledger_entry and karma_activity_log's submission columns (modules/contributions, issue 0081).
-20261215-0352-karma-ledger-entry
+alter-2.00
 # The appraisal queue's index (modules/contributions/selectors, issue 0087).
-20261215-0632-karma-activity-log-status-index
+alter-2.01
 # alter-1.91's changes that latest.sql lacked: company 'deactivated', job 'Withdrawn', the
 # notification de-duplication keys and others (db-scripts #115).
-20261215-0648-alter-1-91-schema-catch-up
+alter-2.02
 # feature_flag and feature_flag_change, the feature flag store (building_blocks/flags.py, issue 0074).
-20261215-1326-feature-flag-tables
+alter-2.03
 # service_client, the internal API's machine callers (building_blocks/auth, issue 0090).
-20261215-1342-service-client-table
+alter-2.04

@@ -42,7 +42,7 @@ It is reconsidered only when all external writers are behind the API, a measured
 - A **contract** alter removes or tightens something. It ships at least one release after the last code that referenced the old shape, outside exam periods.
 
 **The safety net** ([ADR-040](adr/ADR-040-db-scripts-safety-net.md)):
-- **Stable ids.** Each alter has a stable id and a header: `-- id:`, `-- requires:`, `-- online:`, `-- owner:`, `-- expand-contract:`.
+- **Numbered alters with headers.** Each new alter takes the next number after `db-scripts` `main` (`alter-2.00` follows `alter-1.99`) and has a header: `-- id:`, `-- requires:`, `-- online:`, `-- owner:`, `-- expand-contract:`. The lint refuses a gap or a number the base branch already has ([ADR-040](adr/ADR-040-db-scripts-safety-net.md), refinement of 2026-12-15).
 - **An applied set, not a version number.** The runner records each applied alter, so applying alters out of order never lowers anything.
 - **Code declares its schema.** The backend lists the alter ids it needs. Deploy pre-flight and boot refuse a release whose ids aren't applied.
 - **A CI MySQL tier** (8.0 and 8.4) loads `schema/latest.sql`. Parity tests check every `managed = False` model and every enum against the DDL. Known drift sits in a shrink-only allowlist.

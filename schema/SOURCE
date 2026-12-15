@@ -1,4 +1,4 @@
-db-scripts commit: 93f9f52dc568498466df6102b67b209038496b41
-commit date: 2026-12-15T13:42:57+05:30 (dev-architecture: db-scripts #118, the service_client table)
+db-scripts commit: 8cc2b2f4b117d6d9688fe10b0784f22587fc6e6b
+commit date: 2026-12-15T20:51:24+05:30 (dev-architecture: db-scripts #121, alters renumbered to alter-1.96 to alter-2.04)
 copied: 2026-12-15
-source file: latest.sql (schema version 20261215-1342-service-client-table)
+source file: latest.sql (schema version 2.04)

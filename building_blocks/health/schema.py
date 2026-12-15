@@ -33,8 +33,9 @@ WARN = "warn"
 ENFORCE = "enforce"
 MODES = (WARN, ENFORCE)
 
-# A stable id (db-scripts issue 0049), or a numbered alter's name: the ids the runner records.
-ALTER_ID = re.compile(r"^(\d{8}-\d{4}-[a-z0-9]+(?:-[a-z0-9]+)*|alter-\d+\.\d+)$")
+# An alter's name without .sql (alter-1.95, alter-2.00): the ids the db-scripts runner records.
+# The date names dev-architecture used before 2026-12-15 were renumbered (db-scripts #121).
+ALTER_ID = re.compile(r"^alter-\d+\.\d+$")
 
 
 def required_file() -> Path:
