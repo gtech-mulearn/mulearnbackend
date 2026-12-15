@@ -269,13 +269,81 @@ def test_qseverse_proxies_read_with_no_more_than_the_time_left(inside):
     assert get.call_args.kwargs["timeout"] == (3, 3)
 
 
-def test_the_devfolio_rank_reads_with_no_more_than_the_time_left(inside, tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)  # the view keeps its last good answer in ./response.json
+@pytest.fixture
+def local_cache(settings):
+    """An empty in-memory default cache, where the devfolio rank keeps its last good answer."""
+    settings.CACHES = {
+        "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "gta-rank"},
+    }
+    from django.core.cache import cache
+
+    cache.clear()
+    return cache
+
+
+def test_the_devfolio_rank_reads_with_no_more_than_the_time_left(inside, local_cache):
     inside(3)
     with mock.patch.object(common_views.requests, "get", return_value=answer({"college": 1})) as get:
         common_views.GTASANDSHOREAPI.as_view()(RequestFactory().get("/x/"))
 
     assert get.call_args.kwargs["timeout"] == (3, 3)
+
+
+def test_the_devfolio_rank_keeps_its_last_answer_in_the_cache_not_a_file(local_cache, tmp_path, monkeypatch):
+    """The image's app user can't write its working directory (issue 0035), so no file is kept."""
+    monkeypatch.chdir(tmp_path)
+    view = common_views.GTASANDSHOREAPI.as_view()
+    with mock.patch.object(common_views.requests, "get", return_value=answer({"Some College": 2})):
+        live = view(RequestFactory().get("/x/"))
+    error = common_views.requests.exceptions.ConnectionError("down")
+    with mock.patch.object(common_views.requests, "get", side_effect=error):
+        fallback = view(RequestFactory().get("/x/"))
+
+    assert live.status_code == 200
+    assert live.data["response"] == {"somecollege": 2}
+    assert fallback.status_code == 200
+    assert fallback.data["response"] == {"somecollege": 2}
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [["Some College", 2], {"Some College": "many"}, {"Some College": None}, {"Some College": float("inf")}],
+    ids=["a list", "a word for a count", "no count", "an endless count"],
+)
+def test_a_devfolio_rank_it_cant_read_falls_back_and_isnt_kept(local_cache, body):
+    view = common_views.GTASANDSHOREAPI.as_view()
+    with mock.patch.object(common_views.requests, "get", return_value=answer({"Good College": 3})):
+        view(RequestFactory().get("/x/"))
+    with mock.patch.object(common_views.requests, "get", return_value=answer(body)):
+        odd = view(RequestFactory().get("/x/"))
+
+    assert odd.status_code == 200
+    assert odd.data["response"] == {"goodcollege": 3}
+    assert local_cache.get(common_views.GTA_SANDSHORE_FALLBACK_KEY) == {"goodcollege": 3}
+
+
+def test_a_devfolio_rank_it_cant_read_with_nothing_kept_answers_503(local_cache):
+    with mock.patch.object(common_views.requests, "get", return_value=answer(["Some College", 2])):
+        response = common_views.GTASANDSHOREAPI.as_view()(RequestFactory().get("/x/"))
+
+    assert response.status_code == 503
+    assert local_cache.get(common_views.GTA_SANDSHORE_FALLBACK_KEY) is None
+
+
+def test_the_devfolio_rank_sums_names_that_differ_only_in_spaces_and_case(local_cache):
+    with mock.patch.object(common_views.requests, "get", return_value=answer({"Some College": 2, "some college": "3"})):
+        response = common_views.GTASANDSHOREAPI.as_view()(RequestFactory().get("/x/"))
+
+    assert response.data["response"] == {"somecollege": 5}
+
+
+def test_the_devfolio_rank_answers_503_when_it_is_down_and_has_nothing_kept(local_cache):
+    with mock.patch.object(common_views.requests, "get", return_value=answer({}, status=502)):
+        response = common_views.GTASANDSHOREAPI.as_view()(RequestFactory().get("/x/"))
+
+    assert response.status_code == 503
+    assert response.data["code"] == "dependency_unavailable"
 
 
 def test_a_qseverse_read_that_runs_out_of_time_stops_the_request(inside, clock):

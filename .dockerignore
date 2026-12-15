@@ -1,13 +1,10 @@
-
 .DS_Store
 ._*
 # Django #
 *.log
 *.pot
-*.pyc
-__pycache__/
-*/__pycache__/
-*/*/__pycache__/
+**/*.pyc
+**/__pycache__/
 
 migrations/*.py
 */migrations/*.py
@@ -20,12 +17,28 @@ migrations/*.py
 media/
 logs/
 
+# Not needed to run the app (issue 0035). Nothing outside them imports them, and the one file
+# the app reads from tests/ at run time is kept (tests/test_image.py checks both).
+docs/
+tests/
+**/tests/
+!tests/architecture/allowlists/legacy_tx_callers.toml
+# Tool caches, and local dumps a developer may keep in the checkout.
+.hypothesis/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.claude/
+dump.rdb
+
 .README.md
 .git
+.github
 .gitignore
-.env
+# Every env file, so no secret ends up in the image: the compose files pass .env at run time.
+.env*
 .venv
-env/
 venv/
+env/
 .vscode
 .idea

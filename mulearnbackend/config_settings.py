@@ -55,6 +55,9 @@ declare(
     Setting("LOGGER_DIR_PATH", str, required_in=ALL),
     Setting("LOG_LEVEL", str, default="WARNING"),
     Setting("LOG_FORMAT", Choices({"text", "json"}), default="text"),
+    # files: request.log, error.log and root.log under LOGGER_DIR_PATH. stdout: every line to standard
+    # output, for the container runtime to collect; the image sets it (issue 0035).
+    Setting("LOG_OUTPUT", Choices({"files", "stdout"}), default="files"),
     # Statements slower than this many milliseconds are logged at WARNING; 0 logs every statement.
     Setting("SLOW_QUERY_MS", int, default=200, minimum=0),
     # Email

@@ -335,9 +335,26 @@ LOGGING = {
 # Per-query SQL logging is a development aid (it is what the "verify with the
 # sql_log handler" note in CLAUDE.md refers to). Django only emits these records
 # when DEBUG is on, so the logger is only attached then.
+LOG_OUTPUT = config.get("LOG_OUTPUT")
+# "stdout" writes every line to standard output and no files (issue 0035): the image's user can't
+# write to a log directory mounted from the host, and the container runtime collects the output.
+# Each logger keeps its level; only the root logger has a handler, so nothing is printed twice.
+if LOG_OUTPUT == "stdout":
+    LOGGING["handlers"] = {
+        "console": {
+            "level": "DEBUG",
+            "class": "logging.StreamHandler",
+            "stream": "ext://sys.stdout",
+            "formatter": _log_formatter,
+        },
+    }
+    for _logger in LOGGING["loggers"].values():
+        del _logger["handlers"]
+    LOGGING["loggers"][""]["handlers"] = ["console"]
+
 if DEBUG:
     LOGGING["loggers"]["django.db.backends"] = {
-        "handlers": ["sql_log"],
+        "handlers": ["sql_log" if LOG_OUTPUT == "files" else "console"],
         "level": "DEBUG",
         "propagate": False,
     }

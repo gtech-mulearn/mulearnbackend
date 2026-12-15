@@ -8,9 +8,11 @@ REST_FRAMEWORK["EXCEPTION_HANDLER"] points here, and the root URLconf's handler5
 - **DRF's other errors** (not found, method not allowed, unsupported media type, parse error,
   permission, throttling) render the envelope too, with a code for their status.
 - **Legacy views keep DRF's own responses** for everything above except a DomainError, which
-  legacy code never raises. A legacy response may gain only ``code`` and ``requestId``, and DRF's
-  bodies aren't envelopes. Legacy views are told apart by their module (``api``, ``db``,
-  ``utils``, ``mu_celery``): building_blocks never imports legacy code.
+  renders the envelope wherever it is raised. Legacy code raises one only on purpose
+  (``DependencyUnavailable`` in api/common/common_views.py). A legacy response may gain only
+  ``code`` and ``requestId``, and DRF's bodies aren't envelopes. Legacy views are told apart by
+  their module (``api``, ``db``, ``utils``, ``mu_celery``): building_blocks never imports legacy
+  code.
 - **Token failures keep their response everywhere.** utils.exception.UnauthorizedAccessException
   is a ValidationError raised with status 401 or 403 and a ``statusCode 1000`` body, which old
   clients refresh their token on. Only a status-400 ValidationError counts as a validation error.

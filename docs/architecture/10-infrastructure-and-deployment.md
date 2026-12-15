@@ -16,7 +16,10 @@ Where the backend runs and how a change reaches production. The decisions are:
 - the image is built on the host from `python:3.10-slim-buster`;
 - `.github/workflows/prod-deploy.yml` deploys with SSH, `git pull` and `docker-compose up --build`.
 
-None of the target below exists yet.
+**Since then:**
+- issue 0035: the `Dockerfile` builds in two stages on `python:3.10-slim-bookworm`, from `requirements.lock` with hashes. The image runs as uid 10001, logs to stdout, has a `HEALTHCHECK` on `/healthz/live` and gunicorn as its command. Every compose service still runs it as root, writing log files, until each host is moved over ([`deploy/README.md`](../../deploy/README.md)).
+
+Of the target below, only those parts exist.
 
 ## Platform
 
