@@ -350,14 +350,14 @@ def cache_view_response(key, timeout: int):
 
                     cached = {**cached, "requestId": current_request_id()}
                 return Response(data=cached, status=200)
-            # A miss builds the response every caller shares: finish it (issue 0033).
-            request_deadline.run_to_end()
-            response = view_method(view, request, *args, **kwargs)
-            if getattr(response, "status_code", None) == 200 and hasattr(response, "data"):
-                try:
-                    _cache.set(cache_key, _json.loads(JSONRenderer().render(response.data)), timeout)
-                except Exception:
-                    pass
+            # A miss builds the response every caller shares (issue 0033).
+            with request_deadline.filling(cache_key):
+                response = view_method(view, request, *args, **kwargs)
+                if getattr(response, "status_code", None) == 200 and hasattr(response, "data"):
+                    try:
+                        _cache.set(cache_key, _json.loads(JSONRenderer().render(response.data)), timeout)
+                    except Exception:
+                        pass
             return response
 
         return wrapper

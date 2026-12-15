@@ -17,16 +17,18 @@ What is stopped, and what never is:
   retry can't overlap it.
 - **A GET or HEAD request that hasn't changed anything is stopped at the deadline.** Each SELECT
   it sends to MySQL carries the time left as a MAX_EXECUTION_TIME hint, and MySQL stops the
-  SELECT there (error 3024). A SELECT due after the deadline isn't sent.
+  SELECT there (error 3024). A SELECT due after the deadline isn't sent, and neither is a first
+  change: nothing has happened yet, and nginx has stopped waiting.
 - **Once a request changes something, it runs to the end.** Stopping it between two changes would
   leave half its work behind. A change is any SQL statement other than SELECT, SHOW, SET, EXPLAIN,
   DESCRIBE and the savepoint statements, any building_blocks.http call other than GET, HEAD and
   OPTIONS, external_json_request's POST, and any other outbound call marked with
   changed_something().
-- **A read that fills a shared cache runs to the end too** (run_to_end()). Stopped at 9 s every
-  time, a slow build would never fill its cache, and every request after it would be stopped as
-  well; let it finish, and the next caller is fast. The leaderboard, the landing stats, the
-  rankings and the other shared caches call it on a miss, before they build.
+- **The request filling a shared cache runs to the end while it builds** (filling()). Stopped at
+  9 s every time, a slow build would never be stored, and every request after it would be stopped
+  as well. One request at a time, across every server, claims the fill in the state Redis and
+  finishes it; the others that miss meanwhile build as before and are stopped, so a burst of misses
+  can't hold every thread. Once the build is stored, the request can be stopped again.
 - **POST, PUT, PATCH and DELETE requests are never stopped once started.** Many of them call
   another service before their first write here: the auth server at sign-up, KKEM, Discord. They
   call it with `requests` directly, where no hook can see the call. Stopping them could leave this
@@ -64,7 +66,7 @@ import logging
 import math
 import re
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 
@@ -142,6 +144,12 @@ class _Budget:
     ends_at: float  # on time.monotonic()'s clock
     stoppable: bool  # a GET or HEAD request
     changed: bool = False
+    filling: int = 0  # shared caches this request is filling right now
+    filled: bool = False  # it has filled one: for the overrun log
+
+
+def _runs_to_end(budget: _Budget) -> bool:
+    return budget.changed or budget.filling > 0
 
 
 # The budget object is shared, not copied, by contexts copied from the request's, so a change made
@@ -180,30 +188,95 @@ def remaining() -> float | None:
 def time_to_stop() -> float | None:
     """Seconds until this request is stopped (negative once due), or None if it can't be stopped."""
     budget = _budget.get()
-    if budget is None or not budget.stoppable or budget.changed:
+    if budget is None or not budget.stoppable or _runs_to_end(budget):
         return None
     return budget.ends_at - time.monotonic()
 
 
+def _note_change(budget: _Budget, *, may_stop: bool = True) -> None:
+    # A request that can still be stopped and whose time is up is stopped before its first change,
+    # while nothing has happened: nginx has stopped waiting for it.
+    if may_stop and budget.stoppable and not _runs_to_end(budget) and budget.ends_at <= time.monotonic():
+        raise RequestStopped()
+    budget.changed = True
+
+
 def changed_something() -> None:
-    """Record that this request has changed something: from now on it runs to the end.
+    """Record that this request is about to change something: from now on it runs to the end.
 
     Call it before an outbound call that may change something in another service and that
-    building_blocks.http doesn't make, such as a POST with `requests` from a GET view.
+    building_blocks.http doesn't make, such as a POST with `requests` from a GET view. A GET or
+    HEAD request whose time is already up is stopped here instead, before the call.
     """
     budget = _budget.get()
     if budget is not None:
-        budget.changed = True
+        _note_change(budget)
 
 
-def run_to_end() -> None:
-    """Let this request run to the end, as a change does: it is about to fill a shared cache.
+# How long a claim to fill a shared cache lasts if the request holding it never lets go.
+FILL_CLAIM_SECONDS = 120
+_FILL_KEY = "deadline-fill:"
 
-    Call it on a cache miss, before the build. Stopped at the deadline, a slow build would never be
-    cached, and every later request would build and be stopped too; finished, it serves the next
-    callers. nginx still answers 504 at its limit.
+
+def _claim_fill(name: str) -> bool:
+    # Imported here: settings.py imports this module before Django is set up.
+    from building_blocks.cache import state
+
+    try:
+        return bool(state.add(_FILL_KEY + name, 1, timeout=FILL_CLAIM_SECONDS))
+    except Exception:
+        # The state Redis can't be reached. Unless REDIS_STATE_URL is set it is the cache's Redis
+        # too, so the build likely couldn't be stored: no request claims, and none outlives its
+        # deadline for it.
+        return False
+
+
+def _release_fill(name: str) -> None:
+    from building_blocks.cache import state
+
+    try:
+        state.delete(_FILL_KEY + name)
+    except Exception as error:
+        logger.warning(
+            "Couldn't let go of the claim to fill %s (%s); it lapses after %s s",
+            name,
+            type(error).__name__,
+            FILL_CLAIM_SECONDS,
+        )
+
+
+@contextmanager
+def filling(name: str):
+    """Build and store the shared cache ``name`` in this block, finishing it past the deadline if
+    this request is the one filling it.
+
+    Use it on a miss, around both the build and the cache.set, for a cache every caller shares.
+    One request at a time, across every server, claims ``name`` and runs to the end of the block,
+    even past its deadline; nginx still answers 504 at its limit. Every other request that misses
+    meanwhile builds as before and can be stopped. No request claims while the state Redis is down.
+    After the block the request can be stopped again, unless it changed something. A request that
+    can't be stopped, or is already running to the end, claims nothing. One whose time is up is
+    stopped here, before the build.
+
+    Yields whether this request claimed the fill.
     """
-    changed_something()
+    left = time_to_stop()
+    if left is None:
+        yield False
+        return
+    if left <= 0:
+        raise RequestStopped()
+    if not _claim_fill(name):
+        yield False
+        return
+    budget = _budget.get()
+    budget.filling += 1
+    budget.filled = True
+    try:
+        yield True
+    finally:
+        budget.filling -= 1
+        _release_fill(name)
 
 
 def raise_if_out_of_time(*, pass_through: bool = False) -> None:
@@ -214,7 +287,7 @@ def raise_if_out_of_time(*, pass_through: bool = False) -> None:
     deadline's 503, not the view's own error for the failed call.
     """
     budget = _budget.get()
-    if budget is None or budget.changed or not (budget.stoppable or pass_through):
+    if budget is None or _runs_to_end(budget) or not (budget.stoppable or pass_through):
         return
     if budget.ends_at - time.monotonic() <= 0:
         raise RequestStopped()
@@ -250,7 +323,7 @@ def pass_through_timeout(timeout):
     else ``timeout`` comes back unchanged.
     """
     budget = _budget.get()
-    if budget is None or budget.changed:
+    if budget is None or _runs_to_end(budget):
         return timeout
     return _shortened(timeout, budget.ends_at - time.monotonic())
 
@@ -290,8 +363,10 @@ class DeadlineWrapper:
         if budget is None:
             return execute(sql, params, many, context)
         if many or not isinstance(sql, str) or not _CHANGES_NOTHING.match(sql):
-            # Noted before it runs: even a failed write may have done part of its work.
-            budget.changed = True
+            # Noted before it runs: even a failed write may have done part of its work. A first
+            # change due after the deadline is stopped instead, but never while Django sets up a
+            # connection.
+            _note_change(budget, may_stop=_is_set_up(context["connection"]))
             return execute(sql, params, many, context)
         left = time_to_stop()
         if left is None or not _SELECT.match(sql) or not _is_set_up(context["connection"]):
@@ -364,12 +439,13 @@ class RequestDeadlineMiddleware:
         overrun = time.monotonic() - budget.ends_at
         if overrun > 0:
             # A request that couldn't be stopped: nginx answered 504 while it ran on.
+            if budget.changed:
+                cause = " after changing something"
+            elif budget.filled:
+                cause = " after filling a shared cache"
+            else:
+                cause = ""
             logger.warning(
-                "%s %s ran %.1f s past its %s s deadline%s",
-                request.method,
-                request.path,
-                overrun,
-                seconds,
-                " after changing something" if budget.changed else "",
+                "%s %s ran %.1f s past its %s s deadline%s", request.method, request.path, overrun, seconds, cause
             )
         return response

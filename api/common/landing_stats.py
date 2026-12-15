@@ -90,15 +90,15 @@ class LandingStats:
 
     def refresh(self, part):
         """Recompute one part from the database and store it."""
-        # Every caller shares the part: finish it even past the request's deadline (issue 0033).
-        request_deadline.run_to_end()
-        value = self._compute(part)
-        try:
-            cache.set(self.CACHE_PREFIX + part, value, self.CACHE_TTL)
-        except Exception:
-            # The cache is an optimisation; the numbers must still be served
-            # (straight from the database) when Redis is unavailable.
-            pass
+        # Every caller shares the part (issue 0033).
+        with request_deadline.filling(self.CACHE_PREFIX + part):
+            value = self._compute(part)
+            try:
+                cache.set(self.CACHE_PREFIX + part, value, self.CACHE_TTL)
+            except Exception:
+                # The cache is an optimisation; the numbers must still be served
+                # (straight from the database) when Redis is unavailable.
+                pass
         return value
 
     def snapshot(self, parts=None):

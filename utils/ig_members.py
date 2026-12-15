@@ -92,13 +92,14 @@ def cached_ig_list(base_key, build, ttl):
     except Exception:
         return build()
     if data is None:
-        # Every caller shares the list: finish it even past the request's deadline (issue 0033).
-        request_deadline.run_to_end()
-        data = build()
-        try:
-            cache.set(key, data, ttl)
-        except Exception:
-            pass
+        # Every caller shares the list (issue 0033). Claimed by base_key, so one request fills a
+        # list at a time even across a version change.
+        with request_deadline.filling(base_key):
+            data = build()
+            try:
+                cache.set(key, data, ttl)
+            except Exception:
+                pass
     return data
 
 

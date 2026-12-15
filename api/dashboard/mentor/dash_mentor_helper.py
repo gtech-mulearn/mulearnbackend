@@ -2,6 +2,8 @@ from datetime import timedelta
 from django.db import transaction
 from django.utils import timezone
 from django.core.cache import cache
+
+from building_blocks import request_deadline
 from db.user import UserMentor, MentorScopeGrant, MentorApplication
 from db.organization import UserOrganizationLink
 from db.task import InterestGroup, UserIgLink, TaskList, KarmaActivityLog
@@ -380,18 +382,20 @@ def get_mentor_overview(user_id):
                 pass
 
             if metrics is None:
-                if scope["scope_type"] == "CAMPUS_MENTOR":
-                    metrics = _compute_campus_metrics(scope["scope_id"])
-                elif scope["scope_type"] == "COMPANY_MENTOR":
-                    metrics = _compute_company_metrics(scope["scope_id"])
-                elif scope["scope_type"] == "IG_MENTOR":
-                    metrics = _compute_ig_metrics(scope["scope_id"])
+                # Shared by every mentor of the scope (issue 0033).
+                with request_deadline.filling(cache_key):
+                    if scope["scope_type"] == "CAMPUS_MENTOR":
+                        metrics = _compute_campus_metrics(scope["scope_id"])
+                    elif scope["scope_type"] == "COMPANY_MENTOR":
+                        metrics = _compute_company_metrics(scope["scope_id"])
+                    elif scope["scope_type"] == "IG_MENTOR":
+                        metrics = _compute_ig_metrics(scope["scope_id"])
                 
-                if metrics is not None:
-                    try:
-                        cache.set(cache_key, metrics, CACHE_TTL)
-                    except Exception:
-                        pass
+                    if metrics is not None:
+                        try:
+                            cache.set(cache_key, metrics, CACHE_TTL)
+                        except Exception:
+                            pass
 
             scope["metrics"] = metrics or {}
             response_scopes.append(scope)

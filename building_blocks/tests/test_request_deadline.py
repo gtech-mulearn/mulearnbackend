@@ -296,13 +296,43 @@ def test_statements_that_change_nothing_leave_the_request_stoppable(clock, sql):
         ("SELECT 1", True),
     ],
 )
-def test_any_other_statement_is_a_change_and_runs_even_past_the_deadline(clock, sql, many):
+def test_any_other_statement_is_a_change(clock, sql, many):
     sent = []
-    with budget(clock, -5) as state:
+    with budget(clock, 0.001) as state:
         DeadlineWrapper("mysql")(recording_execute(sent), sql, None, many, ready())
 
     assert state.changed is True
     assert sent == [sql]
+
+
+@pytest.mark.parametrize(("sql", "many"), [("INSERT INTO t (a) VALUES (1)", False), ("SELECT 1", True)])
+def test_a_reads_first_change_due_after_the_deadline_isnt_sent(clock, sql, many):
+    """Nothing has happened yet, and nginx has stopped waiting: stopping is still safe."""
+    sent = []
+    with budget(clock, 0) as state, pytest.raises(RequestStopped):
+        DeadlineWrapper("mysql")(recording_execute(sent), sql, None, many, ready())
+
+    assert sent == []
+    assert state.changed is False
+
+
+@pytest.mark.parametrize(("stoppable", "changed"), [(False, False), (True, True)])
+def test_past_the_deadline_a_write_requests_change_or_a_later_change_still_runs(clock, stoppable, changed):
+    sent = []
+    with budget(clock, -5, stoppable=stoppable, changed=changed) as state:
+        DeadlineWrapper("mysql")(recording_execute(sent), "UPDATE t SET a = 1", None, False, ready())
+
+    assert sent == ["UPDATE t SET a = 1"]
+    assert state.changed is True
+
+
+def test_a_change_while_django_sets_up_a_connection_is_never_stopped(clock):
+    sent = []
+    with budget(clock, -5) as state:
+        DeadlineWrapper("mysql")(recording_execute(sent), "CALL setup()", None, False, {"connection": FakeConnection()})
+
+    assert sent == ["CALL setup()"]
+    assert state.changed is True
 
 
 def test_after_a_change_a_select_past_the_deadline_runs_without_a_hint(clock):
@@ -398,24 +428,196 @@ def test_other_database_errors_pass_through(clock):
     assert raised.value.args[0] == 2006
 
 
-def test_run_to_end_lets_a_read_finish_as_a_change_does(clock):
-    sent = []
-    with budget(clock, -5) as state:
-        request_deadline.run_to_end()
-        DeadlineWrapper("mysql")(recording_execute(sent), "SELECT 1", None, False, ready())
+# Marking a change made outside the database.
+
+
+def test_a_change_marked_with_time_left_makes_the_request_run_to_the_end(clock):
+    with budget(clock, 0.5) as state:
+        request_deadline.changed_something()
 
         assert time_to_stop() is None
-        assert read_timeout(10) == 10
-        raise_if_out_of_time()
 
     assert state.changed is True
-    assert sent == ["SELECT 1"]
 
 
-def test_outside_a_request_run_to_end_does_nothing(clock):
-    request_deadline.run_to_end()
+def test_a_change_marked_past_the_deadline_stops_a_read_before_the_call(clock):
+    with budget(clock, 0) as state, pytest.raises(RequestStopped):
+        request_deadline.changed_something()
+
+    assert state.changed is False
+
+
+@pytest.mark.parametrize(("stoppable", "changed"), [(False, False), (True, True)])
+def test_a_change_marked_past_the_deadline_in_a_write_or_after_a_change_is_noted(clock, stoppable, changed):
+    with budget(clock, -1, stoppable=stoppable, changed=changed) as state:
+        request_deadline.changed_something()
+
+    assert state.changed is True
+
+
+def test_outside_a_request_marking_a_change_does_nothing(clock):
+    request_deadline.changed_something()
 
     assert remaining() is None
+
+
+# Filling a shared cache.
+
+
+class FakeState:
+    """building_blocks.cache.state: add() and delete(), or down."""
+
+    def __init__(self):
+        self.keys = {}
+        self.calls = []
+        self.down = False
+        self.delete_fails = False
+
+    def add(self, key, value, timeout=None):
+        self.calls.append(("add", key, timeout))
+        if self.down:
+            raise ConnectionError("state Redis down")
+        if key in self.keys:
+            return False
+        self.keys[key] = value
+        return True
+
+    def delete(self, key):
+        self.calls.append(("delete", key))
+        if self.down or self.delete_fails:
+            raise ConnectionError("state Redis down")
+        self.keys.pop(key, None)
+
+
+@pytest.fixture
+def fills(monkeypatch):
+    from building_blocks import cache
+
+    fake = FakeState()
+    monkeypatch.setattr(cache, "state", fake)
+    return fake
+
+
+CLAIM = "deadline-fill:board"
+
+
+def test_the_request_filling_a_shared_cache_runs_to_the_end_of_the_build(clock, fills):
+    sent = []
+    with budget(clock, 1) as state:
+        with request_deadline.filling("board") as claimed:
+            assert fills.keys == {CLAIM: 1}
+            clock.advance(5)
+            DeadlineWrapper("mysql")(recording_execute(sent), "SELECT 1", None, False, ready())
+            assert time_to_stop() is None
+            assert read_timeout(10) == 10
+            assert pass_through_timeout(10) == 10
+            raise_if_out_of_time()
+            raise_if_out_of_time(pass_through=True)
+
+        assert claimed is True
+        assert state.changed is False
+        assert state.filling == 0
+        # The cache is stored: from here the request can be stopped again.
+        with pytest.raises(RequestStopped):
+            DeadlineWrapper("mysql")(recording_execute(sent), "SELECT 2", None, False, ready())
+
+    assert sent == ["SELECT 1"]
+    assert fills.calls == [
+        ("add", CLAIM, request_deadline.FILL_CLAIM_SECONDS),
+        ("delete", CLAIM),
+    ]
+    assert fills.keys == {}
+
+
+def test_a_change_during_a_fill_past_the_deadline_is_made(clock, fills):
+    sent = []
+    with budget(clock, 1) as state, request_deadline.filling("board"):
+        clock.advance(5)
+        DeadlineWrapper("mysql")(recording_execute(sent), "INSERT INTO t (a) VALUES (1)", None, False, ready())
+        request_deadline.changed_something()
+
+    assert sent == ["INSERT INTO t (a) VALUES (1)"]
+    assert state.changed is True
+
+
+def test_while_another_request_fills_it_a_miss_builds_and_can_be_stopped(clock, fills):
+    fills.keys[CLAIM] = 1
+    with budget(clock, 1) as state:
+        with request_deadline.filling("board") as claimed:
+            assert time_to_stop() == 1
+
+        assert claimed is False
+        assert state.filled is False
+
+    assert fills.keys == {CLAIM: 1}  # the other request's claim is left alone
+    assert ("delete", CLAIM) not in fills.calls
+
+
+def test_with_the_state_redis_down_no_request_claims_a_fill(clock, fills):
+    """Its cache is likely down too: a build that can't be stored mustn't outlive the deadline."""
+    fills.down = True
+    with budget(clock, 1), request_deadline.filling("board") as claimed:
+        assert time_to_stop() == 1
+
+    assert claimed is False
+    assert fills.calls == [("add", CLAIM, request_deadline.FILL_CLAIM_SECONDS)]
+
+
+@pytest.mark.parametrize(("stoppable", "changed"), [(False, False), (True, True)])
+def test_a_request_that_cant_be_stopped_claims_nothing(clock, fills, stoppable, changed):
+    with budget(clock, 1, stoppable=stoppable, changed=changed), request_deadline.filling("board") as claimed:
+        pass
+
+    assert claimed is False
+    assert fills.calls == []
+
+
+def test_outside_a_request_a_fill_claims_nothing(clock, fills):
+    with request_deadline.filling("board") as claimed:
+        pass
+
+    assert claimed is False
+    assert fills.calls == []
+
+
+def test_a_fill_inside_a_fill_claims_nothing_more(clock, fills):
+    with budget(clock, 1), request_deadline.filling("outer"), request_deadline.filling("inner") as inner:
+        assert inner is False
+
+    assert fills.calls == [
+        ("add", "deadline-fill:outer", request_deadline.FILL_CLAIM_SECONDS),
+        ("delete", "deadline-fill:outer"),
+    ]
+
+
+def test_a_fill_due_after_the_deadline_isnt_started(clock, fills):
+    built = []
+    with budget(clock, 0), pytest.raises(RequestStopped), request_deadline.filling("board"):
+        built.append(True)
+
+    assert built == []
+    assert fills.calls == []
+
+
+def test_the_claim_is_let_go_when_the_build_fails(clock, fills):
+    with budget(clock, 1) as state:
+        with pytest.raises(ValueError), request_deadline.filling("board"):
+            raise ValueError("the build failed")
+
+        assert state.filling == 0
+        assert time_to_stop() == 1
+
+    assert fills.keys == {}
+
+
+def test_a_claim_that_cant_be_let_go_lapses_on_its_own(clock, fills, caplog):
+    fills.delete_fails = True
+    with budget(clock, 1), request_deadline.filling("board") as claimed:
+        pass
+
+    assert claimed is True
+    assert fills.keys == {CLAIM: 1}
+    assert "Couldn't let go of the claim to fill board (ConnectionError); it lapses after 120 s" in caplog.text
 
 
 def test_the_stop_is_not_an_exception_so_except_exception_cant_catch_it():
@@ -699,6 +901,20 @@ def test_a_write_that_runs_past_its_deadline_is_logged(clock, caplog):
     assert response.content == b"written"
     assert "POST /api/v1/dashboard/task/list/ ran 3.0 s past its 9 s deadline after changing something" in caplog.text
     run_sql("DROP TABLE deadline_overrun")
+
+
+def test_a_read_that_filled_a_shared_cache_past_its_deadline_is_logged_as_one(clock, caplog, fills):
+    def view(request):
+        with request_deadline.filling("board"):
+            clock.advance(DEADLINE_SECONDS + 3)
+        return HttpResponse("filled")
+
+    response = middleware(view)(make())
+
+    assert response.content == b"filled"
+    assert (
+        "GET /api/v1/dashboard/task/list/ ran 3.0 s past its 9 s deadline after filling a shared cache" in caplog.text
+    )
 
 
 @db

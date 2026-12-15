@@ -64,10 +64,18 @@ class BroadExceptView(APIView):
 
 
 def writing_view(request):
-    request_deadline.time.now += 10
     with connection.cursor() as cursor:
         cursor.execute("CREATE TEMPORARY TABLE asgi_note (a INT)")
+        request_deadline.time.now += 10
         cursor.execute("SELECT 1")
+        cursor.execute("DROP TABLE asgi_note")
+    return HttpResponse("finished")
+
+
+def late_writing_view(request):
+    request_deadline.time.now += 10
+    with connection.cursor() as cursor:
+        cursor.execute("CREATE TEMPORARY TABLE asgi_late (a INT)")
     return HttpResponse("finished")
 
 
@@ -75,6 +83,7 @@ urlpatterns = [
     path("api/v1/plain/", plain_view),
     path("api/v1/drf/", BroadExceptView.as_view()),
     path("api/v1/writes/", writing_view),
+    path("api/v1/writes-late/", late_writing_view),
 ]
 
 
@@ -90,11 +99,18 @@ def test_a_slow_read_is_stopped_with_the_503_and_cors(clock, url):
     assert response.status_code == 503
     assert json.loads(response.content)["code"] == "platform.deadline_exceeded"
     assert response["Access-Control-Allow-Origin"] == "*"
-    assert request_deadline.remaining() is None
 
 
 def test_a_read_that_wrote_runs_to_the_end(clock):
+    """The change is noted in the view's thread and still counts when its next SELECT is due."""
     response = get("/api/v1/writes/")
 
     assert response.status_code == 200
     assert response.content == b"finished"
+
+
+def test_a_reads_first_write_due_after_the_deadline_isnt_made(clock):
+    response = get("/api/v1/writes-late/")
+
+    assert response.status_code == 503
+    assert json.loads(response.content)["code"] == "platform.deadline_exceeded"

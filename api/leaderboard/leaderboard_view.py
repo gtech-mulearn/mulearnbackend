@@ -77,10 +77,11 @@ def get_or_rebuild_leaderboard(cache_key, builder_fn, timeout=TTL):
                 return json.loads(cached)
 
             # Only a single worker executes the DB query, and finishes it even past the request's
-            # deadline: stopped, the board would never be cached (issue 0033).
-            request_deadline.run_to_end()
-            data = builder_fn()
-            safe_cache_set(cache_key, json.dumps(data), timeout=timeout)
+            # deadline: stopped, the board would never be cached (issue 0033). When the lock
+            # failed open above, the state Redis is down and filling() claims nothing.
+            with request_deadline.filling(cache_key):
+                data = builder_fn()
+                safe_cache_set(cache_key, json.dumps(data), timeout=timeout)
             return data
         finally:
             try:

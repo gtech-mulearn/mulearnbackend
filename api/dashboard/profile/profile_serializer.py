@@ -156,13 +156,13 @@ def get_active_user_count():
     except Exception:
         count = None
     if count is None:
-        # Every profile shares the count: finish it even past the request's deadline (issue 0033).
-        request_deadline.run_to_end()
-        count = User.objects.all().count()
-        try:
-            cache.set(ACTIVE_USER_COUNT_CACHE_KEY, count, ACTIVE_USER_COUNT_CACHE_TTL)
-        except Exception:
-            pass
+        # Every profile shares the count (issue 0033).
+        with request_deadline.filling(ACTIVE_USER_COUNT_CACHE_KEY):
+            count = User.objects.all().count()
+            try:
+                cache.set(ACTIVE_USER_COUNT_CACHE_KEY, count, ACTIVE_USER_COUNT_CACHE_TTL)
+            except Exception:
+                pass
     return count
 
 

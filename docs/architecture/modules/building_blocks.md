@@ -48,7 +48,7 @@ Each package exposes a small API, for example:
 | `config` | `get(name)`, `config_check` |
 | `flags` | `declare`, `is_on` |
 | `health` | `live`, `ready`, `drain` |
-| `request_deadline` | `RequestDeadlineMiddleware`, `read_timeout()`, `pass_through_timeout()`, `raise_if_out_of_time()`, `changed_something()`, `run_to_end()`, `remaining()`, `time_to_stop()`, `deadline_for(path)`, `RequestStopped`, `DeadlineExceeded`, `ADMIN_PATHS` |
+| `request_deadline` | `RequestDeadlineMiddleware`, `read_timeout()`, `pass_through_timeout()`, `raise_if_out_of_time()`, `changed_something()`, `filling(name)`, `remaining()`, `time_to_stop()`, `deadline_for(path)`, `RequestStopped`, `DeadlineExceeded`, `ADMIN_PATHS` |
 
 ## Events
 
@@ -180,13 +180,17 @@ Issue 0033, [ADR-006](../adr/ADR-006-gunicorn-gthread-behind-nginx.md): `buildin
 - **The deadline counts from when nginx passed the request on**, once it had read the body: the moment nginx's own read limit starts. nginx sends that time in `X-Request-Start`, so the wait for a free gunicorn thread counts too, however long it was: gunicorn still runs a request it takes from its queue after nginx has given up, and such a request is refused. nginx and the app must share a clock (the same host, or NTP).
 - **A request whose time ran out before it started is refused, whatever its method.** Nothing has happened yet, and nginx has stopped waiting, so running it would only overlap the client's retry.
 - **Only a GET or HEAD request that hasn't changed anything is stopped.**
-  - Its `SELECT`s carry the time left as a MySQL `MAX_EXECUTION_TIME` hint, and one due after the deadline isn't sent.
+  - Its `SELECT`s carry the time left as a MySQL `MAX_EXECUTION_TIME` hint, and one due after the deadline isn't sent. Neither is its first change, nor a call marked with `changed_something()`: nothing has happened yet.
   - The request then answers 503 `platform.deadline_exceeded`.
 - **A request that changes something runs to the end.**
   - After a change, stopping would leave half the work behind. A change is any SQL statement other than `SELECT`, `SHOW`, `SET`, `EXPLAIN`, `DESCRIBE` or a savepoint (a `(SELECT …) UNION (SELECT …)` is a read too), any `building_blocks.http` call other than GET, HEAD or OPTIONS, `external_json_request`'s POST, and any other outbound call marked with `changed_something()`, such as the Discord code exchange in a GET.
   - POST, PUT, PATCH and DELETE requests are never stopped once started. Many call another service before their first write here, with `requests` directly where no hook sees the call.
   - So such a request can outlive nginx: nginx answers 504 at its limit while it runs on, and a client that retries may overlap it. The middleware logs each request that runs past its deadline; each is a write to make faster or move into a Celery task.
-- **A read that fills a shared cache runs to the end too.** On a miss, before the build, the shared caches call `run_to_end()`: the leaderboard, the landing stats, the district and zone rankings, the active user count, the campus analytics, the IG lists and `cache_view_response`. Stopped at 9 s every time, a slow build would never be cached and every later request would be stopped too; finished, it serves the next callers, as it did before the deadline. Caches kept per user don't call it.
+- **The request filling a shared cache runs to the end while it builds.** Stopped at 9 s every time, a slow build would never be stored and every later request would be stopped too.
+  - On a miss, the shared caches build and store inside `with request_deadline.filling(name):`. They are the leaderboard, the landing stats, the district and zone rankings, the active user count, the campus analytics, the karma feed, the mentor scope metrics, the IG lists and `cache_view_response`. Caches kept per user don't use it.
+  - One request at a time, across every server, claims `name` in the state Redis (`deadline-fill:<name>`, lapsing after 120 s) and finishes the build. Every other request that misses meanwhile builds as before and can be stopped, so a burst of misses can't hold every thread.
+  - While the state Redis is down no request claims a fill. Unless `REDIS_STATE_URL` is set it is the cache's Redis too, and a build that can't be stored mustn't outlive the deadline.
+  - After the block the request can be stopped again; a fill isn't a change.
 - **Statements Django sends while it sets up a new connection are never stopped,** so a connection is never left half set up, which a persistent connection (issue 0046) would keep.
 - **The stop is `RequestStopped`, a `BaseException`,** so legacy `except Exception` blocks can't catch it and carry on as if a row were missing. The middleware is last in `MIDDLEWARE` and turns the stop into the 503; every other middleware handles that answer, CORS among them.
 - **Outbound HTTP:**
@@ -195,7 +199,7 @@ Issue 0033, [ADR-006](../adr/ADR-006-gunicorn-gthread-behind-nginx.md): `buildin
   - Any other call that may change something in another service, such as `external_json_request`'s POST, is never shortened, because that service may already have acted on it.
   - `raise_if_out_of_time()` goes where a shortened call failed: when the request's time is up, the client gets the 503 it can retry, not the view's own error, which looks final. `building_blocks.http` does this itself; for any transport error once the time is up it counts no breaker failure, since requests raises `ConnectionError`, not `Timeout`, for a body read that timed out.
 - **Off until `REQUEST_DEADLINES` is on.** It goes on with the gunicorn and nginx cut-over (issues 0045 and 0047). While it is off, SQL and timeouts stay as they were.
-  - Before it goes on, look at the overrun log lines from staging: each request that ran past its deadline, a write or a cache fill, is one to make faster or move into a Celery task.
+  - Before it goes on, look at the overrun log lines from staging: each request that ran past its deadline is one to make faster or move into a Celery task. The line ends "after changing something" for a write and "after filling a shared cache" for a fill.
   - Streaming responses aren't covered: they send their body after the middleware returns.
   - Celery tasks have no request deadline; their limits are in `building_blocks/tasks.py`.
 
