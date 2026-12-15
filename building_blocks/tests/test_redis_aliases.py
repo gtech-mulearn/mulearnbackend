@@ -256,3 +256,35 @@ def test_an_empty_policy_reply_is_unknown_not_a_warning(caplog):
 def test_a_redis_url_without_a_host_is_refused(raw):
     with pytest.raises(ConfigError):
         config.parse(Setting("REDIS_STATE_URL", RedisURL, secret=True), raw)
+
+
+# ── claims ──────────────────────────────────────────────────────────────────
+
+
+def test_a_claim_is_let_go_only_by_its_holder():
+    from django.core.cache.backends.locmem import LocMemCache
+
+    store = LocMemCache("claim-test", {})
+    first = redis_cache.claim(store, "k", 60)
+    assert isinstance(first, str) and len(first) >= 32
+    assert redis_cache.claim(store, "k", 60) is None  # taken
+
+    redis_cache.let_go(store, "k", "a lapsed holder's token")
+    assert store.get("k") == first
+
+    redis_cache.let_go(store, "k", first)
+    assert store.get("k") is None
+
+    second = redis_cache.claim(store, "k", 60)
+    assert second is not None and second != first
+    store.clear()
+
+
+def test_a_claim_is_added_with_its_timeout_so_it_lapses():
+    from django.core.cache.backends.locmem import LocMemCache
+
+    store = LocMemCache("claim-lapse-test", {})
+    seen = {}
+    store.add = lambda key, value, timeout=None: seen.setdefault("timeout", timeout) or True
+    assert redis_cache.claim(store, "k", 90) is not None
+    assert seen == {"timeout": 90}

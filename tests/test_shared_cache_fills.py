@@ -20,7 +20,7 @@ CLAIM = "deadline-fill:"
 
 
 class FakeClaims:
-    """The default cache, as request_deadline.filling() claims in it: add() and delete(), or down."""
+    """The default cache, as request_deadline.filling() claims in it: add(), get() and delete(), or down."""
 
     def __init__(self):
         self.keys = {}
@@ -33,6 +33,11 @@ class FakeClaims:
             return False
         self.keys[key] = value
         return True
+
+    def get(self, key):
+        if self.down:
+            raise ConnectionError("cache Redis down")
+        return self.keys.get(key)
 
     def delete(self, key):
         if self.down:

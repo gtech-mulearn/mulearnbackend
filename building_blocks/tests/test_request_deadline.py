@@ -465,7 +465,7 @@ def test_outside_a_request_marking_a_change_does_nothing(clock):
 
 
 class FakeClaims:
-    """The default cache, where request_deadline.filling() claims: add() and delete(), or down."""
+    """The default cache, where request_deadline.filling() claims: add(), get() and delete(), or down."""
 
     def __init__(self):
         self.keys = {}
@@ -481,6 +481,12 @@ class FakeClaims:
             return False
         self.keys[key] = value
         return True
+
+    def get(self, key):
+        self.calls.append(("get", key))
+        if self.down:
+            raise ConnectionError("cache Redis down")
+        return self.keys.get(key)
 
     def delete(self, key):
         self.calls.append(("delete", key))
@@ -504,7 +510,7 @@ def test_the_request_filling_a_shared_cache_gets_the_fills_time_for_the_build(cl
     sent = []
     with budget(clock, 1) as state:
         with request_deadline.filling("board") as claimed:
-            assert fills.keys == {CLAIM: 1}
+            assert list(fills.keys) == [CLAIM]
             clock.advance(5)
             # Past the request's deadline, its SELECTs carry the fill's time left instead.
             DeadlineWrapper("mysql")(recording_execute(sent), "SELECT 1", None, False, ready())
@@ -525,6 +531,7 @@ def test_the_request_filling_a_shared_cache_gets_the_fills_time_for_the_build(cl
     assert sent == [f"SELECT /*+ MAX_EXECUTION_TIME({(FILL - 5) * 1000}) */ 1"]
     assert fills.calls == [
         ("add", CLAIM, request_deadline.FILL_CLAIM_SECONDS),
+        ("get", CLAIM),
         ("delete", CLAIM),
     ]
     assert fills.keys == {}
@@ -565,22 +572,48 @@ def test_every_check_holds_a_fill_to_its_time(clock, fills, check):
                 calls[check]()
 
 
-def test_a_claim_outlasts_the_fill_it_guards_with_room_to_let_go():
-    # A fill is stopped FILL_SECONDS after its claim and lets go of it then. That must come before
-    # the release margin, or every fill would leave its claim to lapse, and before the claim lapses,
-    # or a second request could claim the cache while the first still builds it.
-    assert FILL < request_deadline.FILL_CLAIM_SECONDS - request_deadline._RELEASE_MARGIN_SECONDS
+def test_a_first_change_after_the_fills_time_is_stopped(clock, fills):
+    # Nothing has happened yet, and the build's time is up: stopping it leaves nothing half done.
+    with budget(clock, 1) as state, request_deadline.filling("board"):
+        clock.advance(FILL)
+        with pytest.raises(RequestStopped):
+            request_deadline.changed_something()
+
+        assert state.changed is False
 
 
-def test_a_claim_about_to_lapse_isnt_let_go_it_may_be_another_requests_by_then(clock, fills):
+def test_a_claim_outlasts_the_fill_it_guards():
+    # A fill's SQL is stopped FILL_SECONDS after its claim: before the claim lapses, so a second
+    # request can't claim the cache while the first still runs its SQL.
+    assert FILL < request_deadline.FILL_CLAIM_SECONDS
+
+
+def test_a_request_lets_go_only_of_its_own_claim(clock, fills):
     with budget(clock, 1):
         with request_deadline.filling("board"):
-            # Python work between statements isn't held to the fill's time: the claim lapses.
-            clock.advance(request_deadline.FILL_CLAIM_SECONDS - 5)
-            fills.keys[CLAIM] = "another request's"
+            # Python work between statements isn't held to the fill's time: the claim lapsed, or was
+            # evicted, and another request claimed the fill.
+            clock.advance(request_deadline.FILL_CLAIM_SECONDS)
+            fills.keys[CLAIM] = "another request's token"
 
-    assert fills.keys == {CLAIM: "another request's"}
+    assert fills.keys == {CLAIM: "another request's token"}
     assert ("delete", CLAIM) not in fills.calls
+
+
+def test_a_request_lets_go_of_its_own_claim_however_long_it_held_it(clock, fills):
+    with budget(clock, 1), request_deadline.filling("board"):
+        clock.advance(request_deadline.FILL_CLAIM_SECONDS - 0.5)
+
+    assert fills.keys == {}
+
+
+def test_each_claim_has_its_own_token(clock, fills):
+    tokens = []
+    for _ in range(2):
+        with budget(clock, 1), request_deadline.filling("board"):
+            tokens.append(fills.keys[CLAIM])
+
+    assert len(set(tokens)) == 2 and all(isinstance(token, str) and len(token) >= 32 for token in tokens)
 
 
 def test_a_change_during_a_fill_past_the_deadline_is_made(clock, fills):
@@ -595,7 +628,7 @@ def test_a_change_during_a_fill_past_the_deadline_is_made(clock, fills):
 
 
 def test_while_another_request_fills_it_a_miss_builds_and_can_be_stopped(clock, fills):
-    fills.keys[CLAIM] = 1
+    fills.keys[CLAIM] = "another request's token"
     with budget(clock, 1) as state:
         with request_deadline.filling("board") as claimed:
             assert time_to_stop() == 1
@@ -603,7 +636,7 @@ def test_while_another_request_fills_it_a_miss_builds_and_can_be_stopped(clock, 
         assert claimed is False
         assert state.filled is False
 
-    assert fills.keys == {CLAIM: 1}  # the other request's claim is left alone
+    assert fills.keys == {CLAIM: "another request's token"}  # the other request's claim is left alone
     assert ("delete", CLAIM) not in fills.calls
 
 
@@ -621,15 +654,23 @@ def test_fills_are_claimed_in_the_cache_they_are_stored_in_not_the_state_redis(m
     from building_blocks import cache as redis_roles
 
     class StateUp:
-        def add(self, *args, **kwargs):
-            raise AssertionError("a fill is never claimed in the state Redis")
+        """An up state Redis: any use of it is recorded, not raised, so nothing can swallow it."""
 
-    monkeypatch.setattr(redis_roles, "state", StateUp())
+        def __init__(self):
+            self.calls = []
+
+        def __getattr__(self, name):
+            return lambda *args, **kwargs: self.calls.append(name)
+
+    state_up = StateUp()
+    monkeypatch.setattr(redis_roles, "state", state_up)
     # Nothing listens on port 1: the default alias ignores the error, as in production (ADR-043).
     down = redis_roles.redis_caches("redis://127.0.0.1:1/1", "redis://127.0.0.1:1/2")
     with override_settings(CACHES=down):
         assert request_deadline._claims().add("probe", 1) is None
-        assert request_deadline._claim_fill("board") is False
+        assert request_deadline._claim_fill("board") is None
+
+    assert state_up.calls == []
 
 
 def test_the_claims_are_the_default_cache():
@@ -661,6 +702,7 @@ def test_a_fill_inside_a_fill_claims_nothing_more(clock, fills):
 
     assert fills.calls == [
         ("add", "deadline-fill:outer", request_deadline.FILL_CLAIM_SECONDS),
+        ("get", "deadline-fill:outer"),
         ("delete", "deadline-fill:outer"),
     ]
 
@@ -691,7 +733,7 @@ def test_a_claim_that_cant_be_let_go_lapses_on_its_own(clock, fills, caplog):
         pass
 
     assert claimed is True
-    assert fills.keys == {CLAIM: 1}
+    assert list(fills.keys) == [CLAIM]
     assert "Couldn't let go of the claim to fill board (ConnectionError); it lapses after 90 s" in caplog.text
 
 

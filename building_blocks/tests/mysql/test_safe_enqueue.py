@@ -8,6 +8,8 @@ of those tests starts and ends with neither holding a row of its own.
 """
 
 import logging
+import time
+from contextlib import contextmanager
 from io import StringIO
 
 import pytest
@@ -16,6 +18,7 @@ from django.core.management import call_command
 from django.db import DatabaseError, transaction
 from kombu.exceptions import OperationalError as BrokerError
 
+from building_blocks import request_deadline
 from building_blocks.messaging import dispatch as dispatch_module
 from building_blocks.messaging import enqueue, outbox, relay
 from building_blocks.messaging.models import DeadLetter, OutboxEvent
@@ -141,6 +144,51 @@ def test_send_on_commit_sends_once_after_commit_and_nothing_on_rollback(broker, 
             assert broker.sent == []
 
     assert broker.sent == [([["a-token"], "u-1"], {})]
+
+
+# ── in a request with a deadline (issue 0033) ───────────────────────────────
+
+
+@contextmanager
+def in_a_read(left: float):
+    """Inside a GET with ``left`` seconds to its deadline."""
+    token = request_deadline._budget.set(request_deadline._Budget(ends_at=time.monotonic() + left, stoppable=True))
+    try:
+        yield request_deadline._budget.get()
+    finally:
+        request_deadline._budget.reset(token)
+
+
+@pytest.mark.parametrize("send", [safe_enqueue, send_on_commit], ids=["safe_enqueue", "send_on_commit"])
+def test_a_read_counts_as_changed_when_it_arranges_a_send_not_at_commit(
+    broker, send, django_capture_on_commit_callbacks
+):
+    with in_a_read(5) as budget, django_capture_on_commit_callbacks(execute=True):
+        with transaction.atomic():
+            send(record, "u-1")
+            assert budget.changed is True
+            assert broker.sent == []
+
+    assert broker.sent == [(["u-1"], {})]
+
+
+@pytest.mark.parametrize("send", [safe_enqueue, send_on_commit], ids=["safe_enqueue", "send_on_commit"])
+def test_a_read_whose_time_is_up_is_stopped_inside_its_transaction_which_rolls_back(
+    broker, send, django_capture_on_commit_callbacks
+):
+    # Stopped at commit instead, the stop would come after the COMMIT, and Django would skip the
+    # transaction's other callbacks, robust ones too.
+    ran = []
+    with in_a_read(-1) as budget, django_capture_on_commit_callbacks(execute=True) as callbacks:
+        with pytest.raises(request_deadline.RequestStopped), transaction.atomic():
+            transaction.on_commit(lambda: ran.append("an earlier callback"), robust=True)
+            send(record, "u-1")
+            ran.append("the code after the send")
+
+    assert ran == []
+    assert callbacks == []
+    assert broker.sent == []
+    assert budget.changed is False
 
 
 # ── the outbox ──────────────────────────────────────────────────────────────

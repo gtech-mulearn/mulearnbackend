@@ -77,6 +77,7 @@ from django.core.exceptions import MiddlewareNotUsed
 from django.db import OperationalError, connections
 from django.db.backends.signals import connection_created
 
+from building_blocks.cache import claim, let_go
 from building_blocks.errors import DependencyUnavailable, error_code
 
 logger = logging.getLogger(__name__)
@@ -229,12 +230,11 @@ def changed_something() -> None:
 
 # Seconds a claimed fill may take from its claim; then it is stopped like any other request.
 FILL_SECONDS = 60
-# How long a claim lasts if the request holding it never lets go: longer than the fill may take,
-# so two claims on one cache never overlap.
+# How long a claim lasts if the request holding it never lets go (it crashed, or the cache didn't
+# answer). Longer than a fill's SQL may take. Python work between statements isn't held to
+# FILL_SECONDS, so a request may still be building when its claim lapses: another can then claim and
+# build too, which costs a second build and nothing else. A request lets go only of its own claim.
 FILL_CLAIM_SECONDS = 90
-# A request lets go of its claim only this long before the claim lapses, so it never deletes a claim
-# another request took after its own lapsed.
-_RELEASE_MARGIN_SECONDS = 10
 _FILL_KEY = "deadline-fill:"
 
 
@@ -251,20 +251,19 @@ def _claims():
     return caches["default"]
 
 
-def _claim_fill(name: str) -> bool:
+def _claim_fill(name: str) -> str | None:
+    """This request's claim on the fill of ``name`` (its token), or None if it has none."""
     try:
-        return bool(_claims().add(_FILL_KEY + name, 1, timeout=FILL_CLAIM_SECONDS))
+        return claim(_claims(), _FILL_KEY + name, FILL_CLAIM_SECONDS)
     except Exception:
-        # A cache that raises instead: it can't be reached, so nothing could be stored either.
-        return False
+        # The deployed cache answers a down Redis with a refused claim (IGNORE_EXCEPTIONS); this is
+        # for a cache that raises instead. Nothing could be stored in it either.
+        return None
 
 
-def _release_fill(name: str, claimed_at: float) -> None:
-    if time.monotonic() - claimed_at >= FILL_CLAIM_SECONDS - _RELEASE_MARGIN_SECONDS:
-        # The claim lapses about now, or has: the key may already be another request's.
-        return
+def _release_fill(name: str, token: str) -> None:
     try:
-        _claims().delete(_FILL_KEY + name)
+        let_go(_claims(), _FILL_KEY + name, token)
     except Exception as error:
         logger.warning(
             "Couldn't let go of the claim to fill %s (%s); it lapses after %s s",
@@ -299,7 +298,8 @@ def filling(name: str):
     if left <= 0:
         raise RequestStopped()
     claimed_at = time.monotonic()
-    if not _claim_fill(name):
+    token = _claim_fill(name)
+    if token is None:
         yield False
         return
     budget.filling += 1
@@ -309,7 +309,7 @@ def filling(name: str):
         yield True
     finally:
         budget.filling -= 1
-        _release_fill(name, claimed_at)
+        _release_fill(name, token)
 
 
 def raise_if_out_of_time(*, pass_through: bool = False) -> None:
