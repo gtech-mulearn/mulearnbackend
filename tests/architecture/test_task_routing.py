@@ -53,6 +53,14 @@ def test_every_mu_celery_module_is_imported_by_the_celery_app():
     assert modules <= set(app.conf.include)
 
 
+def test_every_module_is_an_installed_app_so_a_worker_imports_its_tasks():
+    # Celery's autodiscovery imports tasks.py of installed apps only. A module left out would have
+    # its tasks unregistered and its event consumers unsubscribed: its events would go to nobody (issue 0062).
+    packages = {f"modules.{path.parent.name}" for path in (ROOT / "modules").glob("*/__init__.py")}
+
+    assert packages - set(settings.INSTALLED_APPS) == set()
+
+
 def test_no_test_module_is_imported_by_the_celery_app():
     assert [name for name in app.conf.include if name.rsplit(".", 1)[-1].startswith("test")] == []
 

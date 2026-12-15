@@ -103,7 +103,7 @@ Committed outbox rows reach the broker at least once ([ADR-005](../adr/ADR-005-t
   - It sends each envelope outside any transaction, then marks only the rows it sent.
   - `relay_once()` refuses to run inside `transaction.atomic()`, where the claim wouldn't commit before the send.
 - **Several relays** may run, one per node. A relay skips the rows another is claiming, and a committed claim keeps them from every other relay until it expires.
-- **The send** is the task `building_blocks.messaging.dispatch`, with the envelope, on the queue `dispatch.QUEUE_BY_TYPE` maps the event's short type to (default `default`). Until consumers exist (issue 0062), dispatch only logs that no consumer took the event.
+- **The send** is the task `building_blocks.messaging.dispatch`, with the envelope, on the queue `dispatch.QUEUE_BY_TYPE` maps the event's short type to (default `default`). Dispatch hands it to the event's consumers (*Consumers* below).
 - **A failed send** leaves its row claimed and unmarked, so a relay sends it again once the claim expires. A row that keeps failing doesn't hold up the rows after it.
 - **Every wait on the broker is bounded.** The relay sends over a connection of its own per thread (`relay.broker_connection`), with 2 s connect and socket timeouts and one retry, so a send to a hung broker fails within about 8.5 s (`LONGEST_SEND_SECONDS`). A failed send drops the connection; the next send makes a new one.
 - **A pass stops sending early** after 3 failures in a row (the broker is down), when less than 10 s of its claim is left, or on SIGTERM. The time left is counted from the `claimed_until` the database wrote, so a slow claim leaves less of it. The rows it didn't send wait for their claim to expire.
@@ -114,6 +114,36 @@ Committed outbox rows reach the broker at least once ([ADR-005](../adr/ADR-005-t
   - stops cleanly on SIGTERM;
   - logs the outbox lag once a minute: the age of the oldest unpublished event, as a warning from 5 minutes. The log line stands in for the metric until OpenTelemetry is wired (issue 0043).
 - **Not built yet:** the `relay` role and the worker groups in `deploy/compose.yml`, which wait for that file (issue 0037). `docker-compose.local.yml` runs one relay.
+
+## Consumers
+
+Each event reaches every consumer of its type once in effect, though it may be delivered more than once ([ADR-005](../adr/ADR-005-transactional-outbox.md), issue 0062). The code is `building_blocks/messaging/consumer.py` and `registry.py`; parked deliveries are in [the dead-letter runbook](../../runbooks/dead-letters.md).
+
+```python
+# modules/gamification/tasks.py
+@subscribe(KarmaAwarded)                       # takes KarmaAwarded.VERSION; accepts={1, 2} for more
+@consumer("gamification.apply_karma_change", queue="projections")
+def on_karma_awarded(envelope: dict) -> None:
+    progress.apply_karma_change(envelope)
+```
+
+- **Where consumers live.** In the module's `tasks.py` ([04-module-rules.md](../04-module-rules.md)). Celery's autodiscovery imports the `tasks.py` of every installed app, and every module is one (`tests/architecture/test_task_routing.py`), so every worker knows every subscription.
+- **Fan-out.** `dispatch` sends the envelope to each subscriber that takes its version, as the task `consumers.<name>` on the consumer's queue, so one consumer's failure never holds up another's. A subscriber that doesn't take the version gets a dead letter at once (attempts 0) and is never called. A type with no subscriber is only logged, at debug.
+  - Each consumer's send is tried on its own, so one that fails doesn't stop the rest. Dispatch retries, sending only to the consumers it couldn't reach, up to 5 times. A retry that reaches a worker without one of them (a deploy in between) counts it as unsent too.
+  - With no retry left, or if the broker refuses the retry, it parks the event for each consumer it couldn't reach (attempts 0). The relay has marked the event published, so a replay is then the only way it arrives.
+- **The inbox.** A consumer's handler runs as a `@command` of the module that owns it (the name's first part), in one transaction that first inserts `inbox_record (consumer, event id)`:
+  - A duplicate key means the event was handled, and the delivery does nothing.
+  - A second delivery arriving while the first runs waits on that row, then finds it.
+  - Any error rolls back the handler's writes and the inbox row together.
+- **External consumers** (`external=True`: webhooks, partner calls) run outside any transaction, since a call can't be rolled back. The inbox row is written only after the handler succeeds, so a failure between the two calls the far end again; it de-duplicates on the event id.
+- **Retries.** A failed delivery is tried 8 times in all (`ATTEMPTS`), each after a random delay up to 2 × 2ⁿ s, at most 600 s. Then it is parked in `dead_letter` with the whole envelope and the last error, and an error log line with `alert: dead_letter` stands in for the alert until metrics exist (issue 0043).
+  - A delivery whose retry the broker refuses is parked too; acknowledged as failed, it would be lost.
+  - A delivery repeated after it was parked finds the open dead letter and adds none. Two parking at the same moment can each add one (the check and the insert are two statements); a replay resolves both, so the spare costs one alert.
+  - If even the dead letter can't be written, a critical line (`alert: dead_letter_lost`) carries the envelope in its message, so text logs keep it too.
+- **Handlers are plain functions.** `@consumer` refuses an async or generator function: called like a function, it would return without running, and the delivery would be recorded as handled.
+- **Context.** While the handler runs, the envelope's `correlationid` is the request id, so its log lines and the events it publishes carry it. A handler that publishes passes `causation_id=envelope["id"]`.
+- **Handlers are idempotent on their own key too.** A replay comes under the same event id, but the same fact can arrive under two ids ([05](../05-events-and-background-work.md#how-an-event-travels)).
+- **Not built yet:** replaying dead letters and purging old inbox rows (issue 0063).
 
 ## Cut-over steps
 
@@ -160,6 +190,7 @@ The foundation issues, in order:
 - `RequestSerializer` ignores and logs unknown keys (`building_blocks/tests/test_request_serializer.py`).
 - The payload test rejects personal-looking event keys.
 - Flags: bucketing, the snapshot and the defaults with the store down (SQLite tier, store faked); audit rows, the transaction and two changes at once (`building_blocks/tests/mysql/test_flags_store.py`).
+- Consumers: the registry, `@consumer`'s rules and dispatch's fan-out (`building_blocks/tests/test_consumers.py`); redelivery, a delivery during the first, the work and the inbox row rolling back together, the module's command, retries, dead letters, a refused retry, unaccepted versions, external consumers and the correlation id (`building_blocks/tests/mysql/test_consumers.py`); every module an installed app, so a worker imports its `tasks.py` (`tests/architecture/test_task_routing.py`).
 - Outbox relay: the loop, backoff, lag and SIGTERM, the dispatch task, and a send to a broker that never answers (`building_blocks/tests/test_outbox_relay.py`); claim, send and mark, failures, stopping mid-pass or on a slow claim, a relay skipping another's claim, two relays at once and no lock held while sending (`building_blocks/tests/mysql/test_outbox_relay.py`).
 - Service clients: the internal views' access rule, refusals, counters and their fallback (`building_blocks/tests/test_service_clients.py`); hashed secrets, rotation, acting for a member, the limits through a real route and the command (`building_blocks/tests/mysql/test_service_clients.py`).
 
