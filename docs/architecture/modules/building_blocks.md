@@ -85,9 +85,31 @@ Machine callers of the internal API, such as the Discord bot ([ADR-046](../adr/A
 - **Acting for a member.** A client with the `discord_member` capability may send `X-Act-As-Discord-Id`. `request.principal` is then that active member, with their grants, stamped with the client's id. Without the capability the header gets 403 `identity_access.act_as_refused`; a value that isn't a Discord id gets 400; no active member with it gets 404 `identity_access.member_not_linked`. Without the header the principal is the client alone, with no grants.
 - **Failed sign-ins** are limited to 10 a minute per caller address, before any hashing. A secret the process has already verified skips the limit, so wrong secrets sent for a client's name can't lock out the client itself.
 - **Hashing once per process.** A pbkdf2 check costs about 0.1 s, so a verified secret is remembered as an HMAC under a key that exists only in the process. The row is read on every call: disabling a client, or the end of a rotation's grace period, takes effect at once.
-- **The counters** (quota and failed sign-ins) are one-minute windows on the `state` alias. When it is down they count in each process instead: coarser, never open.
+- **The counters** (quota and failed sign-ins) are one-minute windows on the `state` alias. When it is down they count in each process instead: coarser, never open. A count adds what the process couldn't write to what the alias holds, so an alias that answers reads but refuses writes still sees every failure.
 - **Changes** go through `manage.py service_client create|rotate|disable` (and `list`), each logged with `--by` and `--reason`.
 - **Not built yet:** the `audit_event` row ADR-032 asks for on each client change and each act_as use. Until `building_blocks.audit` exists, the log line is the record. The caller's address comes from DRF's `get_ident`, which trusts `X-Forwarded-For` until `NUM_PROXIES` is set to the measured proxy hop count ([08-auth-and-permissions.md](../08-auth-and-permissions.md#abuse-controls-on-authentication)); until then a caller that varies the header escapes the failed sign-in limit.
+
+## Outbox relay
+
+Committed outbox rows reach the broker at least once ([ADR-005](../adr/ADR-005-transactional-outbox.md), issue 0061). The code is `building_blocks/messaging/relay.py`, run by `manage.py outbox_relay` ([the runbook](../../runbooks/outbox-relay.md)).
+
+- **Claim, send, mark.**
+  - A pass locks up to 200 due rows with `FOR UPDATE SKIP LOCKED`, oldest first. A row is due while `published_at` is null and `claimed_until` is null or past.
+  - It sets their `claimed_until` 60 s ahead, adds 1 to `attempts`, and commits.
+  - It sends each envelope outside any transaction, then marks only the rows it sent.
+  - `relay_once()` refuses to run inside `transaction.atomic()`, where the claim wouldn't commit before the send.
+- **Several relays** may run, one per node. A relay skips the rows another is claiming, and a committed claim keeps them from every other relay until it expires.
+- **The send** is the task `building_blocks.messaging.dispatch`, with the envelope, on the queue `dispatch.QUEUE_BY_TYPE` maps the event's short type to (default `default`). Until consumers exist (issue 0062), dispatch only logs that no consumer took the event.
+- **A failed send** leaves its row claimed and unmarked, so a relay sends it again once the claim expires. A row that keeps failing doesn't hold up the rows after it.
+- **Every wait on the broker is bounded.** The relay sends over a connection of its own per thread (`relay.broker_connection`), with 2 s connect and socket timeouts and one retry, so a send to a hung broker fails within about 8.5 s (`LONGEST_SEND_SECONDS`). A failed send drops the connection; the next send makes a new one.
+- **A pass stops sending early** after 3 failures in a row (the broker is down), when less than 10 s of its claim is left, or on SIGTERM. The time left is counted from the `claimed_until` the database wrote, so a slow claim leaves less of it. The rows it didn't send wait for their claim to expire.
+- **At least once.** A crash between a send and its mark sends that row again; consumers deduplicate by event id (issue 0062).
+- **The command**:
+  - waits 1 s after a pass that sends nothing;
+  - after a failed pass, backs off from about 1 s, doubling to 30 s, with jitter;
+  - stops cleanly on SIGTERM;
+  - logs the outbox lag once a minute: the age of the oldest unpublished event, as a warning from 5 minutes. The log line stands in for the metric until OpenTelemetry is wired (issue 0043).
+- **Not built yet:** the `relay` role and the worker groups in `deploy/compose.yml`, which wait for that file (issue 0037). `docker-compose.local.yml` runs one relay.
 
 ## Cut-over steps
 
@@ -132,6 +154,7 @@ The foundation issues, in order:
 - The `@command` guard raises when one module's command runs inside another's transaction.
 - The payload test rejects personal-looking event keys.
 - Flags: bucketing, the snapshot and the defaults with the store down (SQLite tier, store faked); audit rows, the transaction and two changes at once (`building_blocks/tests/mysql/test_flags_store.py`).
+- Outbox relay: the loop, backoff, lag and SIGTERM, the dispatch task, and a send to a broker that never answers (`building_blocks/tests/test_outbox_relay.py`); claim, send and mark, failures, stopping mid-pass or on a slow claim, a relay skipping another's claim, two relays at once and no lock held while sending (`building_blocks/tests/mysql/test_outbox_relay.py`).
 - Service clients: the internal views' access rule, refusals, counters and their fallback (`building_blocks/tests/test_service_clients.py`); hashed secrets, rotation, acting for a member, the limits through a real route and the command (`building_blocks/tests/mysql/test_service_clients.py`).
 
 ## Open questions

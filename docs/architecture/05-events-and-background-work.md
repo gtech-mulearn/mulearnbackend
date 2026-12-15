@@ -262,7 +262,8 @@ def publish(event) -> None:
 def relay_once(batch: int = 200) -> int:
     with transaction.atomic():
         rows = list(OutboxEvent.objects.select_for_update(skip_locked=True)
-                    .filter(published_at__isnull=True, claimed_until__lt=now())
+                    .filter(Q(claimed_until__isnull=True) | Q(claimed_until__lt=now()),
+                            published_at__isnull=True)
                     .order_by("id")[:batch])
         OutboxEvent.objects.filter(id__in=[r.id for r in rows]).update(claimed_until=now() + CLAIM)
     sent = send_to_broker(rows)                      # outside any row lock

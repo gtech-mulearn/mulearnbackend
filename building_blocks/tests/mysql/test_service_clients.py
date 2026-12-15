@@ -7,8 +7,10 @@ through Django's test client to an InternalAPIView under /api/v1/internal/ (urls
 
 import io
 import logging
+import time
 import uuid
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from django.conf import settings
@@ -35,6 +37,9 @@ def fresh(monkeypatch):
     """An empty in-memory state alias, and nothing counted or remembered in this process."""
     monkeypatch.setattr(service_clients, "_local", service_clients._LocalWindows())
     monkeypatch.setattr(service_clients, "_remembered", service_clients._Remembered())
+    # The counters are per minute: pinned to one, so no test's calls straddle two minutes
+    # (when they did, the 11th wrong secret got 401, not 429).
+    monkeypatch.setattr(service_clients, "time", SimpleNamespace(time=lambda: 600.0, monotonic=time.monotonic))
     suffix = uuid.uuid4().hex
     caches = {
         "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": f"svc-default-{suffix}"},

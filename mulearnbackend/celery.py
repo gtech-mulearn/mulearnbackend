@@ -20,8 +20,10 @@ TASK_MODULES = sorted(
     for module in pkgutil.iter_modules(mu_celery.__path__)
     if not module.name.startswith("test")
 )
+# Task modules in building_blocks other than building_blocks/tasks.py, which autodiscovery finds.
+BUILDING_BLOCK_TASK_MODULES = ("building_blocks.messaging.dispatch",)
 
-app = Celery("mulearnbackend", include=TASK_MODULES)
+app = Celery("mulearnbackend", include=[*TASK_MODULES, *BUILDING_BLOCK_TASK_MODULES])
 
 # Using a string here means the worker doesn't have to serialize
 # the configuration object to child processes.

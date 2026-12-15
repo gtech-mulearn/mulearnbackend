@@ -38,6 +38,9 @@ def fresh(monkeypatch):
     monkeypatch.setattr(service_clients, "_local", service_clients._LocalWindows())
     monkeypatch.setattr(service_clients, "_remembered", service_clients._Remembered())
     monkeypatch.setattr(service_clients, "_last_warning", float("-inf"))
+    # The counters are per minute: pinned to one, so no test's calls straddle two minutes
+    # (when they did, the 11th wrong secret got 401, not 429).
+    monkeypatch.setattr(service_clients, "time", SimpleNamespace(time=lambda: 600.0, monotonic=time.monotonic))
     suffix = uuid.uuid4().hex
     caches = {
         "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": f"svc-default-{suffix}"},

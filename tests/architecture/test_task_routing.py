@@ -67,6 +67,11 @@ def test_a_worker_registers_tasks(worker_tasks):
     assert len(worker_tasks) > 20
 
 
+def test_a_worker_registers_the_task_the_outbox_relay_sends_to(worker_tasks):
+    # building_blocks/messaging/dispatch.py is in the Celery app's include list, not found by autodiscovery.
+    assert worker_tasks["building_blocks.messaging.dispatch"] == {"queue": "default", "time_limit": 300}
+
+
 def test_every_registered_task_has_exactly_one_route(worker_tasks):
     declared = own_queues(worker_tasks)
 
