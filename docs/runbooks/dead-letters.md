@@ -61,7 +61,7 @@ python manage.py replay_dead_letters --id 42                                    
 python manage.py replay_dead_letters --all                                                # after an outage, every consumer's
 ```
 
-It sends each open letter to its consumer's queue, oldest first, and prints one line per letter ending in what it did:
+It sends each open letter to its consumer's queue, oldest first, and prints one line per letter ending in what it did. It reads the letters open when it starts, 500 at a time, so `--all` after a long outage is fine; a letter parked while it runs waits for the next run.
 
 | Line ends | What it means | The letter |
 |---|---|---|

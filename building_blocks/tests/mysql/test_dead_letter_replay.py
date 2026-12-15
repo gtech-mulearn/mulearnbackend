@@ -11,11 +11,14 @@ from dataclasses import dataclass
 from io import StringIO
 
 import pytest
+from celery import current_app
 from django.core.management import CommandError, call_command
-from django.db import DatabaseError
+from django.db import DatabaseError, connection
+from django.test.utils import CaptureQueriesContext
 from kombu.exceptions import OperationalError as BrokerError
 
 from building_blocks import clock
+from building_blocks.management.commands import replay_dead_letters as command_module
 from building_blocks.messaging import consumer as consumer_module
 from building_blocks.messaging import registry
 from building_blocks.messaging.consumer import ATTEMPTS, ConsumerTask, consumer, park
@@ -76,6 +79,10 @@ def at_once(task, args=None, kwargs=None, **options):
 def fresh(monkeypatch):
     probe.reset()
     tables()
+    # The command first imports what a worker imports. These tests' consumers are registered above,
+    # and the other modules' models aren't in available_apps, so that import is a no-op here;
+    # test_replay_and_purge.py runs the real one in a fresh process.
+    monkeypatch.setattr(current_app.loader, "import_default_modules", lambda: None)
     monkeypatch.setattr(consumer_module, "backoff", lambda retries: 0)
     monkeypatch.setattr(ConsumerTask, "apply_async", at_once)
     yield
@@ -283,6 +290,53 @@ def test_letters_are_sent_oldest_first_and_id_chooses_one():
 
     assert probe.calls == [second["id"]]
     assert is_open(first_letter) and not is_open(second_letter)
+
+
+def test_letters_are_read_a_batch_at_a_time_and_one_parked_meanwhile_waits(monkeypatch):
+    monkeypatch.setattr(command_module, "BATCH", 2)
+    letters = [parked(n=n) for n in range(1, 6)]
+    queued, late = [], []
+
+    def send(task, args=None, kwargs=None, **options):
+        # On the broker, not yet run: as on a worker, each letter stays open while the command reads on.
+        queued.append(args[0]["id"])
+        if not late:  # parked while the command runs: after it started
+            late.append(
+                DeadLetter.objects.create(
+                    consumer=RECORD, event_id="late", envelope=event(6), error="x", attempts=8, created_at=clock.now()
+                )
+            )
+
+    monkeypatch.setattr(ConsumerTask, "apply_async", send)
+
+    with CaptureQueriesContext(connection) as queries:
+        output = replay("--consumer", RECORD)
+
+    selects = [query["sql"] for query in queries if query["sql"].startswith("SELECT")]
+    batches = [sql for sql in selects if "`dead_letter`" in sql and "LIMIT" in sql]
+    assert len(batches) == 3 and all(sql.endswith("LIMIT 2") and "`error`" not in sql for sql in batches)
+    assert "Sent 5 of 5 open dead letters; 0 skipped, 0 not sent." in output
+    assert queued == [envelope["id"] for envelope, letter in letters]
+    assert is_open(late[0])
+
+
+def test_the_command_first_imports_the_modules_a_worker_imports(monkeypatch):
+    """Consumers live in the modules' tasks.py, which a manage.py process hasn't imported."""
+    envelope, letter = parked()
+    consumers, subscriptions = dict(consumer_module._consumers), dict(registry._subscriptions)
+    monkeypatch.setattr(consumer_module, "_consumers", {})
+    monkeypatch.setattr(registry, "_subscriptions", {})
+
+    def import_default_modules():  # what importing the modules' tasks.py does
+        consumer_module._consumers.update(consumers)
+        registry._subscriptions.update(subscriptions)
+
+    monkeypatch.setattr(current_app.loader, "import_default_modules", import_default_modules)
+
+    output = replay("--consumer", RECORD)
+
+    assert "Sent 1 of 1 open dead letters; 0 skipped, 0 not sent." in output
+    assert probe.calls == [envelope["id"]] and not is_open(letter)
 
 
 def test_the_letters_must_be_chosen_and_exist():

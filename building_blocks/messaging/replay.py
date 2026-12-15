@@ -10,6 +10,10 @@ replay. The consumer takes it like any delivery, with its inbox and its retries 
 - **Failing again:** after its retries it is parked again, and its open letter takes the new error
   and attempts. It stays open.
 
+Consumers live in each module's tasks.py, which Celery imports only when a worker starts. A
+manage.py process hasn't imported them, so the command calls load_consumers before why_not: without
+it, every letter would look like it had no consumer.
+
 A letter isn't sent, and stays open, while its consumer can't take it (why_not):
 
 - no consumer of that name is registered now (renamed or removed);
@@ -19,12 +23,21 @@ A letter isn't sent, and stays open, while its consumer can't take it (why_not):
 
 import logging
 
+from celery import current_app
+
 from building_blocks.messaging import registry
 from building_blocks.messaging.consumer import consumer_task
 from building_blocks.messaging.events import parse_type
 from building_blocks.messaging.models import DeadLetter
 
 logger = logging.getLogger(__name__)
+
+
+def load_consumers() -> None:
+    """Import what a worker imports at start (the app's task modules and every app's tasks.py), so
+    the registry holds every consumer a worker knows. As on a worker, Celery runs Django's system
+    checks first."""
+    current_app.loader.import_default_modules()
 
 
 def why_not(letter: DeadLetter) -> str | None:

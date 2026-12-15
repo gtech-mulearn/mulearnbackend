@@ -5,7 +5,12 @@ Replaying and purging rows is in building_blocks/tests/mysql/test_dead_letter_re
 test_messaging_purge.py. Each test here gets an empty consumer registry.
 """
 
+import json
+import os
+import subprocess
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
 from celery import current_app
@@ -40,6 +45,24 @@ def empty_registry(monkeypatch):
 
 def handler(envelope):
     return None
+
+
+# A manage.py process: Django set up, nothing else imported. Which of the modules a worker imports
+# at start (the app's task modules and every app's tasks.py) it has before and after load_consumers.
+FRESH_PROCESS = """
+import importlib.util, json, sys
+import django
+django.setup()
+from django.apps import apps
+from celery import current_app
+from building_blocks.messaging import replay
+worker = list(current_app.loader.default_modules) + [
+    f"{app.name}.tasks" for app in apps.get_app_configs() if importlib.util.find_spec(f"{app.name}.tasks")
+]
+before = [name for name in worker if name not in sys.modules]
+replay.load_consumers()
+print(json.dumps({"before": before, "after": [name for name in worker if name not in sys.modules]}))
+"""
 
 
 def letter(consumer_name="replay_rules.watch", envelope_type="org.mulearn.replay_rules.turned.v2"):
@@ -99,6 +122,17 @@ def test_a_letter_its_consumer_cant_take_says_why(dead_letter, reason):
 
 
 # ── the commands' arguments ─────────────────────────────────────────────────
+
+
+def test_load_consumers_imports_in_a_fresh_process_what_a_worker_imports():
+    env = {**os.environ, "DATABASE_ENGINE": "django.db.backends.sqlite3", "DATABASE_NAME": ":memory:"}
+    root = Path(__file__).resolve().parents[2]
+    result = subprocess.run([sys.executable, "-c", FRESH_PROCESS], cwd=root, env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    missing = json.loads(result.stdout.strip().splitlines()[-1])
+
+    assert "building_blocks.messaging.retention" in missing["before"]
+    assert missing["after"] == []
 
 
 @pytest.mark.parametrize(
