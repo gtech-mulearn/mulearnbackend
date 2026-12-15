@@ -7,6 +7,12 @@ services:
     container_name: mulearnbackend
     image: mulearnbackend
     restart: always
+    # The image runs as the unprivileged user app and logs to stdout (issue 0035). This service keeps
+    # today's behaviour, root and log files, until the host's log, assets and media directories are
+    # owned by uid 10001 (deploy/README.md).
+    user: root
+    environment:
+      LOG_OUTPUT: files
     ports:
       - "7001:8000"
     volumes:
@@ -26,6 +32,15 @@ services:
     container_name: celery
     image: mulearnbackend-celery
     restart: always
+    # The image runs as the unprivileged user app and logs to stdout (issue 0035). This service keeps
+    # today's behaviour, root and log files, until the host's log, assets and media directories are
+    # owned by uid 10001 (deploy/README.md).
+    user: root
+    environment:
+      LOG_OUTPUT: files
+    # The image's health check calls the web server, which this container doesn't run.
+    healthcheck:
+      disable: true
     volumes:
       - /var/log/mulearn-pod1:/var/log/mulearn-pod1
       - /var/www/mulearn-pod1/assets:/app/assets

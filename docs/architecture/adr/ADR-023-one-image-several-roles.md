@@ -2,7 +2,7 @@
 
 Status: Accepted (amended on 2026-11-21: phased)
 Date: 2026-11-21 (first accepted 2026-11-17)
-Implementation status at dev 7fd66060: not started. `docker-compose.yml` runs one web container, one Celery worker and one beat.
+Implementation status at dev 7fd66060: not started. `docker-compose.yml` runs one web container, one Celery worker and one beat. Since 2026-12-16 (issue 0035) the image is multi-stage and non-root, with gunicorn as its command and a `HEALTHCHECK`; every compose service still runs it as root ([`deploy/README.md`](../../../deploy/README.md)).
 
 ## Context
 

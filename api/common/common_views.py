@@ -1,6 +1,7 @@
 import json
 
 import requests
+from django.core.cache import cache
 from django.db import models
 from django.db.models import Case, When, Value, CharField, Count, Q, F, Sum
 from django.db.models import Subquery, OuterRef
@@ -26,7 +27,12 @@ from rest_framework import serializers as s
 
 from api.common.landing_stats import landing_stats
 from building_blocks import request_deadline
+from building_blocks.errors import DependencyUnavailable
 from building_blocks.api import PublicAPIView
+
+# The GTA Sandshore ranking's last good answer (GTASANDSHOREAPI). The default cache may drop it.
+GTA_SANDSHORE_FALLBACK_KEY = "common:gta_sandshore_rank"
+
 
 class LcDetailsAPI(APIView):
     @extend_schema(
@@ -706,40 +712,41 @@ class GTASANDSHOREAPI(APIView):
         })},
     )
     def get(self, request):
-        # The last good response is kept in response.json as a fallback when the
-        # ranking service is down. It used to be written and then read back on
-        # every request; now the live data is used directly and the file is
-        # only read when the service fails.
-        data = None
+        # The last good ranking is kept in the cache as a fallback for when the ranking service is
+        # down or answers something else. It used to be kept in ./response.json, which the image's
+        # unprivileged user can't write (issue 0035).
+        live = None
         try:
             # A read: in a request that can be stopped, no longer than the time left (issue 0033).
             response = requests.get('https://devfolio.vez.social/rank', timeout=request_deadline.read_timeout((3, 10)))
             if response.status_code == 200:
-                data = response.json()
+                live = response.json()
         except (requests.exceptions.RequestException, ValueError):
-            data = None
+            live = None
 
-        if data is not None:
-            with open('response.json', 'w') as json_file:
-                json.dump(data, json_file)
+        grouped_colleges = _grouped_by_college(live)
+        if grouped_colleges is not None:
+            cache.set(GTA_SANDSHORE_FALLBACK_KEY, grouped_colleges, timeout=None)
         else:
-            with open('response.json', 'r') as file:
-                data = json.load(file)
-
-        # Create a dictionary to store the grouped data
-        grouped_colleges = {}
-        for college, count in data.items():
-            # Clean the college name by removing spaces and converting to lowercase
-            cleaned_college = college.replace(" ", "").lower()
-
-            # Check if the cleaned name already exists in the grouped_colleges dictionary
-            if cleaned_college in grouped_colleges:
-                # If it exists, add the count to the existing entry
-                grouped_colleges[cleaned_college] += int(count)
-            else:
-                # If it doesn't exist, create a new entry
-                grouped_colleges[cleaned_college] = int(count)
+            grouped_colleges = cache.get(GTA_SANDSHORE_FALLBACK_KEY)
+            if grouped_colleges is None:
+                raise DependencyUnavailable()
         return CustomResponse(response=grouped_colleges).get_success_response()
+
+
+def _grouped_by_college(data):
+    """The ranking's counts summed by college name without spaces or case, or None when ``data``
+    isn't a map of college name to a whole-number count."""
+    if not isinstance(data, dict):
+        return None
+    grouped = {}
+    try:
+        for college, count in data.items():
+            cleaned_college = college.replace(" ", "").lower()
+            grouped[cleaned_college] = grouped.get(cleaned_college, 0) + int(count)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return grouped
 
 
 class UserProfilePicAPI(APIView):

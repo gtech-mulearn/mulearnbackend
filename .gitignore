@@ -45,3 +45,7 @@ legacy.log
 .import_linter_cache/
 # Hypothesis example database (property tests)
 .hypothesis/
+# The seeded load-test users' passwords (loadtest/README.md).
+loadtest/**/users*.json
+# Load-test results are kept (issue 0038), though perf/ above is ignored.
+!docs/perf/

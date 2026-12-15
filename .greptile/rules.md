@@ -39,7 +39,8 @@ fans out to each area's `urls.py`.
 ## 2. Detected Stack
 
 - **Python / Django 4.2.7**, **DRF 3.14.0**.
-- **Database: MySQL** (`mysqlclient`, `pymysql`). `CONN_MAX_AGE = 600`.
+- **Database: MySQL** (`mysqlclient`, `pymysql`). `CONN_MAX_AGE` comes from `.env` and defaults to 0;
+  under ASGI it must stay 0 (`building_blocks/db_connections.py`, issue 0046).
 - **All models are `managed = False`.** The database schema is owned externally, by alters in
   the `db-scripts` repository; `schema/latest.sql` is the vendored copy, refreshed from there and
   never edited by hand. Django migrations are **not** the source of truth.

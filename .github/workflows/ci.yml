@@ -1,5 +1,5 @@
 # Checks every pull request: ruff on new-code paths, the import contracts, the unit test tier,
-# gunicorn and nginx with their configs (issue 0033),
+# gunicorn and nginx with their configs (issue 0033), the production image (issue 0035),
 # the legacy suite against its baseline (tests/legacy_baseline.txt), and the MySQL tier.
 # The unit and legacy jobs run on in-memory SQLite (scripts/test.sh). The mysql job runs
 # against a MySQL service container that only the job can reach, with a CI-only password.
@@ -64,6 +64,26 @@ jobs:
       # deploy/nginx/mulearn.conf in the nginx image: app paths cut at 10 s, admin paths given 30 s (issue 0033).
       - name: nginx
         run: scripts/check_nginx.sh
+
+  # The Dockerfile builds, and the image runs as uid 10001 and reports healthy under gunicorn
+  # (issue 0035). Not yet a required check: .github/rulesets/ lists those.
+  image:
+    name: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: docker build -t mulearn:ci .
+
+      - name: Run it
+        run: scripts/check_image.sh mulearn:ci
+
+      - name: Size
+        run: |
+          bytes="$(docker image inspect mulearn:ci --format '{{.Size}}')"
+          echo "The image is $((bytes / 1000000)) MB." | tee -a "$GITHUB_STEP_SUMMARY"
 
   legacy:
     name: legacy

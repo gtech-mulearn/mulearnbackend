@@ -203,8 +203,12 @@ def test_a_state_alias_that_isnt_redis_is_not_checked(monkeypatch):
 
 @pytest.mark.parametrize("module", ["mulearnbackend.wsgi", "mulearnbackend.asgi"])
 def test_web_processes_check_the_state_instance_at_startup(module, monkeypatch):
+    from building_blocks import db_connections
+
     calls = []
     monkeypatch.setattr(redis_cache, "warn_if_state_evicts", lambda: calls.append(module))
+    # Importing the ASGI module turns on its connection guard (issue 0046): off again afterwards.
+    monkeypatch.setattr(db_connections, "_under_asgi", db_connections._under_asgi)
     monkeypatch.delitem(sys.modules, module, raising=False)
 
     __import__(module)

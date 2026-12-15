@@ -14,6 +14,11 @@ x-backend: &backend
     context: .
     dockerfile: Dockerfile
   env_file: .env.local
+  # The image runs as the unprivileged user app and logs to stdout (issue 0035). Here the code is
+  # your checkout, mounted at /app: root can write the logs and media into it, as before.
+  user: root
+  environment:
+    LOG_OUTPUT: files
   volumes:
     - .:/app
   depends_on:
@@ -66,6 +71,9 @@ services:
 
   worker:
     <<: *backend
+    # The image's health check calls the web server, which runs in "web" only.
+    healthcheck:
+      disable: true
     # Every queue in mulearnbackend/celery_routing.py, the legacy "celery" queue included, so a message
     # an older process left there still runs; deployed environments split them by worker group.
     command: celery -A mulearnbackend.celery worker -l info -Q critical,default,projections,notifications,bulk,integrations,celery
@@ -74,10 +82,14 @@ services:
   # run at once: claims use SKIP LOCKED.
   relay:
     <<: *backend
+    healthcheck:
+      disable: true
     command: python manage.py outbox_relay
 
   beat:
     <<: *backend
+    healthcheck:
+      disable: true
     command: celery -A mulearnbackend.celery beat -l info --schedule /var/lib/beat/celerybeat-schedule
     volumes:
       - .:/app

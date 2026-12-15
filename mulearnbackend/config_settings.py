@@ -51,10 +51,18 @@ declare(
     Setting("DATABASE_PASSWORD", str, required_in=ALL, secret=True),
     Setting("DATABASE_HOST", str, required_in=ALL),
     Setting("DATABASE_PORT", str, required_in=ALL),
+    # Seconds a thread keeps its database connection between requests (issue 0046, ADR-019); 0 closes
+    # it after every request. Raise it to 60 only once gunicorn gthread has served one clean week in
+    # that environment (deploy/README.md). An ASGI server refuses to start with anything but 0
+    # (building_blocks/db_connections.py).
+    Setting("CONN_MAX_AGE", int, default=0, minimum=0),
     # Logging
     Setting("LOGGER_DIR_PATH", str, required_in=ALL),
     Setting("LOG_LEVEL", str, default="WARNING"),
     Setting("LOG_FORMAT", Choices({"text", "json"}), default="text"),
+    # files: request.log, error.log and root.log under LOGGER_DIR_PATH. stdout: every line to standard
+    # output, for the container runtime to collect; the image sets it (issue 0035).
+    Setting("LOG_OUTPUT", Choices({"files", "stdout"}), default="files"),
     # Statements slower than this many milliseconds are logged at WARNING; 0 logs every statement.
     Setting("SLOW_QUERY_MS", int, default=200, minimum=0),
     # Email
