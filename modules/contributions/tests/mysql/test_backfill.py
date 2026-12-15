@@ -3,7 +3,6 @@
 A run reads every wallet, so these tests own the wallet and ledger tables: both are empty at rest.
 """
 
-import datetime
 import io
 import uuid
 from collections import Counter
@@ -16,14 +15,14 @@ from django.test.utils import CaptureQueriesContext
 from building_blocks import clock
 from building_blocks.messaging.models import OutboxEvent
 from modules.contributions import public
-from modules.contributions.data.models import KarmaActivityLogRow, LedgerEntryRow, WalletRow
+from modules.contributions.data.models import LedgerEntryRow, WalletRow
 from modules.contributions.services import backfill as service
 from modules.contributions.services.backfill import OPENING_REASON, PAUSE_SECONDS, PENALTY_REASON, backfill_ledger
-from modules.contributions.tests.services.support import a_user, audit, balance, entries, insert
+from modules.contributions.tests.mysql.support import a_row, a_task_with_groups, a_wallet, an_entry, at
+from modules.contributions.tests.services.support import balance, entries
 
 pytestmark = [pytest.mark.mysql, pytest.mark.django_db]
 
-UTC = datetime.timezone.utc
 MESSAGE = "1187423351283728434"
 
 
@@ -31,70 +30,7 @@ MESSAGE = "1187423351283728434"
 def world():
     """A task with an organization and an interest group."""
     assert not WalletRow.objects.exists() and not LedgerEntryRow.objects.exists()
-    type_id, ig_id, org_id, task_id = (str(uuid.uuid4()) for _ in range(4))
-    insert("task_type", id=type_id, title="Probe", **audit())
-    insert("interest_group", id=ig_id, name=f"Probe {ig_id[:8]}", code=ig_id[:8], **audit())
-    insert("organization", id=org_id, title="Probe College", code=org_id[:8], org_type="College", **audit())
-    insert(
-        "task_list",
-        id=task_id,
-        hashtag=f"#probe-{task_id[:8]}",
-        title="t",
-        type_id=type_id,
-        karma=200,
-        ig_id=ig_id,
-        org_id=org_id,
-        **audit(),
-    )
-    return {"task": task_id, "ig": ig_id, "org": org_id}
-
-
-def a_wallet(karma=0):
-    user_id = a_user()
-    insert("wallet", id=str(uuid.uuid4()), user_id=user_id, karma=karma, karma_last_updated_at=clock.now(), **audit())
-    return user_id
-
-
-def at(*when):
-    return datetime.datetime(*when, tzinfo=UTC)
-
-
-def a_row(user_id, task_id, *, karma, status, generation=0, source="legacy", ref=None, created_at=None):
-    """A karma_activity_log row as contributions_classify leaves it (source None: unclassified)."""
-    row_id = str(uuid.uuid4())
-    if source is not None and ref is None:
-        ref = f"kal:{row_id}"
-    created_at = created_at or clock.now()
-    return KarmaActivityLogRow.objects.create(
-        id=row_id,
-        user_id=user_id,
-        task_id=task_id,
-        karma=karma,
-        appraiser_approved=status in ("approved", "rejected") or None,
-        source=source,
-        source_ref=ref,
-        status=status,
-        award_generation=generation,
-        created_by=user_id,
-        created_at=created_at,
-        updated_by=user_id,
-        updated_at=created_at,
-    )
-
-
-def an_entry(user_id, *, amount, source, source_ref, submission_id=None, entry_type="award"):
-    """An entry a command wrote before the backfill ran."""
-    LedgerEntryRow(
-        entry_uuid=str(uuid.uuid4()),
-        user_id=user_id,
-        submission_id=submission_id,
-        entry_type=entry_type,
-        amount=amount,
-        source=source,
-        source_ref=source_ref,
-        period=clock.period_key(clock.now()),
-        created_at=clock.now(),
-    ).save()
+    return a_task_with_groups()
 
 
 def ledger(user_id):
