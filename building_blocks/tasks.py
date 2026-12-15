@@ -211,7 +211,9 @@ def safe_enqueue(task, *args, **kwargs) -> None:
 
     - **Commit, then send.** A task sent inside a transaction could run before the data it reads
       commits, or for a change that rolls back. A rollback sends nothing.
-    - **The broker refused it:** the task goes in the outbox (messaging/enqueue.py) and is sent
+    - **The broker refused it,** or didn't answer: the send goes over a bounded connection
+      (messaging/relay.py, send_bounded), so a hung broker fails it within about 8.5 s instead of
+      holding the request. The task then goes in the outbox (messaging/enqueue.py) and is sent
       later, so the request still succeeds. If the outbox insert fails too, this raises: after a
       commit, from the block that committed, and Django then skips that transaction's later
       on_commit callbacks.
@@ -258,13 +260,14 @@ def _not_plain_json(value, where: str) -> str | None:
 
 
 def _send_or_store(task, args: list, kwargs: dict) -> None:
+    # Imported here: settings import this module before the apps, and so the outbox's models, load.
+    from building_blocks.messaging import enqueue, relay
+
     try:
-        task.apply_async(args=args, kwargs=kwargs)
+        relay.send_bounded(task, args=args, kwargs=kwargs)
         return
     except Exception as error:
         refused = error
-    # Imported here: settings import this module before the apps, and so the outbox's models, load.
-    from building_blocks.messaging import enqueue
 
     try:
         event_id = enqueue.store(task.name, args, kwargs)

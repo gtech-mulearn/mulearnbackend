@@ -5,6 +5,8 @@ After commit, on rollback, the outbox and the relay are in building_blocks/tests
 """
 
 import re
+import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -14,7 +16,7 @@ from kombu.exceptions import OperationalError as BrokerError
 
 from building_blocks import tasks
 from building_blocks.messaging import dispatch as dispatch_module
-from building_blocks.messaging import enqueue, replay
+from building_blocks.messaging import enqueue, relay, replay
 from building_blocks.messaging.models import DeadLetter
 from building_blocks.tasks import mu_task, safe_enqueue
 
@@ -31,6 +33,7 @@ class Broker:
         self.sent, self.tries, self.refuse = [], 0, refuse
 
     def apply_async(self, args=None, kwargs=None, **options):
+        self.options = options
         self.tries += 1
         if self.refuse(self.tries):
             raise BrokerError("the broker is down")
@@ -90,6 +93,31 @@ def test_outside_a_transaction_the_task_is_sent_at_once_as_json(broker):
     safe_enqueue(record, ("a", 1), None, True, 1.5, ids=["u-1"], nested={"k": (2, 3)})
 
     assert broker.sent == [([["a", 1], None, True, 1.5], {"ids": ["u-1"], "nested": {"k": [2, 3]}})]
+    # Over the relay's bounded connection, so a hung broker can't hold the request.
+    assert broker.options["retry_policy"] == relay.SEND_RETRY_POLICY
+    assert broker.options["connection"].connect_timeout == relay.BROKER_TIMEOUT_SECONDS
+
+
+def test_a_broker_that_never_answers_fails_the_send_in_seconds_and_the_task_is_stored(monkeypatch, silent_broker):
+    stored, outcome = [], {}
+    monkeypatch.setattr(enqueue, "store", lambda name, args, kwargs: stored.append((name, args, kwargs)) or "e-1")
+
+    def call():
+        # The connection is per thread: this thread's points at the silent server.
+        relay._broker.connection = relay.broker_connection(silent_broker)
+        started = time.monotonic()
+        safe_enqueue(record, "u-1")
+        outcome["seconds"] = time.monotonic() - started
+        outcome["kept"] = getattr(relay._broker, "connection", None)
+
+    caller = threading.Thread(target=call, daemon=True)
+    caller.start()
+    caller.join(30)
+
+    assert not caller.is_alive(), "safe_enqueue was still waiting on the broker after 30 s"
+    assert outcome["seconds"] < relay.LONGEST_SEND_SECONDS + 1
+    assert stored == [("enqueue_rules.record", ["u-1"], {})]
+    assert outcome["kept"] is None  # the next send connects afresh
 
 
 def test_an_enqueued_task_is_an_internal_event_on_the_default_queue():

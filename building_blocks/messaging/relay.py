@@ -80,17 +80,21 @@ _broker = threading.local()
 
 
 def send_to_broker(row: OutboxEvent) -> None:
-    """Send one row's envelope to the dispatch task, on the queue mapped for its type, over this
-    thread's bounded broker connection."""
+    """Send one row's envelope to the dispatch task, on the queue mapped for its type."""
     from building_blocks.messaging.dispatch import dispatch, queue_for
 
+    send_bounded(dispatch, args=(row.envelope,), queue=queue_for(row.type))
+
+
+def send_bounded(task, *, args, kwargs=None, **options) -> None:
+    """Send a task over this thread's bounded broker connection, with SEND_RETRY_POLICY: a hung
+    broker fails the send within LONGEST_SEND_SECONDS. A failed send drops the connection, and the
+    next one connects afresh. The relay and safe_enqueue (building_blocks/tasks.py) send this way."""
     connection = getattr(_broker, "connection", None)
     if connection is None:
         connection = _broker.connection = broker_connection()
     try:
-        dispatch.apply_async(
-            args=(row.envelope,), queue=queue_for(row.type), retry_policy=SEND_RETRY_POLICY, connection=connection
-        )
+        task.apply_async(args=args, kwargs=kwargs, retry_policy=SEND_RETRY_POLICY, connection=connection, **options)
     except Exception:
         _broker.connection = None
         connection.release()
