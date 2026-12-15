@@ -8,6 +8,7 @@ from dataclasses import dataclass
 
 import pytest
 from celery import current_app
+from celery.exceptions import Reject
 from celery.utils import time as celery_time
 from kombu.exceptions import OperationalError as BrokerError
 
@@ -72,6 +73,29 @@ def test_a_consumer_tries_a_delivery_eight_times():
 
 def test_an_external_consumer_says_so():
     assert a_consumer(external=True).external is True
+
+
+async def async_handler(envelope):
+    return None
+
+
+async def async_generator_handler(envelope):
+    yield
+
+
+def generator_handler(envelope):
+    yield
+
+
+@pytest.mark.parametrize(
+    "handler, kind",
+    [(async_handler, "async"), (async_generator_handler, "async"), (generator_handler, "generator")],
+)
+def test_a_consumer_is_a_plain_function_since_any_other_would_return_without_running(handler, kind):
+    with pytest.raises(TypeError, match=f"can't be the {kind} function"):
+        consumer("registry_probe.notice", queue="default")(handler)
+
+    assert "registry_probe.notice" not in consumer_module._consumers
 
 
 @pytest.mark.parametrize(
@@ -177,9 +201,25 @@ class Sent:
         monkeypatch.setattr(
             ConsumerTask, "apply_async", lambda task, args=None, **options: self.sent.append((task.name, args))
         )
-        monkeypatch.setattr(
-            dispatch_module, "park", lambda name, envelope, **details: self.parked.append((name, details))
-        )
+
+        def record(name, envelope, **details):
+            self.parked.append((name, details))
+
+        monkeypatch.setattr(dispatch_module, "park", record)
+        monkeypatch.setattr(dispatch_module, "park_or_log", record)
+
+
+def sends_failing(monkeypatch, *, failures):
+    """Replace the sends to consumers; failures(consumer, try number) says whether a send fails."""
+    tries = []
+
+    def send(task, args=None, **options):
+        tries.append(task.consumer_name)
+        if failures(task.consumer_name, tries.count(task.consumer_name)):
+            raise BrokerError(f"the broker is down for {task.consumer_name}")
+
+    monkeypatch.setattr(ConsumerTask, "apply_async", send)
+    return tries
 
 
 def test_dispatch_sends_an_event_to_each_consumer_that_takes_its_version(monkeypatch):
@@ -218,19 +258,79 @@ def test_dispatch_refuses_an_envelope_without_a_canonical_id(monkeypatch):
         dispatch_module.dispatch.run(envelope)
 
 
-def test_dispatch_is_retried_when_the_broker_fails(monkeypatch):
-    attempts = []
-
-    def flaky_send(task, args=None, **options):
-        attempts.append(task.name)
-        if len(attempts) == 1:
-            raise BrokerError("the broker is down")
-
-    monkeypatch.setattr(ConsumerTask, "apply_async", flaky_send)
-    subscribe(Noticed)(a_consumer())
+def test_a_failed_send_is_retried_to_that_consumer_only(monkeypatch):
+    sent = Sent(monkeypatch)
+    tries = sends_failing(
+        monkeypatch, failures=lambda consumer, attempt: consumer == "registry_probe.two" and attempt == 1
+    )
+    for name in ("registry_probe.one", "registry_probe.two", "registry_probe.three"):
+        subscribe(Noticed)(a_consumer(name=name))
     envelope = Noticed(aggregate_type="probe", aggregate_id="1").to_envelope()
 
     result = dispatch_module.dispatch.apply(args=[envelope])
 
     assert result.successful()
-    assert attempts == ["consumers.registry_probe.notice"] * 2
+    # One failing send doesn't stop the others, and the retry goes to it alone.
+    assert tries == ["registry_probe.one", "registry_probe.three", "registry_probe.two", "registry_probe.two"]
+    assert sent.parked == []
+
+
+def test_a_consumer_dispatch_still_cant_reach_after_its_last_attempt_gets_a_dead_letter(monkeypatch):
+    sent = Sent(monkeypatch)
+    tries = sends_failing(monkeypatch, failures=lambda consumer, attempt: consumer == "registry_probe.down")
+    subscribe(Noticed)(a_consumer(name="registry_probe.down"))
+    subscribe(Noticed)(a_consumer(name="registry_probe.up"))
+    envelope = Noticed(aggregate_type="probe", aggregate_id="1").to_envelope()
+
+    result = dispatch_module.dispatch.apply(args=[envelope])
+
+    assert result.successful()
+    assert tries == ["registry_probe.down", "registry_probe.up"] + ["registry_probe.down"] * tasks.MAX_RETRIES
+    [(name, details)] = sent.parked
+    assert (name, details["attempts"]) == ("registry_probe.down", 0)
+    assert details["error"].startswith(
+        f"Dispatch couldn't send the event to registry_probe.down: it failed {tasks.MAX_RETRIES + 1} times.\n"
+    )
+    assert "OperationalError: the broker is down for registry_probe.down" in details["error"]
+
+
+def test_a_consumer_dispatch_cant_reach_gets_a_dead_letter_when_the_broker_refuses_the_retry(monkeypatch):
+    sent = Sent(monkeypatch)
+    tries = sends_failing(monkeypatch, failures=lambda consumer, attempt: True)
+    subscribe(Noticed)(a_consumer())
+    envelope = Noticed(aggregate_type="probe", aggregate_id="1").to_envelope()
+
+    def refused(*args, **kwargs):
+        # What Task.retry raises when the broker won't take the retry.
+        raise Reject(BrokerError("the broker refused the retry"), requeue=False)
+
+    monkeypatch.setattr(current_app.tasks[dispatch_module.TASK_NAME], "retry", refused)
+
+    result = dispatch_module.dispatch.apply(args=[envelope])
+
+    assert result.successful()
+    assert tries == ["registry_probe.notice"]
+    [(name, details)] = sent.parked
+    assert (name, details["attempts"]) == ("registry_probe.notice", 0)
+    assert details["error"].startswith("Dispatch couldn't send the event to registry_probe.notice: the broker refused")
+
+
+def test_dispatch_parks_every_consumer_it_cant_reach_then_fails_if_a_dead_letter_cant_be_written(monkeypatch):
+    sent = Sent(monkeypatch)
+    sends_failing(monkeypatch, failures=lambda consumer, attempt: True)
+    subscribe(Noticed)(a_consumer(name="registry_probe.one"))
+    subscribe(Noticed)(a_consumer(name="registry_probe.two"))
+    envelope = Noticed(aggregate_type="probe", aggregate_id="1").to_envelope()
+
+    def park_or_log(name, envelope, **details):
+        if name == "registry_probe.one":
+            raise RuntimeError("the database is down too")
+        sent.parked.append((name, details))
+
+    monkeypatch.setattr(dispatch_module, "park_or_log", park_or_log)
+
+    result = dispatch_module.dispatch.apply(args=[envelope])
+
+    assert result.failed()
+    assert [name for name, _ in sent.parked] == ["registry_probe.two"]
+    assert "the database is down too" in str(result.result)

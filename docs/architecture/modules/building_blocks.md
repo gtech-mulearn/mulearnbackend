@@ -129,6 +129,8 @@ def on_karma_awarded(envelope: dict) -> None:
 
 - **Where consumers live.** In the module's `tasks.py` ([04-module-rules.md](../04-module-rules.md)). Celery's autodiscovery imports the `tasks.py` of every installed app, and every module is one (`tests/architecture/test_task_routing.py`), so every worker knows every subscription.
 - **Fan-out.** `dispatch` sends the envelope to each subscriber that takes its version, as the task `consumers.<name>` on the consumer's queue, so one consumer's failure never holds up another's. A subscriber that doesn't take the version gets a dead letter at once (attempts 0) and is never called. A type with no subscriber is only logged, at debug.
+  - Each consumer's send is tried on its own, so one that fails doesn't stop the rest. Dispatch retries, sending only to the consumers it couldn't reach, up to 5 times.
+  - With no retry left, or if the broker refuses the retry, it parks the event for each consumer it couldn't reach (attempts 0). The relay has marked the event published, so a replay is then the only way it arrives.
 - **The inbox.** A consumer's handler runs as a `@command` of the module that owns it (the name's first part), in one transaction that first inserts `inbox_record (consumer, event id)`:
   - A duplicate key means the event was handled, and the delivery does nothing.
   - A second delivery arriving while the first runs waits on that row, then finds it.
@@ -136,8 +138,9 @@ def on_karma_awarded(envelope: dict) -> None:
 - **External consumers** (`external=True`: webhooks, partner calls) run outside any transaction, since a call can't be rolled back. The inbox row is written only after the handler succeeds, so a failure between the two calls the far end again; it de-duplicates on the event id.
 - **Retries.** A failed delivery is tried 8 times in all (`ATTEMPTS`), each after a random delay up to 2 × 2ⁿ s, at most 600 s. Then it is parked in `dead_letter` with the whole envelope and the last error, and an error log line with `alert: dead_letter` stands in for the alert until metrics exist (issue 0043).
   - A delivery whose retry the broker refuses is parked too; acknowledged as failed, it would be lost.
-  - A delivery repeated after it was parked finds the open dead letter and adds none.
-  - If even the dead letter can't be written, a critical line (`alert: dead_letter_lost`) carries the envelope.
+  - A delivery repeated after it was parked finds the open dead letter and adds none. Two parking at the same moment can each add one (the check and the insert are two statements); a replay resolves both, so the spare costs one alert.
+  - If even the dead letter can't be written, a critical line (`alert: dead_letter_lost`) carries the envelope in its message, so text logs keep it too.
+- **Handlers are plain functions.** `@consumer` refuses an async or generator function: called like a function, it would return without running, and the delivery would be recorded as handled.
 - **Context.** While the handler runs, the envelope's `correlationid` is the request id, so its log lines and the events it publishes carry it. A handler that publishes passes `causation_id=envelope["id"]`.
 - **Handlers are idempotent on their own key too.** A replay comes under the same event id, but the same fact can arrive under two ids ([05](../05-events-and-background-work.md#how-an-event-travels)).
 - **Not built yet:** replaying dead letters and purging old inbox rows (issue 0063).

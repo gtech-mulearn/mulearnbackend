@@ -11,10 +11,11 @@
 | 8 | The handler failed 8 times in a row, over up to about 4 minutes | The last traceback |
 | fewer than 8 | The broker refused the retry, so the delivery was parked rather than lost | The handler's traceback, then `The retry couldn't be sent: …` |
 | 0 | The consumer doesn't take the event's version, so it was never called | `<consumer> takes <type> v1, not v2.` |
+| 0 | Dispatch couldn't send the event to the consumer's queue, so it was never called | `Dispatch couldn't send the event to <consumer>: …`, then the send's traceback |
 
-Each one logs an error line with `alert: dead_letter`, the consumer and the event id. Until metrics exist (issue 0043), that line is the alert: page on it.
+Each one logs an error line, `dead letter: <consumer> parked event <id> (<type>) after <n> attempts`, with the field `alert: dead_letter` in JSON logs. Until metrics exist (issue 0043), that line is the alert: page on it.
 
-If even the dead letter couldn't be written (the database was down too), a critical line with `alert: dead_letter_lost` carries the whole envelope. It is the only record left of that delivery: keep it.
+If even the dead letter couldn't be written (the database was down too), a critical line `dead letter not written (alert dead_letter_lost): …` carries the whole envelope in its message. It is the only record left of that delivery: keep it.
 
 ## Finding them
 
@@ -44,7 +45,7 @@ LIMIT 20;
 | Many open for one consumer, the same error | A bug or a missing dependency in that consumer | Fix it and deploy. Replay once issue 0063 lands. |
 | `attempts` 0 | A producer publishes a version this consumer doesn't take | Make the consumer take it (`@subscribe(Event, accepts={1, 2})`), deploy, replay. |
 | Scattered errors, different consumers | The database or the broker was away for minutes | Check they're back. Replay. |
-| `The retry couldn't be sent` | The broker refused messages | Fix the broker. Replay. |
+| `The retry couldn't be sent`, or `Dispatch couldn't send the event` | The broker refused messages | Fix the broker. Replay. |
 
 - **Never delete a dead letter** or set `resolved_at` by hand to clear the alert: the consumer would never see that event. Replay resolves it.
 - **Replaying is safe.** A consumer that already handled the event finds it in its inbox and does nothing.

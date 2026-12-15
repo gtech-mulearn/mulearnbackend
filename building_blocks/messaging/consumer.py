@@ -24,6 +24,8 @@ take effect once:
   parked in dead_letter with the whole envelope and the last error, and logged as an alert. So is
   a delivery whose retry the broker refuses: acknowledged as failed, it would be lost. If even the
   dead letter can't be written, a critical log line carries the envelope.
+- **Handlers are plain functions.** An async or generator function is refused: called like a
+  function, it would return without running, and the delivery would be recorded as handled.
 - **The envelope's correlationid** is the request id while the handler runs, so its log lines and
   the events it publishes carry it. A handler publishing an event passes
   ``causation_id=envelope["id"]`` to outbox.publish.
@@ -33,6 +35,7 @@ A handler takes ids and facts from the envelope (ADR-052) and is idempotent on i
 the same fact can arrive twice under two ids.
 """
 
+import inspect
 import logging
 import re
 import traceback
@@ -88,6 +91,12 @@ def consumer(name: str, queue: str, external: bool = False):
         raise ValueError(f"There is already a consumer called {name}.")
 
     def decorate(handler):
+        # Called like a function, these return without running their body: the delivery would be
+        # recorded as handled and its work never done.
+        if inspect.iscoroutinefunction(handler) or inspect.isasyncgenfunction(handler):
+            raise TypeError(f"A consumer can't be the async function {handler.__qualname__}.")
+        if inspect.isgeneratorfunction(handler):
+            raise TypeError(f"A consumer can't be the generator function {handler.__qualname__}.")
         handle = _handled_outside(name, handler) if external else _handled_inside(name, handler)
         soft, hard = QUEUE_TIME_LIMITS[queue]
 
@@ -119,7 +128,7 @@ def _deliver(task, name: str, handle, envelope: dict) -> str:
         except Exception as error:
             attempt = task.request.retries + 1
             if attempt >= ATTEMPTS:
-                _park_or_log(name, envelope, error=describe(error), attempts=attempt)
+                park_or_log(name, envelope, error=describe(error), attempts=attempt)
                 return "dead_letter"
             logger.warning(
                 "consumer %s failed on event %s (attempt %s of %s): %r",
@@ -138,19 +147,22 @@ def _deliver(task, name: str, handle, envelope: dict) -> str:
                 # The broker refused the retry. Acknowledged as failed, the delivery would be gone:
                 # park it instead, so a replay can still deliver it.
                 detail = f"{describe(error)}\nThe retry couldn't be sent: {unsent!r}"
-                _park_or_log(name, envelope, error=detail, attempts=attempt)
+                park_or_log(name, envelope, error=detail, attempts=attempt)
                 return "dead_letter"
 
 
-def _park_or_log(name: str, envelope: dict, *, error: str, attempts: int) -> None:
+def park_or_log(name: str, envelope: dict, *, error: str, attempts: int) -> None:
+    """park(), or if even that fails, a critical log line carrying the envelope; then re-raise."""
     try:
         park(name, envelope, error=error, attempts=attempts)
     except Exception:
-        # Nothing else holds the delivery now: the log line is the only record left of it.
+        # Nothing else holds the delivery now: the log line is the only record left of it. The
+        # message carries the envelope and the alert, since LOG_FORMAT=text writes only the message.
         logger.critical(
-            "dead letter not written: consumer %s lost event %s",
+            "dead letter not written (alert dead_letter_lost): consumer %s lost event %s, envelope %s",
             name,
             envelope.get("id"),
+            envelope,
             exc_info=True,
             extra={"alert": "dead_letter_lost", "consumer": name, "envelope": envelope},
         )
@@ -211,7 +223,12 @@ def describe(error: BaseException) -> str:
 
 
 def park(name: str, envelope: dict, *, error: str, attempts: int) -> None:
-    """Park a delivery in dead_letter, once: a repeated delivery finds the open one."""
+    """Park a delivery in dead_letter, unless it has an open letter already.
+
+    A repeated delivery finds the open letter and adds none. The check and the insert are two
+    statements, so two deliveries parking at the same moment can each add one; replay_dead_letters
+    (issue 0063) resolves every open letter of a delivery at once, so the spare costs one alert.
+    """
     event_id = envelope["id"]
     if DeadLetter.objects.filter(consumer=name, event_id=event_id, resolved_at__isnull=True).exists():
         return

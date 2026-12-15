@@ -8,8 +8,13 @@ another's (issue 0062):
 - **A subscriber that doesn't** gets a dead letter at once, with attempts 0, and an alert; its
   handler is never called. An event is never dropped silently.
 - **A type with no subscriber** is only counted: a debug log line, until metrics exist (issue 0043).
-- **Repeated safely.** Dispatch is retried when the database or the broker fails; a consumer sent
-  an event twice handles it once (its inbox), and a dead letter is written once.
+- **A send that fails is retried, to that consumer only.** Dispatch tries each consumer's send (or
+  dead letter) on its own; a failure doesn't stop the rest. Dispatch then retries, naming only the
+  consumers it couldn't reach, up to MAX_RETRIES times. When it has no retry left, or the broker
+  refuses the retry, it parks the event for each of them (attempts 0), so a replay can still deliver
+  it: the relay has marked the event published and won't send it again.
+- **Repeated safely.** A consumer sent an event twice handles it once (its inbox), and a repeated
+  dead letter finds the open one.
 
 The relay sends each event on the queue QUEUE_BY_TYPE names for its short type, or on
 DEFAULT_QUEUE. The worker registers this module through the Celery app's include list
@@ -18,11 +23,10 @@ DEFAULT_QUEUE. The worker registers this module through the Celery app's include
 
 import logging
 
-from django.db import DatabaseError
-from kombu.exceptions import OperationalError as BrokerError
+from celery.exceptions import Retry
 
 from building_blocks.messaging import registry
-from building_blocks.messaging.consumer import consumer_task, park
+from building_blocks.messaging.consumer import backoff, consumer_task, describe, park, park_or_log
 from building_blocks.messaging.events import parse_type
 from building_blocks.messaging.outbox import is_canonical_uuid
 from building_blocks.tasks import DEFAULT_QUEUE, QUEUE_TIME_LIMITS, mu_task
@@ -43,17 +47,19 @@ def queue_for(event_type: str) -> str:
     return queue
 
 
-@mu_task(DEFAULT_QUEUE, idempotent=True, name=TASK_NAME, autoretry_for=(DatabaseError, BrokerError))
-def dispatch(envelope: dict) -> None:
+@mu_task(DEFAULT_QUEUE, idempotent=True, name=TASK_NAME, bind=True)
+def dispatch(self, envelope: dict, consumers: list[str] | None = None) -> None:
     """Send one event to each consumer of its type that accepts its version; park it for the rest.
 
-    Retried when the database or the broker fails: a consumer sent the event twice handles it once
-    (its inbox), and a dead letter is written once (park)."""
+    ``consumers`` is set on a retry: the consumers the last attempt couldn't reach, the only ones
+    tried again."""
     event_type, version = parse_type(envelope["type"])
     if not is_canonical_uuid(envelope.get("id")):
         raise ValueError(f"the envelope's id must be a lowercase, hyphenated UUID, not {envelope.get('id')!r}")
     subscribed = registry.subscriptions(event_type)
-    if not subscribed:
+    if consumers is not None:
+        subscribed = [subscription for subscription in subscribed if subscription.consumer in consumers]
+    elif not subscribed:
         logger.debug(
             "no consumer for %s v%s: event %s",
             event_type,
@@ -62,14 +68,62 @@ def dispatch(envelope: dict) -> None:
             extra={"event_type": event_type, "event_version": version, "event_id": envelope["id"]},
         )
         return
+    unsent = {}
     for subscription in subscribed:
-        if version in subscription.accepts:
-            consumer_task(subscription.consumer).apply_async(args=[envelope])
-        else:
-            accepted = ", ".join(f"v{v}" for v in sorted(subscription.accepts))
-            park(
-                subscription.consumer,
+        try:
+            _send(subscription, envelope, event_type, version)
+        except Exception as error:
+            unsent[subscription.consumer] = error
+    if unsent:
+        _retry_or_park(self, envelope, unsent)
+
+
+def _send(subscription: registry.Subscription, envelope: dict, event_type: str, version: int) -> None:
+    """The envelope to the consumer's task, or a dead letter if the consumer doesn't take its version."""
+    if version in subscription.accepts:
+        consumer_task(subscription.consumer).apply_async(args=[envelope])
+        return
+    accepted = ", ".join(f"v{v}" for v in sorted(subscription.accepts))
+    park(
+        subscription.consumer,
+        envelope,
+        error=f"{subscription.consumer} takes {event_type} {accepted}, not v{version}.",
+        attempts=0,
+    )
+
+
+def _retry_or_park(task, envelope: dict, unsent: dict[str, Exception]) -> None:
+    """Retry dispatch for the consumers it couldn't reach; park the event for them if it can't."""
+    attempt, attempts = task.request.retries + 1, task.max_retries + 1
+    for name, error in unsent.items():
+        logger.warning(
+            "dispatch couldn't send event %s to %s (attempt %s of %s): %r",
+            envelope["id"],
+            name,
+            attempt,
+            attempts,
+            error,
+            extra={"consumer": name, "event_id": envelope["id"], "attempt": attempt},
+        )
+    if attempt < attempts:
+        try:
+            raise task.retry(args=[envelope], kwargs={"consumers": sorted(unsent)}, countdown=backoff(attempt - 1))
+        except Retry:
+            raise
+        except Exception as refused:
+            why = f"the broker refused its retry: {refused!r}"
+    else:
+        why = f"it failed {attempt} times"
+    failure = None
+    for name, error in unsent.items():
+        try:
+            park_or_log(
+                name,
                 envelope,
-                error=f"{subscription.consumer} takes {event_type} {accepted}, not v{version}.",
+                error=f"Dispatch couldn't send the event to {name}: {why}.\n{describe(error)}",
                 attempts=0,
             )
+        except Exception as lost:
+            failure = failure or lost
+    if failure is not None:
+        raise failure

@@ -309,8 +309,10 @@ def test_a_dead_letter_that_cant_be_written_leaves_a_critical_log_line_with_the_
 
     assert result.failed()
     (line,) = [record for record in caplog.records if record.levelno == logging.CRITICAL]
-    assert (
-        line.getMessage() == f"dead letter not written: consumer consumer_probe.always_fails lost event {event['id']}"
+    # The message alone carries it all, since LOG_FORMAT=text writes only the message.
+    assert line.getMessage() == (
+        "dead letter not written (alert dead_letter_lost): consumer consumer_probe.always_fails lost event"
+        f" {event['id']}, envelope {event}"
     )
     assert (line.alert, line.envelope) == ("dead_letter_lost", event)
 
