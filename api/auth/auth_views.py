@@ -3,6 +3,7 @@ import requests
 from rest_framework.views import APIView
 
 from utils.response import CustomResponse
+from utils.exception import hidden_error
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiResponse
 from rest_framework import serializers as s
 
@@ -40,7 +41,7 @@ def _forward_to_auth(path, payload, failure_message, success_message=None):
     except requests.exceptions.RequestException as e:
         # Includes a body that is not JSON (requests' JSONDecodeError).
         return CustomResponse(
-            general_message=f"Authentication server error: {str(e)}"
+            general_message=hidden_error("auth_proxy", "Authentication server error. Please try again.")
         ).get_failure_response()
     except ValueError:
         return CustomResponse(general_message=failure_message).get_failure_response()

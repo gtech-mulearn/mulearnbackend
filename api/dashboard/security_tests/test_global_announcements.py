@@ -188,8 +188,9 @@ def test_capability_is_checked_before_any_write(world, view_cls, body, _type, mo
     def broken(type):
         raise RuntimeError("dynamic access unavailable")
     monkeypatch.setattr("utils.permission.get_dynamic_access", broken)
-    with pytest.raises(RuntimeError):
-        call(view_cls, auth=token(), data=body)
+    response = call(view_cls, auth=token(), data=body)
+    assert response.status_code == 500
+    assert "dynamic access" not in str(response.data)
     assert world.created == []
     world.dispatch.assert_not_called()
 
@@ -333,8 +334,8 @@ def test_bulk_capability_failure_writes_nothing(world, monkeypatch):
     def broken(type):
         raise RuntimeError("dynamic access unavailable")
     monkeypatch.setattr("utils.permission.get_dynamic_access", broken)
-    with pytest.raises(RuntimeError):
-        bulk(token(), SMT_ROW)
+    response = bulk(token(), SMT_ROW)
+    assert response.status_code == 500
     assert world.created == []
     world.dispatch.assert_not_called()
 

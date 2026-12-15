@@ -16,6 +16,7 @@ from rest_framework.permissions import BasePermission
 
 from mulearnbackend.settings import SECRET_KEY
 from utils.permission import (
+    token_error_message,
     _decoded_payload,
     _payload_cache_get,
     _payload_cache_set,
@@ -114,29 +115,14 @@ class LaunchpadJWTUtils:
             check_token_family(payload, "launchpad")
 
             return None, payload
-        except jwt.exceptions.InvalidSignatureError as e:
-            raise UnauthorizedAccessException(
-                {
-                    "hasError": True,
-                    "message": {"general": [str(e)]},
-                    "statusCode": 1000,
-                }
-            ) from e
-        except jwt.exceptions.DecodeError as e:
-            raise UnauthorizedAccessException(
-                {
-                    "hasError": True,
-                    "message": {"general": [str(e)]},
-                    "statusCode": 1000,
-                }
-            ) from e
         except AuthenticationFailed as e:
             raise UnauthorizedAccessException(str(e)) from e
         except Exception as e:
+            # Our own text or a generic one, never a library's (P1.4).
             raise UnauthorizedAccessException(
                 {
                     "hasError": True,
-                    "message": {"general": [str(e)]},
+                    "message": {"general": [token_error_message(e)]},
                     "statusCode": 1000,
                 }
             ) from e
