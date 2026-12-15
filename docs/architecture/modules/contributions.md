@@ -1,6 +1,6 @@
 # `contributions`
 
-**Status:** the module exists (issue 0081) with its models and no commands yet; nothing writes through it. Its tables are still written by the legacy code listed below, through the legacy `db/` app's models.
+**Status:** the module exists (issue 0081) with its models, the submission rules (issues 0082, 0083) and the command that classifies existing karma rows (issue 0093). It has no public commands yet, so nothing else writes through it. Its tables are still written by the legacy code listed below, through the legacy `db/` app's models.
 
 ## Models
 
@@ -64,6 +64,15 @@ stateDiagram-v2
 - **Nobody decides their own submission**, whatever their roles (`contributions.self_approval_not_allowed`).
 - **A rejection is final.** Generations count awards, so a rejection leaves the generation where it was, and an approval delayed past a rejection couldn't be told from a change of mind. Undoing a rejection would need its own transition, such as an admin reopening the submission.
 - **A peer approval** only advises the appraiser, and only before the appraiser decides.
+
+## Classifying the existing rows
+
+`manage.py contributions_classify` (issue 0093) gives each `karma_activity_log` row that has no `source` its `source`, `source_ref`, `status` and `award_generation`: the first step of the backfill (issue 0094). `domain/legacy.py` holds the mapping and `services/classify.py` the batches.
+
+- **Reference.** A row the Discord bot recorded is `discord` / `discord:<message id>`. Every other row is `legacy` / `kal:<id>`, the key issue 0095's `add_karma` gives it in the ledger. `task_message_id` counts as a message only when it is a Discord snowflake. `add_karma` writes `none`, learning circles write `AUTO_APPROVED`, intern karma writes the intern task's id, and the bot's retired flagging karma wrote `fl-<message id>`.
+- **Status.** The legacy flags are tri-state, and only TRUE is a decision. `appraiser_approved` TRUE is `approved` (generation 1), or `rejected` when the karma is negative: that is the bot's negative-karma penalty, which awarded nothing and is never reopened. Otherwise the row waits: `peer_approved` after a peer's approval, else `submitted`. A peer's red flag (`peer_approved` FALSE) can be taken off, and the moderators' dashboard counts `appraiser_approved` FALSE as pending, so FALSE waits too.
+- **Collisions are reported, never written.** `(source, source_ref)` is UNIQUE, and one Discord message has several rows when the bot records a skip-level submission (a row per task) or recorded the message twice. All of a colliding message's rows stay unclassified, and the report groups them by kind.
+- **A dry run by default** (`--no-dry-run` writes). Rows are read in id order, `--batch` at a time (5,000; at most 10,000). Each batch is one transaction that locks its rows and commits before the next, and each prints the id to resume after (`--after-id`). A classified row is never changed again, because from then on the state machine owns it, so a second run writes nothing.
 
 ## Public API (public.py)
 
@@ -133,3 +142,4 @@ DTOs and events are defined in `contracts.py`.
 
 - How existing negative wallets are represented in opening balances (decided before issue 0094 runs on production).
 - The Discord submission key: message id + action + actor is the proposal; confirm it before the bot switches.
+- The rows of a skip-level submission share one message, so `discord:<message id>` can't key them one by one: the classifier leaves them unclassified (issue 0093), and the backfill counts their karma in the opening entry. Decide their key, and the key of a skip-level submission made through `record_submission`, before the bot switches.
