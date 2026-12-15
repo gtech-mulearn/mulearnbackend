@@ -350,6 +350,8 @@ def cache_view_response(key, timeout: int):
 
                     cached = {**cached, "requestId": current_request_id()}
                 return Response(data=cached, status=200)
+            # A miss builds the response every caller shares: finish it (issue 0033).
+            request_deadline.run_to_end()
             response = view_method(view, request, *args, **kwargs)
             if getattr(response, "status_code", None) == 200 and hasattr(response, "data"):
                 try:
@@ -652,6 +654,10 @@ def external_json_request(method, url, service_name, **kwargs):
     if reads_only:
         # A read: in a request that can be stopped, no longer than the time left (issue 0033).
         kwargs["timeout"] = request_deadline.read_timeout(kwargs["timeout"])
+    else:
+        # The other service may act on it: from here the request runs to the end, never stopped
+        # with that service's work done and this one's not.
+        request_deadline.changed_something()
     try:
         response = requests.request(method, url, **kwargs)
         payload = response.json()

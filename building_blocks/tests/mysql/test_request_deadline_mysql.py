@@ -60,6 +60,29 @@ def test_mysql_stops_a_select_that_runs_past_the_deadline():
     assert stopped(response)
 
 
+@pytest.mark.parametrize(
+    "sql",
+    [
+        f"{SLOW_SELECT} UNION ALL SELECT 1",
+        f"({SLOW_SELECT}) UNION ALL (SELECT 1)",
+        f"(({SLOW_SELECT}))",
+    ],
+    ids=["union", "union-in-parentheses", "nested-parentheses"],
+)
+def test_mysql_stops_a_union_or_parenthesised_select_too(sql):
+    """Each is a read: it gets the time left and is stopped, never taken for a change and run on."""
+
+    def view(request):
+        run_sql(sql)
+        return HttpResponse("finished")
+
+    started = time.monotonic()
+    response = middleware(view)(make())
+
+    assert time.monotonic() - started < 1.8
+    assert stopped(response)
+
+
 def test_the_same_select_runs_to_the_end_outside_a_request():
     assert run_sql(SLOW_SELECT) == ((0,), (0,))
 

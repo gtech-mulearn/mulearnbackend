@@ -174,6 +174,12 @@ def test_a_long_admin_path_has_29_seconds(path):
         ("SELECT 1", "SELECT /*+ MAX_EXECUTION_TIME(2500) */ 1"),
         ("select id from user", "select /*+ MAX_EXECUTION_TIME(2500) */ id from user"),
         ("\n  SELECT `user`.`id` FROM `user`", "\n  SELECT /*+ MAX_EXECUTION_TIME(2500) */ `user`.`id` FROM `user`"),
+        # Django's combined queries on MySQL: one hint after the first SELECT holds the statement.
+        (
+            "(SELECT a FROM t) UNION ALL (SELECT a FROM u)",
+            "(SELECT /*+ MAX_EXECUTION_TIME(2500) */ a FROM t) UNION ALL (SELECT a FROM u)",
+        ),
+        ("( ( SELECT 1) UNION (SELECT 2))", "( ( SELECT /*+ MAX_EXECUTION_TIME(2500) */ 1) UNION (SELECT 2))"),
     ],
 )
 def test_a_select_gets_the_time_left(sql, expected):
@@ -263,6 +269,8 @@ def test_outside_a_request_nothing_is_changed_or_stopped(clock):
         "ROLLBACK TO SAVEPOINT s1",
         "EXPLAIN SELECT 1",
         "DESCRIBE t",
+        "(SELECT a FROM t) UNION ALL (SELECT a FROM u)",
+        " ((SELECT 1))",
     ],
 )
 def test_statements_that_change_nothing_leave_the_request_stoppable(clock, sql):
@@ -284,6 +292,7 @@ def test_statements_that_change_nothing_leave_the_request_stoppable(clock, sql):
         ("CREATE TEMPORARY TABLE t (a INT)", False),
         ("LOCK TABLES t WRITE", False),
         ("/* a comment first */ SELECT 1", False),
+        ("(INSERT INTO t (a) VALUES (1))", False),
         ("SELECT 1", True),
     ],
 )
@@ -387,6 +396,26 @@ def test_other_database_errors_pass_through(clock):
         DeadlineWrapper("mysql")(gone, "SELECT 1", None, False, ready())
 
     assert raised.value.args[0] == 2006
+
+
+def test_run_to_end_lets_a_read_finish_as_a_change_does(clock):
+    sent = []
+    with budget(clock, -5) as state:
+        request_deadline.run_to_end()
+        DeadlineWrapper("mysql")(recording_execute(sent), "SELECT 1", None, False, ready())
+
+        assert time_to_stop() is None
+        assert read_timeout(10) == 10
+        raise_if_out_of_time()
+
+    assert state.changed is True
+    assert sent == ["SELECT 1"]
+
+
+def test_outside_a_request_run_to_end_does_nothing(clock):
+    request_deadline.run_to_end()
+
+    assert remaining() is None
 
 
 def test_the_stop_is_not_an_exception_so_except_exception_cant_catch_it():
@@ -495,8 +524,11 @@ def test_outside_a_request_a_failed_call_is_the_views_to_handle(clock):
         ("t=soon", 0),
         ("t=nan", 0),
         ("t=inf", 0),
+        ("t=-inf", 0),
         (f"t={WALL + 30:.3f}", 0),
-        (f"t={WALL - 61:.3f}", 0),
+        # However long ago: gunicorn still runs a request it took from its queue after nginx gave up.
+        (f"t={WALL - 61:.3f}", 61),
+        (f"t={WALL - 3600:.3f}", 3600),
     ],
 )
 def test_queued_seconds_come_from_nginxs_header(clock, header, queued):
@@ -626,7 +658,7 @@ def test_time_spent_waiting_before_django_counts(clock):
 
 @db
 @pytest.mark.parametrize("method", ["get", "post", "delete"])
-@pytest.mark.parametrize("waited", [DEADLINE_SECONDS, 12])
+@pytest.mark.parametrize("waited", [DEADLINE_SECONDS, 12, 75, 600])
 def test_a_request_that_waited_past_its_deadline_is_refused_before_it_starts(clock, caplog, method, waited):
     """nginx has given up on it, so running even a write now would only overlap the client's retry."""
     ran = []

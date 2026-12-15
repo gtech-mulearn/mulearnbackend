@@ -6,8 +6,10 @@ two lists and every timeout aligned). The app stops a request a second earlier w
 is safe, so a request whose answer nobody will receive doesn't keep holding a thread and the
 database.
 
-The deadline counts from when nginx received the request. nginx sends that time in
-X-Request-Start, so the time a request waits for a free gunicorn thread counts too.
+The deadline counts from when nginx passed the request on to gunicorn, once it had read the
+request's body: the moment nginx's own read limit starts. nginx sends that time in
+X-Request-Start, so the time a request waits for a free gunicorn thread counts too, however long
+that is. nginx and the app must share a clock (the same host, or NTP).
 
 What is stopped, and what never is:
 - **A request whose time ran out before it started is refused, whatever its method.** It waited
@@ -18,8 +20,13 @@ What is stopped, and what never is:
   SELECT there (error 3024). A SELECT due after the deadline isn't sent.
 - **Once a request changes something, it runs to the end.** Stopping it between two changes would
   leave half its work behind. A change is any SQL statement other than SELECT, SHOW, SET, EXPLAIN,
-  DESCRIBE and the savepoint statements, and any building_blocks.http call other than GET, HEAD
-  and OPTIONS.
+  DESCRIBE and the savepoint statements, any building_blocks.http call other than GET, HEAD and
+  OPTIONS, external_json_request's POST, and any other outbound call marked with
+  changed_something().
+- **A read that fills a shared cache runs to the end too** (run_to_end()). Stopped at 9 s every
+  time, a slow build would never fill its cache, and every request after it would be stopped as
+  well; let it finish, and the next caller is fast. The leaderboard, the landing stats, the
+  rankings and the other shared caches call it on a miss, before they build.
 - **POST, PUT, PATCH and DELETE requests are never stopped once started.** Many of them call
   another service before their first write here: the auth server at sign-up, KKEM, Discord. They
   call it with `requests` directly, where no hook can see the call. Stopping them could leave this
@@ -54,6 +61,7 @@ deadline: their time limits are in building_blocks/tasks.py.
 """
 
 import logging
+import math
 import re
 import time
 from contextlib import ExitStack
@@ -100,18 +108,17 @@ _ADMIN_PATH = re.compile("|".join(f"(?:{pattern})" for pattern in ADMIN_PATHS))
 
 # Requests that only read, so they can be stopped until they change something.
 STOPPABLE_METHODS = frozenset({"GET", "HEAD"})
-# nginx sets X-Request-Start to "t=<seconds since the epoch, to the millisecond>". A time further
-# back than this, or in the future, is ignored.
-MAX_QUEUE_SECONDS = 60
 
 # MySQL's error for a statement stopped by MAX_EXECUTION_TIME (ER_QUERY_TIMEOUT).
 QUERY_TIMEOUT = 3024
-# A statement that reads only: the hint goes right after its first keyword.
-_SELECT = re.compile(r"^(\s*SELECT)\b", re.IGNORECASE)
+# A statement that reads only: the hint goes right after its first SELECT. On MySQL, Django writes
+# a combined query as "(SELECT ...) UNION ALL (SELECT ...)", and a hint after the first SELECT
+# holds the whole statement to it.
+_SELECT = re.compile(r"^(\s*(?:\(\s*)*SELECT)\b", re.IGNORECASE)
 # Statements that change nothing. Every other statement counts as a change, including ones this
 # module doesn't know (CALL, WITH ... UPDATE): when in doubt, let the request finish.
 _CHANGES_NOTHING = re.compile(
-    r"^\s*(SELECT|SHOW|SET|EXPLAIN|DESCRIBE|DESC|SAVEPOINT|RELEASE\s+SAVEPOINT|ROLLBACK\s+TO)\b",
+    r"^\s*(?:\(\s*)*(SELECT|SHOW|SET|EXPLAIN|DESCRIBE|DESC|SAVEPOINT|RELEASE\s+SAVEPOINT|ROLLBACK\s+TO)\b",
     re.IGNORECASE,
 )
 
@@ -148,14 +155,20 @@ def deadline_for(path: str) -> int:
 
 
 def queued_seconds(request) -> float:
-    """How long ago nginx received ``request``, from X-Request-Start; 0 without a usable value."""
+    """How long ago nginx passed ``request`` on, from X-Request-Start; 0 without a usable value.
+
+    However long ago that was: gunicorn still runs a request it took from its queue long after nginx
+    gave up on it, and such a request must be refused, a POST above all. A time in the future, or
+    one that isn't a number, is ignored. nginx always sets the header, so a client can't send one
+    of its own.
+    """
     raw = request.META.get("HTTP_X_REQUEST_START", "")
     try:
         received = float(raw.removeprefix("t="))
     except ValueError:
         return 0.0
     queued = time.time() - received
-    return queued if 0 <= queued <= MAX_QUEUE_SECONDS else 0.0
+    return queued if math.isfinite(queued) and queued >= 0 else 0.0
 
 
 def remaining() -> float | None:
@@ -173,10 +186,24 @@ def time_to_stop() -> float | None:
 
 
 def changed_something() -> None:
-    """Record that this request has changed something: from now on it runs to the end."""
+    """Record that this request has changed something: from now on it runs to the end.
+
+    Call it before an outbound call that may change something in another service and that
+    building_blocks.http doesn't make, such as a POST with `requests` from a GET view.
+    """
     budget = _budget.get()
     if budget is not None:
         budget.changed = True
+
+
+def run_to_end() -> None:
+    """Let this request run to the end, as a change does: it is about to fill a shared cache.
+
+    Call it on a cache miss, before the build. Stopped at the deadline, a slow build would never be
+    cached, and every later request would build and be stopped too; finished, it serves the next
+    callers. nginx still answers 504 at its limit.
+    """
+    changed_something()
 
 
 def raise_if_out_of_time(*, pass_through: bool = False) -> None:

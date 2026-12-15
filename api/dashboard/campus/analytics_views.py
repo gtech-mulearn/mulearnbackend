@@ -1,5 +1,6 @@
 from rest_framework.views import APIView
 from rest_framework import status
+from building_blocks import request_deadline
 from utils.response import CustomResponse
 from utils.permission import CustomizePermission
 from utils.types import RoleType
@@ -52,6 +53,8 @@ class CampusKarmaTrendAPI(APIView):
         
         if cached_data:
             return CustomResponse(response=cached_data).get_success_response()
+        # Cached for the campus's staff: finish it even past the request's deadline (issue 0033).
+        request_deadline.run_to_end()
             
         start_date = DateTimeUtils.get_current_utc_time() - timedelta(days=days)
         
@@ -112,6 +115,8 @@ class CampusGrowthAPI(APIView):
         cached_data = cache.get(cache_key)
         if cached_data:
             return CustomResponse(response=cached_data).get_success_response()
+        # Cached for the campus's staff: finish it even past the request's deadline (issue 0033).
+        request_deadline.run_to_end()
         
         # True rolling 30-day windows so the "period: 30d" label is accurate
         # regardless of what day of the month it is (a calendar-month-to-date

@@ -130,8 +130,11 @@ def test_every_timeout_nests_inside_the_next():
     admin = seconds(directive(location("@admin"), "proxy_read_timeout"))
     other = seconds(directive(location("/"), "proxy_read_timeout"))
     uploads = seconds(directive(location("= /api/v1/muComics/chapters/upload-url/"), "proxy_read_timeout"))
+    health = seconds(directive(location("/healthz/"), "proxy_read_timeout"))
 
-    assert (app, admin, other, uploads) == (10, 30, 10, 10)
+    # Every location that isn't an admin path waits as long as /api/, so the app's 9 s deadline,
+    # which applies to every path but the admin ones, always ends first.
+    assert (app, admin, other, uploads, health) == (10, 30, 10, 10, 10)
     assert request_deadline.DEADLINE_SECONDS < app
     assert request_deadline.ADMIN_DEADLINE_SECONDS < admin
     assert admin < LOAD_BALANCER_IDLE_SECONDS
@@ -287,7 +290,7 @@ def test_each_nginx_error_page_is_the_apps_envelope_readable_cross_origin(status
     }
 
 
-def test_nginx_tells_the_app_when_it_received_the_request():
+def test_nginx_tells_the_app_when_it_passed_the_request_on():
     """The app's deadline counts from then, including the wait for a gunicorn thread."""
     assert 'proxy_set_header X-Request-Start "t=${msec}"' in server_block()
 

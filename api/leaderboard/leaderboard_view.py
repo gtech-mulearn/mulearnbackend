@@ -18,6 +18,7 @@ import json
 import logging
 import time
 from django.core.cache import cache
+from building_blocks import request_deadline
 from building_blocks.cache import state
 from mu_celery.leaderboard_cron import _build_students_leaderboard, STUDENTS_ALL_KEY, TTL
 
@@ -75,7 +76,9 @@ def get_or_rebuild_leaderboard(cache_key, builder_fn, timeout=TTL):
             if cached:
                 return json.loads(cached)
 
-            # Only a single worker executes the DB query
+            # Only a single worker executes the DB query, and finishes it even past the request's
+            # deadline: stopped, the board would never be cached (issue 0033).
+            request_deadline.run_to_end()
             data = builder_fn()
             safe_cache_set(cache_key, json.dumps(data), timeout=timeout)
             return data

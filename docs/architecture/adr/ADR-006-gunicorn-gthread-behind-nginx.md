@@ -50,6 +50,12 @@ nginx waits on admin paths, so a stop could cut an admin write nginx still waite
 `max_requests` 2000 with jitter, a 10 MB body limit (media goes direct to object storage; 21 MB on
 the muComics chapter upload, which takes 20 MB PDFs), and Django upload memory limits of 5 MB and
 2.5 MB. nginx answers its own 502, 504 and 413 with the JSON error envelope and CORS headers.
+`/healthz/` waits 10 s in nginx, like the other non-admin paths.
+
+**Health probes share the request queue.** A probe through nginx waits for a free gunicorn thread
+like any request, so on a node whose threads are all busy `/healthz/ready` answers late or not at
+all. Set the load balancer to mark a node unhealthy only after several failed probes in a row,
+or a burst of slow requests takes busy nodes out one after another.
 
 **Drain order on deploy:** drain flag → readiness returns 503 → the balancer deregisters the
 node → SIGTERM → graceful exit.

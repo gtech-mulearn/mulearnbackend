@@ -9,7 +9,7 @@
 #     headers and the request id;
 #   - bodies over 10 MB are refused, except up to 21 MB on the muComics chapter upload;
 #   - /healthz/live answers at once;
-#   - the request id, the client address and nginx's receive time are forwarded, a malformed
+#   - the request id, the client address and the time nginx passed the request on are forwarded, a malformed
 #     request id is replaced, and a caller's X-Forwarded-Ssl and X-Forwarded-Protocol are not.
 #
 #   scripts/check_nginx.sh
@@ -87,10 +87,10 @@ python3 - "$forwarded" <<'EOF' || failed=1
 import json, re, sys, time
 headers = json.loads(sys.argv[1])
 problems = []
-# nginx's own receive time replaces the caller's "t=1"; the stub answered 12 s after receiving it.
+# nginx's own time replaces the caller's "t=1"; the stub answered 12 s after receiving the request.
 start = re.fullmatch(r"t=(\d+\.\d{3})", headers.get("X-Request-Start") or "")
 if not start or not 0 <= time.time() - float(start.group(1)) <= 60:
-    problems.append(f"X-Request-Start is {headers.get('X-Request-Start')!r}, not nginx's receive time")
+    problems.append(f"X-Request-Start is {headers.get('X-Request-Start')!r}, not nginx's own time")
 if headers.get("X-Request-Id") != "check-0033-admin":
     problems.append(f"X-Request-Id is {headers.get('X-Request-Id')!r}, not the caller's")
 if headers.get("X-Forwarded-For") != "203.0.113.7, 127.0.0.1":
@@ -103,7 +103,7 @@ for name in ("X-Forwarded-Ssl", "X-Forwarded-Protocol"):
 for problem in problems:
     print(f"FAILED: {problem}", file=sys.stderr)
 if not problems:
-    print("ok: the request id, the client address chain, the scheme and nginx's receive time are forwarded; the caller's other scheme headers aren't")
+    print("ok: the request id, the client address chain, the scheme and nginx's time are forwarded; the caller's other scheme headers aren't")
 sys.exit(1 if problems else 0)
 EOF
 

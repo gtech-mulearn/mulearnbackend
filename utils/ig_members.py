@@ -34,6 +34,8 @@ import secrets
 from django.core.cache import cache
 from django.db import transaction
 
+from building_blocks import request_deadline
+
 # A member is an active LEARNER link. Leaving only sets is_active=False and
 # rejoining reactivates the same row, so inactive rows must not be counted;
 # mentor/lead links are not members.
@@ -90,6 +92,8 @@ def cached_ig_list(base_key, build, ttl):
     except Exception:
         return build()
     if data is None:
+        # Every caller shares the list: finish it even past the request's deadline (issue 0033).
+        request_deadline.run_to_end()
         data = build()
         try:
             cache.set(key, data, ttl)

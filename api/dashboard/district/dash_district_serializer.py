@@ -3,6 +3,8 @@ from datetime import timedelta
 from django.db.models import Count, Sum
 from rest_framework import serializers
 
+from building_blocks import request_deadline
+
 from db.organization import UserOrganizationLink, Organization
 from db.task import KarmaActivityLog, Level
 from db.user import User
@@ -45,6 +47,8 @@ class DistrictDetailsSerializer(serializers.ModelSerializer):
         except Exception:
             ranking = None
         if ranking is None:
+            # Every caller shares the ranking: finish it even past the request's deadline (issue 0033).
+            request_deadline.run_to_end()
             org_karma_dict = (
                 UserOrganizationLink.objects.filter(
                     org__org_type=OrganizationType.COLLEGE.value)

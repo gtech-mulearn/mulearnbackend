@@ -7,6 +7,7 @@ from django.db.models import F, Sum, Q, Case, When, Value, CharField, Exists, Ou
 from rest_framework import serializers
 from rest_framework.serializers import ModelSerializer
 from api.leaderboard.boards import student_profile_rank
+from building_blocks import request_deadline
 from db.task import UserIgLvlLink
 from db.organization import UserOrganizationLink, District
 from db.task import (
@@ -155,6 +156,8 @@ def get_active_user_count():
     except Exception:
         count = None
     if count is None:
+        # Every profile shares the count: finish it even past the request's deadline (issue 0033).
+        request_deadline.run_to_end()
         count = User.objects.all().count()
         try:
             cache.set(ACTIVE_USER_COUNT_CACHE_KEY, count, ACTIVE_USER_COUNT_CACHE_TTL)

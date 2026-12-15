@@ -185,6 +185,51 @@ def test_external_json_request_keeps_a_posts_timeout(inside):
     assert call.call_args.kwargs["timeout"] == EXTERNAL_REQUEST_TIMEOUT
 
 
+def stop_time_at_the_call(*args, **kwargs):
+    """A requests call that records whether the request could still be stopped when it was made."""
+    stop_time_at_the_call.seen = request_deadline.time_to_stop()
+    return answer({"ok": 1})
+
+
+def test_external_json_request_runs_a_post_to_the_end_from_before_it_is_sent(inside):
+    """The other service may act on a POST: the request must not be stopped after it, in a GET view too."""
+    inside(3)
+    with mock.patch.object(utils.requests, "request", side_effect=stop_time_at_the_call):
+        external_json_request("post", "https://partner.invalid", "Partner")
+
+    assert stop_time_at_the_call.seen is None
+    assert request_deadline.time_to_stop() is None
+
+
+def test_external_json_request_leaves_a_get_stoppable(inside):
+    inside(3)
+    with mock.patch.object(utils.requests, "request", side_effect=stop_time_at_the_call):
+        external_json_request("get", "https://partner.invalid", "Partner")
+
+    assert stop_time_at_the_call.seen is not None
+
+
+def test_the_discord_code_exchange_runs_to_the_end_from_before_it_is_sent(inside, monkeypatch):
+    """The code works once: a GET stopped after Discord used it could never connect the account."""
+    from api.register import register_views
+
+    monkeypatch.setattr(register_views.JWTUtils, "is_jwt_authenticated", staticmethod(lambda request: True))
+    monkeypatch.setattr(register_views.JWTUtils, "fetch_user_id", staticmethod(lambda request: "u1"))
+    inside(3)
+    request = RequestFactory().get("/api/v1/register/connect-discord/", {"code": "once"})
+    seen = []
+
+    def exchange(*args, **kwargs):
+        seen.append(request_deadline.time_to_stop())
+        return answer({"error": "invalid_grant"}, status=400)
+
+    with mock.patch.object(register_views.requests, "post", side_effect=exchange):
+        response = register_views.ConnectDiscordAPI().get(request)
+
+    assert seen == [None]
+    assert "Failed to get access token" in response.data["message"]["general"][0]
+
+
 def test_external_json_request_with_no_time_left_stops_the_request(inside):
     inside(0)
     with mock.patch.object(utils.requests, "request") as call, pytest.raises(RequestStopped):
