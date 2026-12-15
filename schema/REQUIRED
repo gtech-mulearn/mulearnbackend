@@ -18,3 +18,5 @@
 20261215-0648-alter-1-91-schema-catch-up
 # feature_flag and feature_flag_change, the feature flag store (building_blocks/flags.py, issue 0074).
 20261215-1326-feature-flag-tables
+# service_client, the internal API's machine callers (building_blocks/auth, issue 0090).
+20261215-1342-service-client-table

@@ -3914,3 +3914,22 @@ CREATE TABLE IF NOT EXISTS `feature_flag_change` (
   PRIMARY KEY (`id`),
   KEY `idx_feature_flag_change_key` (`flag_key`, `changed_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS `service_client` (
+  `id` VARCHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `name` VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `secret_hash` VARCHAR(255) NOT NULL,
+  `previous_secret_hash` VARCHAR(255) NULL DEFAULT NULL,
+  `previous_valid_until` DATETIME(6) NULL DEFAULT NULL,
+  `scopes` JSON NOT NULL,
+  `act_as` JSON NOT NULL,
+  `quota_per_minute` INT NOT NULL DEFAULT 600,
+  `active` TINYINT(1) NOT NULL DEFAULT 1,
+  `created_at` DATETIME(6) NOT NULL,
+  `updated_at` DATETIME(6) NOT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_service_client_name` (`name`),
+  CONSTRAINT `chk_service_client_quota` CHECK ((`quota_per_minute` > 0)),
+  CONSTRAINT `chk_service_client_scopes` CHECK ((json_type(`scopes`) = 'ARRAY')),
+  CONSTRAINT `chk_service_client_act_as` CHECK ((json_type(`act_as`) = 'ARRAY'))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
