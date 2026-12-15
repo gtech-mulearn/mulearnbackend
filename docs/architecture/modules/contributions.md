@@ -1,6 +1,6 @@
 # `contributions`
 
-**Status:** the module exists (issue 0081) with its models, the submission rules (issues 0082, 0083) and the command that classifies existing karma rows (issue 0093). It has no public commands yet, so nothing else writes through it. Its tables are still written by the legacy code listed below, through the legacy `db/` app's models.
+**Status:** the module exists (issue 0081) with its models, the submission rules (issues 0082, 0083), the command that classifies existing karma rows (issue 0093), and its queries and the `contributions.appraise` policy (issue 0087). It has no public commands yet, so nothing else writes through it. Its tables are still written by the legacy code listed below, through the legacy `db/` app's models.
 
 ## Models
 
@@ -78,7 +78,7 @@ stateDiagram-v2
 
 | Commands | Queries |
 |---|---|
-| `record_submission(principal, task, source, source_ref, proof)` | `get_balance(user_id)` |
+| `record_submission(principal, task, source, source_ref, proof)` | `get_balance(user_id)`, `get_balances(user_ids)` |
 | `peer_approve(principal, submission_id)` | `ledger_balance(user_id)` |
 | `appraise(principal, submission_id, expected_generation)` | `list_entries(user_id, cursor, limit)` |
 | `reverse_award(principal, entry_id, reason)` | `appraisal_queue(principal, cursor, limit)` |
@@ -86,7 +86,12 @@ stateDiagram-v2
 | `adjust(principal, user_id, amount, reason)` | `task_id_for_hashtag(hashtag)` |
 | `award_direct(source, source_ref, user_id, amount)` (system sources) | |
 
-DTOs and events are defined in `contracts.py`.
+DTOs and events are defined in `contracts.py`. The queries exist (issue 0087, `selectors/`); the commands don't yet.
+
+- **Pages** hold 1 to 100 rows, keyset-paginated, and each query runs the same number of statements at any page size. A cursor is a public reference: `list_entries` pages by the last entry's `entry_uuid` (the row's number never leaves the module), and `appraisal_queue` by the last submission's id. An unknown cursor is refused (`validation_error`).
+- **`appraisal_queue`** lists `submitted` and `peer_approved` submissions oldest first, never the appraiser's own. Its scope is `contributions.appraise` (`policies.py`): a verified global Appraiser grant covers every submission, an interest-group one the submissions for its group's tasks. Each status is read on its own along `idx_karma_activity_log_status_created`, so MySQL stops at the page size instead of sorting every pending row.
+- **`get_balance`** reads `wallet.karma`; a user with no wallet has 0. **`ledger_balance`** sums the ledger, for reconciliation.
+- **`task_id_for_hashtag`** matches like the Discord bot does, regardless of case, among active tasks; an exact-case match wins, then the lowest id.
 
 ## Events
 

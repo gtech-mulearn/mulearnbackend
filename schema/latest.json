@@ -1,5 +1,5 @@
 {
- "source": {"file": "schema/latest.sql", "sha256": "7fafbe5e41a51d772ea215bcafc6de2ae00f75350693f115b6c2b8aa2811d803"},
+ "source": {"file": "schema/latest.sql", "sha256": "f2341d54763f79dda7d843fa56a5428dec856d6d96767a17438587c6546e91a6"},
  "tables": {
   "achievement": {
    "columns": {
@@ -2219,6 +2219,7 @@
     "fk_karma_activity_log_ref_mentor_reviewed_by": {"columns": ["mentor_reviewed_by"], "type": "BTREE", "unique": false},
     "fk_karma_activity_log_ref_updated_by": {"columns": ["updated_by"], "type": "BTREE", "unique": false},
     "idx_karma_activity_log_created": {"columns": ["created_at"], "type": "BTREE", "unique": false},
+    "idx_karma_activity_log_status_created": {"columns": ["status", "created_at"], "type": "BTREE", "unique": false},
     "idx_karma_activity_log_task_approved": {"columns": ["task_id", "appraiser_approved"], "type": "BTREE", "unique": false},
     "idx_karma_activity_log_task_message": {"columns": ["task_message_id"], "type": "BTREE", "unique": false},
     "idx_karma_activity_log_user_created": {"columns": ["user_id", "created_at"], "type": "BTREE", "unique": false},

@@ -1,4 +1,4 @@
-db-scripts commit: 61c192092fcd75355dbf1f8087ba966bb628568e
-commit date: 2026-12-15T03:52:04+05:30 (dev-architecture: db-scripts #113, schedule_run and karma_ledger_entry)
+db-scripts commit: 9c3c5ea3d653d222b15698826dfa0aec9d02a1d0
+commit date: 2026-12-15T06:32:48+05:30 (dev-architecture: db-scripts #114, the appraisal queue's index)
 copied: 2026-12-15
-source file: latest.sql (schema version 20261215-0352-karma-ledger-entry)
+source file: latest.sql (schema version 20261215-0632-karma-activity-log-status-index)

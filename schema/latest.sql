@@ -3801,3 +3801,12 @@ SET @sql = IF(
 PREPARE stmt FROM @sql;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
+
+SET @sql = IF(
+  (SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'karma_activity_log' AND INDEX_NAME = 'idx_karma_activity_log_status_created') = 0,
+  'ALTER TABLE `karma_activity_log` ADD INDEX `idx_karma_activity_log_status_created` (`status`, `created_at`), ALGORITHM=INPLACE, LOCK=NONE',
+  'SELECT ''idx_karma_activity_log_status_created already exists'' AS status'
+);
+PREPARE stmt FROM @sql;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;

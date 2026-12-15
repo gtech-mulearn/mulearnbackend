@@ -88,7 +88,7 @@ sequenceDiagram
 
 ## Example: a policy and its check
 
-Target code; none of it is in the repository yet.
+The policy is in `modules/contributions/policies.py` (issue 0087). The command is target code (issue 0085).
 
 ```python
 # modules/contributions/policies.py
