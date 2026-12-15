@@ -20,7 +20,8 @@ which alters are applied, and a test suite can't build a database.
 ## Decision
 
 1. **The applied-set model:**
-   - New alters are named `YYYYMMDD-HHMM-<slug>.sql`, a stable id.
+   - New alters are named `YYYYMMDD-HHMM-<slug>.sql`, a stable id. Replaced on 2026-12-15 by the
+     next number after `db-scripts` `main`; see the refinement below.
    - Each alter has a header: `-- id:`, `-- requires:`, `-- online:`, `-- owner:` and
      `-- expand-contract:`.
    - `dbmigrate` applies alters in id order, respecting `requires`, and records each id with its
@@ -63,6 +64,20 @@ which alters are applied, and a test suite can't build a database.
 - The migration ledger's id column is `VARCHAR(64)` `ascii_bin`, wide enough for timestamped ids, and is widened before the first baseline runs.
 - New alter ids form an explicit `requires:` chain.
 - A separate `/healthz/deps` endpoint reports dependency status to operators and requires a token header; `/healthz/ready` stays process-local.
+
+### Refinement (2026-12-15): numbered alters, not date names
+
+- Production's schema is `db-scripts` `main`, whose alters are numbered (`alter-1.0` to `alter-1.95`, and `latest.sql`'s
+  media tables as alter-1.96). The owner chose to keep that numbering instead of date names.
+- New alters take the next number, `alter-<major>.<minor>.sql` with a two-digit minor: after `alter-1.99` comes
+  `alter-2.00`, after `alter-2.99` comes `alter-3.00`. The lint refuses a gap, a number already taken on the base
+  branch, and a number below the base's newest.
+- Collisions stay caught: when two pull requests take the same number, the second fails the lint against the base and
+  moves to the next free number with `scripts/renumber_alter.py`.
+- The header, the `requires:` chain, the applied-set runner and `schema/REQUIRED` are unchanged. The version setting
+  stays for display; each new alter's guarded `UPDATE` sets its own number.
+- dev-architecture's date-named alters became `alter-1.97` to `alter-2.04` (`db-scripts` #121); the media tables got
+  their missing file as `alter-1.96`.
 
 ## Consequences
 

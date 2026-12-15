@@ -42,7 +42,7 @@ A maintainer with access to `db-scripts` refreshes it after alters merge there. 
 
 ## Required alters
 
-`REQUIRED` lists the ids of the `db-scripts` alters this code needs, one per line (`#` starts a comment). A PR whose code needs a new alter adds its id there, after the alter has merged in `db-scripts` and been vendored here (issue 0052).
+`REQUIRED` lists the ids of the `db-scripts` alters this code needs, one per line (`#` starts a comment). An id is the alter's file name without `.sql`, such as `alter-2.00`. A PR whose code needs a new alter adds its id there, after the alter has merged in `db-scripts` and been vendored here (issue 0052).
 
 - **The check.** `python manage.py schema_check` compares `REQUIRED` with the database's `schema_migration` table, where the `db-scripts` runner records every alter it applies (issue 0050). The compose entrypoints run it before the server starts. `python manage.py config_check --env-file <path> --schema` runs it in a deploy's pre-flight, against the database the process is configured for.
 - **`SCHEMA_CHECK`.**

@@ -1,5 +1,5 @@
 {
- "source": {"file": "schema/latest.sql", "sha256": "f9620cf1313cdd485a2941ed6562abed75d81581a9ff3411b5f9ae02a5d23609"},
+ "source": {"file": "schema/latest.sql", "sha256": "85017550b0182c0f61225424f992d30c5240fcd6affc7b05881f3e1d1da07899"},
  "tables": {
   "achievement": {
    "columns": {

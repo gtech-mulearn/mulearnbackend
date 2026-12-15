@@ -17,8 +17,8 @@ from building_blocks.health import schema
 from building_blocks.tests.test_config_check import env_file
 
 ROOT = Path(__file__).resolve().parents[2]
-APPLIED = "20261129-2201-messaging-tables"
-MISSING = "20261215-0352-karma-ledger-entry"
+APPLIED = "alter-1.98"
+MISSING = "alter-2.00"
 
 
 def a_required_file(tmp_path, text):
@@ -52,7 +52,9 @@ def test_required_ids_skip_blank_lines_and_comments(tmp_path):
     assert schema.required_ids(path) == [APPLIED, MISSING, "alter-1.95"]
 
 
-@pytest.mark.parametrize("line", ["20261215-0352", "2026-12-15-ledger", "20261215-0352-Ledger", "alter-1.95.sql", "x"])
+@pytest.mark.parametrize(
+    "line", ["20261215-0352-karma-ledger-entry", "alter-2.00.sql", "2.00", "alter-2", "Alter-2.00", "x"]
+)
 def test_a_line_that_isnt_an_alter_id_is_refused(tmp_path, line):
     with pytest.raises(ValueError, match=f"line 2: '{re.escape(line)}' isn't an alter id"):
         schema.required_ids(a_required_file(tmp_path, f"{APPLIED}\n{line}\n"))
@@ -63,14 +65,20 @@ def test_an_id_listed_twice_is_refused(tmp_path):
         schema.required_ids(a_required_file(tmp_path, f"{APPLIED}\n{MISSING}\n{APPLIED}\n"))
 
 
+def number(version):
+    """alter-2.00 or 2.00 as (2, 0): numbers, so the legacy alter-1.9 sorts before alter-1.10."""
+    major, minor = version.removeprefix("alter-").split(".")
+    return int(major), int(minor)
+
+
 def test_the_repositorys_required_file_names_only_vendored_alters():
-    """Every required stable id is in the vendored schema, so the MySQL tier tests with it."""
+    """Every required alter is in the vendored schema, so the MySQL tier tests with it."""
     ids = schema.required_ids(ROOT / "schema" / "REQUIRED")
-    vendored = re.search(r"schema version (\S+)\)", (ROOT / "schema" / "SOURCE").read_text(encoding="utf-8"))
+    vendored = re.search(r"schema version (\d+\.\d+)\)", (ROOT / "schema" / "SOURCE").read_text(encoding="utf-8"))
 
     assert ids
     assert vendored
-    newer = [alter_id for alter_id in ids if not alter_id.startswith("alter-") and alter_id > vendored.group(1)]
+    newer = [alter_id for alter_id in ids if number(alter_id) > number(vendored.group(1))]
     assert newer == [], f"schema/REQUIRED names alters newer than the vendored schema: {newer}"
 
 
