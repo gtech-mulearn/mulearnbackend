@@ -90,11 +90,10 @@ def _send(subscription: registry.Subscription, envelope: dict, event_type: str, 
     if version in subscription.accepts:
         consumer_task(subscription.consumer).apply_async(args=[envelope])
         return
-    accepted = ", ".join(f"v{v}" for v in sorted(subscription.accepts))
     park(
         subscription.consumer,
         envelope,
-        error=f"{subscription.consumer} takes {event_type} {accepted}, not v{version}.",
+        error=f"{subscription.consumer} takes {event_type} {subscription.versions}, not v{version}.",
         attempts=0,
     )
 

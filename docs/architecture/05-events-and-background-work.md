@@ -57,7 +57,7 @@ sequenceDiagram
 - **Retries and dead letters.** Failed handlers retry with jittered exponential backoff. After the last retry, the delivery is parked in `dead_letter` with the error, and an alert fires. `manage.py replay_dead_letters --consumer <name>` re-sends parked deliveries after a fix.
 - **Versions.** A consumer declares the versions it accepts. A delivery of any other version goes to a dead letter and raises an alert; it is never silently dropped. An event type with no subscriber yet is only counted.
 - **Ordering.** No ordering is guaranteed. Consumers tolerate reordering, using the state machine or "newest wins" by `time`. Per-aggregate ordering can be turned on later through the generated `relay_partition` column without a backfill.
-- **Retention.** Published outbox rows and inbox rows are kept 30 days.
+- **Retention.** Published outbox rows and inbox rows are kept 30 days, then purged daily (`manage.py purge_messaging`; an unpublished row is never purged). Dead letters are kept until a replay resolves them.
 
 Exactly-once delivery is not assumed anywhere. "Effectively once" comes from the inbox, the per-fact keys and the state machines.
 

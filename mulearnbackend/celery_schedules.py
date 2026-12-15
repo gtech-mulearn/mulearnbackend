@@ -94,6 +94,12 @@ SCHEDULES = {
         'task': 'mu_celery.media_cleanup.media_cleanup',
         'schedule': crontab(minute='*/30'),
     },
+    # 21:15 UTC = 02:45 IST: delete published outbox rows and inbox rows older than 30 days
+    # (issue 0063). It starts no batch after 20 minutes, so it is done before the reconcile.
+    'messaging-purge-daily': {
+        'task': 'building_blocks.messaging.purge_daily',
+        'schedule': crontab(hour=21, minute=15),
+    },
     # 21:45 UTC = 03:15 IST: every wallet against its ledger sum (issue 0100). Read-only.
     'contributions-reconcile-nightly': {
         'task': 'contributions.reconcile_nightly',

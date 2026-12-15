@@ -24,6 +24,9 @@ take effect once:
   parked in dead_letter with the whole envelope and the last error, and logged as an alert. So is
   a delivery whose retry the broker refuses: acknowledged as failed, it would be lost. If even the
   dead letter can't be written, a critical log line carries the envelope.
+- **A replay** (replay.py, manage.py replay_dead_letters) is a delivery sent with replay=True. Once
+  the event is handled, or found handled already, every open letter of that delivery is resolved.
+  One that fails again is parked again: its open letter takes the new error.
 - **Handlers are plain functions.** An async or generator function is refused: called like a
   function, it would return without running, and the delivery would be recorded as handled.
 - **The envelope's correlationid** is the request id while the handler runs, so its log lines and
@@ -100,8 +103,8 @@ def consumer(name: str, queue: str, external: bool = False):
         handle = _handled_outside(name, handler) if external else _handled_inside(name, handler)
         soft, hard = QUEUE_TIME_LIMITS[queue]
 
-        def deliver(task, envelope: dict) -> str:
-            return _deliver(task, name, handle, envelope)
+        def deliver(task, envelope: dict, replay: bool = False) -> str:
+            return _deliver(task, name, handle, envelope, replay=replay)
 
         deliver.__name__ = deliver.__qualname__ = handler.__name__
         deliver.__module__, deliver.__doc__ = handler.__module__, handler.__doc__
@@ -121,10 +124,15 @@ def consumer(name: str, queue: str, external: bool = False):
     return decorate
 
 
-def _deliver(task, name: str, handle, envelope: dict) -> str:
+def _deliver(task, name: str, handle, envelope: dict, *, replay: bool = False) -> str:
     with _correlated(envelope):
         try:
-            return "handled" if handle(envelope) else "duplicate"
+            outcome = "handled" if handle(envelope) else "duplicate"
+            if replay:
+                # After the handler's commit: if this fails, the retry finds the event in the inbox
+                # and resolves then.
+                resolve(name, envelope["id"])
+            return outcome
         except Exception as error:
             attempt = task.request.retries + 1
             if attempt >= ATTEMPTS:
@@ -223,32 +231,53 @@ def describe(error: BaseException) -> str:
 
 
 def park(name: str, envelope: dict, *, error: str, attempts: int) -> None:
-    """Park a delivery in dead_letter, unless it has an open letter already.
+    """Park a delivery in dead_letter. A delivery with an open letter already updates that one.
 
-    A repeated delivery finds the open letter and adds none. The check and the insert are two
-    statements, so two deliveries parking at the same moment can each add one; replay_dead_letters
-    (issue 0063) resolves every open letter of a delivery at once, so the spare costs one alert.
+    A repeated delivery, or a replay that fails again, finds the open letter and gives it its own
+    error and attempts, so the letter shows the latest failure; created_at stays the first. The
+    check and the insert are two statements, so two deliveries parking at the same moment can each
+    add a letter; a replay resolves every open letter of a delivery at once (resolve), so the spare
+    costs one alert.
     """
     event_id = envelope["id"]
-    if DeadLetter.objects.filter(consumer=name, event_id=event_id, resolved_at__isnull=True).exists():
-        return
-    DeadLetter.objects.create(
-        consumer=name,
-        event_id=event_id,
-        envelope=envelope,
-        error=error[:MAX_ERROR],
-        attempts=attempts,
-        created_at=clock.now(),
+    error = error[:MAX_ERROR]
+    again = DeadLetter.objects.filter(consumer=name, event_id=event_id, resolved_at__isnull=True).update(
+        error=error, attempts=attempts
     )
+    if not again:
+        DeadLetter.objects.create(
+            consumer=name,
+            event_id=event_id,
+            envelope=envelope,
+            error=error,
+            attempts=attempts,
+            created_at=clock.now(),
+        )
     # The alert, until metrics exist (issue 0043): 11-reliability-and-observability.md counts dead letters.
     logger.error(
-        "dead letter: %s parked event %s (%s) after %s attempts",
+        "dead letter: %s parked event %s (%s) after %s attempts%s",
         name,
         event_id,
         envelope.get("type"),
         attempts,
+        " again" if again else "",
         extra={"alert": "dead_letter", "consumer": name, "event_id": event_id, "attempts": attempts},
     )
+
+
+def resolve(name: str, event_id: str) -> int:
+    """Resolve every open dead letter of a delivery its consumer has now handled; return how many."""
+    resolved = DeadLetter.objects.filter(consumer=name, event_id=event_id, resolved_at__isnull=True).update(
+        resolved_at=clock.now()
+    )
+    if resolved:
+        logger.info(
+            "dead letter resolved: %s handled event %s on replay",
+            name,
+            event_id,
+            extra={"consumer": name, "event_id": event_id, "resolved": resolved},
+        )
+    return resolved
 
 
 @contextmanager

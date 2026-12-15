@@ -138,12 +138,20 @@ def on_karma_awarded(envelope: dict) -> None:
 - **External consumers** (`external=True`: webhooks, partner calls) run outside any transaction, since a call can't be rolled back. The inbox row is written only after the handler succeeds, so a failure between the two calls the far end again; it de-duplicates on the event id.
 - **Retries.** A failed delivery is tried 8 times in all (`ATTEMPTS`), each after a random delay up to 2 × 2ⁿ s, at most 600 s. Then it is parked in `dead_letter` with the whole envelope and the last error, and an error log line with `alert: dead_letter` stands in for the alert until metrics exist (issue 0043).
   - A delivery whose retry the broker refuses is parked too; acknowledged as failed, it would be lost.
-  - A delivery repeated after it was parked finds the open dead letter and adds none. Two parking at the same moment can each add one (the check and the insert are two statements); a replay resolves both, so the spare costs one alert.
+  - A delivery repeated after it was parked, or a replay that fails again, finds the open dead letter and gives it its own error and attempts: the letter shows the latest failure, and the alert line says `again`. Two parking at the same moment can each add one (the check and the insert are two statements); a replay resolves both, so the spare costs one alert.
   - If even the dead letter can't be written, a critical line (`alert: dead_letter_lost`) carries the envelope in its message, so text logs keep it too.
 - **Handlers are plain functions.** `@consumer` refuses an async or generator function: called like a function, it would return without running, and the delivery would be recorded as handled.
 - **Context.** While the handler runs, the envelope's `correlationid` is the request id, so its log lines and the events it publishes carry it. A handler that publishes passes `causation_id=envelope["id"]`.
 - **Handlers are idempotent on their own key too.** A replay comes under the same event id, but the same fact can arrive under two ids ([05](../05-events-and-background-work.md#how-an-event-travels)).
-- **Not built yet:** replaying dead letters and purging old inbox rows (issue 0063).
+- **Replay** (issue 0063, `building_blocks/messaging/replay.py`). After a fix is deployed, `manage.py replay_dead_letters --consumer <name>` (or `--id <n>`, or `--all` after an outage; `--dry-run` to list) sends each open letter to its consumer again, oldest first, as a replay. The consumer takes it like any delivery, inbox and retries included:
+  - Handled, or found in the inbox already: every open letter of that delivery is resolved, after the handler's commit. If resolving fails, the retry finds the event in the inbox and resolves then.
+  - Failing again: parked again, and the letter stays open with the new error.
+  - A letter its consumer can't take now (no such consumer, no subscription to the type, or a version it doesn't take) is skipped and stays open. A letter the broker refuses stays open, and the command fails after sending the rest.
+  - The command first imports what a worker imports (`replay.load_consumers`): consumers live in the modules' `tasks.py`, which a `manage.py` process hasn't imported. It reads the letters open when it starts, 500 at a time, so a backlog needn't fit in memory; a letter parked meanwhile waits for the next run.
+- **Retention** (issue 0063, `building_blocks/messaging/retention.py`). Published outbox rows and inbox rows older than 30 days are deleted daily at 21:15 UTC on the `bulk` queue (`messaging-purge-daily`), and by hand with `manage.py purge_messaging [--dry-run]`:
+  - An outbox row is deleted only once published; an unpublished row never is, however old. An inbox row is deleted on `processed_at` alone.
+  - Each batch is one `DELETE … ORDER BY … LIMIT 5000` in autocommit, walking its index, with 0.5 s between batches; a purge inside a transaction is refused. The SQL names its condition itself: `inbox_record`'s key is `(consumer, event_id)`, but Django sees only `consumer`, so an ORM delete could take a consumer's young rows.
+  - The daily run starts no batch after 20 minutes, inside the queue's limit; the next run goes on. Dead letters are never purged.
 
 ## Cut-over steps
 
@@ -184,13 +192,14 @@ The foundation issues, in order:
 ## Tests this module needs
 
 - Unit tests for every package, with no database where possible.
-- The relay and consumers on the MySQL tier: two relays at once, redelivery, unknown versions, dead letters, replay.
+- The relay and consumers on the MySQL tier: two relays at once, redelivery, unknown versions, dead letters, replay, retention.
 - The `@command` guard raises when one module's command runs inside another's transaction.
 - Dry runs: on-commit callbacks dropped, the guard, no deadlock retry, refused inside a command (`building_blocks/tests/test_dry_run.py`); rows and outbox events never committed, locks held until the rollback (`building_blocks/tests/mysql/test_dry_run.py`); `X-Dry-Run` through a real internal route (`building_blocks/tests/mysql/test_service_clients.py`).
 - `RequestSerializer` ignores and logs unknown keys (`building_blocks/tests/test_request_serializer.py`).
 - The payload test rejects personal-looking event keys.
 - Flags: bucketing, the snapshot and the defaults with the store down (SQLite tier, store faked); audit rows, the transaction and two changes at once (`building_blocks/tests/mysql/test_flags_store.py`).
 - Consumers: the registry, `@consumer`'s rules and dispatch's fan-out (`building_blocks/tests/test_consumers.py`); redelivery, a delivery during the first, the work and the inbox row rolling back together, the module's command, retries, dead letters, a refused retry, unaccepted versions, external consumers and the correlation id (`building_blocks/tests/mysql/test_consumers.py`); every module an installed app, so a worker imports its `tasks.py` (`tests/architecture/test_task_routing.py`).
+- Replay and retention: which letters can be replayed, the commands' arguments, the daily purge's wiring (`building_blocks/tests/test_replay_and_purge.py`); a replayed letter run once and resolved, one handled meanwhile, two letters of one delivery, a replay failing again, a resolve that fails, external consumers, skipped letters, a dry run, `--id`, refused sends, batches and a letter parked meanwhile, the worker's modules imported first (`building_blocks/tests/mysql/test_dead_letter_replay.py`); that import in a fresh process (`building_blocks/tests/test_replay_and_purge.py`); what the purge keeps (unpublished, at and within the cutoff, young rows of a consumer with old ones), batches and pauses, the time budget, a dry run, transactions refused, each batch's index, the command and the daily task (`building_blocks/tests/mysql/test_messaging_purge.py`).
 - Outbox relay: the loop, backoff, lag and SIGTERM, the dispatch task, and a send to a broker that never answers (`building_blocks/tests/test_outbox_relay.py`); claim, send and mark, failures, stopping mid-pass or on a slow claim, a relay skipping another's claim, two relays at once and no lock held while sending (`building_blocks/tests/mysql/test_outbox_relay.py`).
 - Service clients: the internal views' access rule, refusals, counters and their fallback (`building_blocks/tests/test_service_clients.py`); hashed secrets, rotation, acting for a member, the limits through a real route and the command (`building_blocks/tests/mysql/test_service_clients.py`).
 
