@@ -144,7 +144,9 @@ def _result(row: KarmaActivityLogRow, *, created: bool) -> SubmissionResult:
 
 def _recorded(source: str, source_ref: str, *, lock: bool = False) -> KarmaActivityLogRow | None:
     """The submission a reference names, if one is recorded. A locking read sees the latest
-    committed row, which a plain read in a transaction whose snapshot is older doesn't."""
+    committed row at any isolation level. The backend runs READ COMMITTED (ADR-041), where a plain
+    read does too, but under REPEATABLE READ, the server's default, a plain read sees the
+    transaction's first snapshot."""
     rows = KarmaActivityLogRow.objects.filter(source=source, source_ref=source_ref)
     return (rows.select_for_update() if lock else rows).first()
 
@@ -207,8 +209,8 @@ def record_submission(
         with transaction.atomic():  # a savepoint: a lost race leaves the command's transaction usable
             row.save(force_insert=True)
     except IntegrityError:
-        # Another request recorded the reference after the read above: its row is committed, but
-        # this transaction's snapshot, taken by that read, can't see it.
+        # Another request recorded the reference after the read above, and its row is committed
+        # now: the insert waited for it. A locking read finds it at any isolation level.
         existing = _recorded(source, source_ref, lock=True)
         if existing is None:
             raise
@@ -474,8 +476,8 @@ def reverse_award(*, principal: Principal, entry_id: str, reason: str) -> Revers
     if wallet.user_id == principal.user_id:
         # Reversing a negative adjustment of one's own would be the self-adjustment adjust refuses.
         raise SelfAdjustmentNotAllowed()
-    # A locking read: this transaction's snapshot, taken by the entry read, may predate a reversal
-    # another admin committed while this one waited for the locks.
+    # A locking read, so a reversal another admin committed while this one waited for the locks is
+    # seen at any isolation level, not only READ COMMITTED (ADR-041).
     reversed_by = LedgerEntryRow.objects.select_for_update().filter(reverses_entry_id=entry.id).values_list("id")
     amount = reversal_amount(entry_type=entry.entry_type, amount=entry.amount, already_reversed=reversed_by.exists())
     if row is not None and entry.entry_type == EntryType.AWARD.value:

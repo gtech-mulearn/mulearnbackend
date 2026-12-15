@@ -160,7 +160,7 @@ DTOs and events are defined in `contracts.py`. The queries exist (issue 0087, `s
 ## Tests this module needs
 
 - Hypothesis property tests of the ledger rules: generations, reversals, penalties (issue 0083).
-- MySQL-tier concurrency tests: double appraisal, replayed reaction, a reversal before its award (issue 0088).
+- MySQL-tier concurrency tests (issue 0088, `tests/mysql/test_concurrency.py`): two appraisers at once, one Discord message recorded twice at once, an approval racing a reversal, a reversal before its award commits, two awards to one member at once, and one system award key for two members at once. Each runs 20 times; a barrier inside the commands proves each race overlaps.
 - Characterization tests for every legacy writer before it moves (issues 0095–0099).
 - The reconciliation report is empty for backend sources for 14 days before ledger writes go to 100%.
 
