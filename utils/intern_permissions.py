@@ -3,8 +3,9 @@ Team membership and scoping for the intern module.
 
 Rows in user_intern_team_link: one per stint in a team, never reopened.
 - join_date / end_date: the tenure, set by the Admin or Lead who adds the intern
-  (join_date can't be in the past). While the row is current, end_date is the
-  planned end; once ended (reassign or deactivation) it is the actual last day.
+  (join_date may be in the past; end_date can't be in the past or before join_date).
+  While the row is current, end_date is the planned end; once ended (reassign or
+  deactivation) it is the actual last day.
 - current (is_current=True): the person's team now.
     - ACTIVE or ON_LEAVE while today is inside the tenure;
     - before join_date: added but not started (no access yet);
@@ -141,14 +142,14 @@ def parse_date(value):
 
 
 def validate_tenure(join_date, end_date, today=None):
-    """join_date not in the past; end_date on or after join_date. Raises OnboardError."""
+    """join_date may be in the past; end_date not in the past and on or after join_date. Raises OnboardError."""
     today = today or ist_today()
     if not isinstance(join_date, date) or not isinstance(end_date, date):
         raise OnboardError("join_date and end_date are required (YYYY-MM-DD).")
-    if join_date < today:
-        raise OnboardError("join_date can't be in the past.")
     if end_date < join_date:
         raise OnboardError("end_date can't be before join_date.")
+    if end_date < today:
+        raise OnboardError("end_date can't be in the past.")
 
 
 def active_teams():
@@ -469,7 +470,7 @@ def onboard_intern(user, team, actor_id, make_lead=False, *, role, join_date, en
     Puts `user` into `team` as an intern (and Lead when make_lead) with the tenure
     join_date..end_date. Call inside transaction.atomic().
 
-    - `team` inactive, or bad dates (join_date in the past, end before join): refused.
+    - `team` inactive, or bad dates (end_date in the past or before join_date): refused.
     - No current row (new, or deactivated earlier): a new current ACTIVE row.
     - Current row with an intern role: refused (already an intern, not started yet,
       or tenure ended: extend it or deactivate them first).
