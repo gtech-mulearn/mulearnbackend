@@ -2,9 +2,9 @@
 
 schema/REQUIRED lists the ids of the db-scripts alters this code needs. The applied-set runner
 (db-scripts issue 0050) records every alter it applies in schema_migration, keyed by its id;
-missing_schema_ids() reads that table and returns the required ids it doesn't hold. Until the
-runner exists the table doesn't either, and nothing can be checked: the result is empty and a
-warning is logged.
+missing_schema_ids() reads that table and returns the required ids it doesn't hold. The runner
+(db-scripts scripts/dbmigrate.py) creates the table the first time it runs on a database; until
+then nothing can be checked: the result is empty and a warning is logged.
 
 SCHEMA_CHECK decides what a missing id does. With warn (the default until the runner is on
 production, issue 0051) it is only logged, and nothing about the check can stop the server. With

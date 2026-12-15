@@ -48,5 +48,5 @@ A maintainer with access to `db-scripts` refreshes it after alters merge there. 
 - **`SCHEMA_CHECK`.**
   - `warn` (the default) logs the missing ids, and the server starts anyway. Nothing about the check can stop the server in this mode: a database without `schema_migration`, a database that can't be read, even a broken `REQUIRED`, is only logged.
   - `enforce` refuses to start, naming the missing ids, unless it's shown that every required alter is applied. A database without `schema_migration`, or one that can't be read, fails too.
-- **Until the runner exists** no database has `schema_migration`, so nothing can be checked, and the check logs a warning saying so. `enforce` is for after the runner records applied alters on production (issue 0051).
+- **Before the runner first runs on a database**, the database has no `schema_migration`, so nothing can be checked, and the check logs a warning saying so. The runner is `scripts/dbmigrate.py` in `db-scripts`: on a database that already has alters, `baseline` records them first (issue 0051), then `apply` runs the rest. `enforce` is for after production is baselined.
 - **Not readiness.** `/healthz/ready` doesn't check the schema, and no `AppConfig.ready()` queries the database ([ADR-048](../docs/architecture/adr/ADR-048-typed-configuration.md)).
