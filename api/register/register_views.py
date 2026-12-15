@@ -16,6 +16,7 @@ from utils.permission import CustomizePermission, JWTUtils, request_has_capabili
 from decouple import config
 import requests
 from mu_celery.task import onboard_user
+from building_blocks.tasks import safe_enqueue, send_on_commit
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiResponse
 from rest_framework import serializers as s
 
@@ -69,7 +70,8 @@ class ConnectDiscordAPI(APIView):
                 general_message="Failed to get access token"
             ).get_failure_response()
         access_token = token_response.json().get("access_token")
-        onboard_user.delay(access_token, user_id)
+        # Never stored: the outbox would keep the user's Discord access token (issue 0070).
+        send_on_commit(onboard_user, access_token, user_id)
         return CustomResponse(
             general_message="You will be added to the discord server soon"
         ).get_success_response()
@@ -452,7 +454,8 @@ class RegisterDataAPI(APIView):
 
         response_data = serializers.UserDetailSerializer(user, many=False).data
 
-        send_email.delay(
+        safe_enqueue(
+            send_email,
             response_data,
             "YOUR TICKET TO µFAM IS HERE!",
             ["user_registration.html"],

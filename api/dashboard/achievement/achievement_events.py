@@ -13,6 +13,8 @@ from datetime import datetime, date
 from django.db import transaction
 import logging
 
+from building_blocks.tasks import safe_enqueue
+
 logger = logging.getLogger(__name__)
 
 
@@ -73,8 +75,8 @@ class AchievementEventProducer:
                     created_at=datetime.now(),
                 )
 
-                # Queue for async processing
-                process_achievement_event.delay(str(event.id))
+                # Sent once the event commits, so the task finds it (issue 0070).
+                safe_enqueue(process_achievement_event, str(event.id))
 
                 logger.info(
                     f"Achievement event emitted: {event_type} for user {user_id}"

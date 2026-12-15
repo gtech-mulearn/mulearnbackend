@@ -12,6 +12,7 @@ from api.notification.audience import Audience, AudienceResolver, AudienceSpec
 from api.notification.audit import AuditSpec
 from api.notification.templates import render_template
 from api.notification.types import TYPE_META, NotificationType
+from building_blocks.tasks import safe_enqueue
 
 logger = logging.getLogger(__name__)
 
@@ -333,7 +334,8 @@ class NotificationService:
             text = render_template(notif_type, "PUSH", context) or rendered
             from mu_celery.push_tasks import send_activity_push
 
-            send_activity_push.delay(
+            safe_enqueue(
+                send_activity_push,
                 notif_type,
                 category,
                 [str(uid) for uid in recipient_ids],
@@ -344,7 +346,8 @@ class NotificationService:
                 {
                     "type": notif_type,
                     "entity_type": entity_type or "",
-                    "entity_id": entity_id or "",
+                    # A string, as FCM sends every data value; a caller may pass a UUID.
+                    "entity_id": str(entity_id or ""),
                     "redirect_url": redirect_url or "",
                 },
                 variant=text.get("variant"),

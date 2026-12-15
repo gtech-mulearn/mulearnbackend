@@ -33,7 +33,9 @@ settings.py passes to the broker. The guard reads it from the Celery app's confi
 
 Legacy tasks are sent with safe_enqueue(task, *args, **kwargs), never .delay() (issue 0069,
 ADR-041): it sends once the transaction commits, and keeps the task in the outbox if the broker is
-down, so a committed request never turns into an error.
+down, so a committed request never turns into an error. A task whose arguments must never be
+written down, such as an access token, is sent with send_on_commit instead (issue 0070): the same
+timing, but a refused send raises, as .delay() did, and nothing is stored.
 
 Workers running MuTasks should use worker_prefetch_multiplier=1 (Celery's advice with acks_late):
 prefetched messages are delivered, so they count against the visibility timeout while they wait
@@ -222,18 +224,43 @@ def safe_enqueue(task, *args, **kwargs) -> None:
       would reach the task as a string. Anything else raises TypeError here, at the call. The
       arguments are copied at the call, so changing them before the commit changes nothing.
     """
+    args, kwargs = _plain_copy("safe_enqueue", task, args, kwargs)
+    _after_commit(lambda: _send_or_store(task, args, kwargs))
+
+
+def send_on_commit(task, *args, **kwargs) -> None:
+    """Send a task once the current transaction commits, or at once outside one, and never store
+    its arguments (issue 0070). For arguments that must not be written down, such as an access token.
+
+    As safe_enqueue: a rollback sends nothing, the send is bounded (a hung broker fails it within
+    about 8.5 s), and the arguments must be plain JSON and are copied at the call. Unlike it, a
+    refused send isn't kept in the outbox: this raises the broker's error, as .delay() did, and the
+    task is lost. After a commit it raises from the block that committed, and Django then skips that
+    transaction's later on_commit callbacks.
+    """
+    args, kwargs = _plain_copy("send_on_commit", task, args, kwargs)
+    _after_commit(lambda: _send(task, args, kwargs))
+
+
+def _plain_copy(caller: str, task, args: tuple, kwargs: dict) -> tuple[list, dict]:
+    """A copy of the arguments; TypeError, naming the caller and the task, if they aren't plain JSON."""
     for where, value in (("args", args), ("kwargs", kwargs)):
         problem = _not_plain_json(value, where)
         if problem is not None:
             raise TypeError(
-                f"safe_enqueue({task.name}): {problem}, which isn't plain JSON. Pass str(...) for an id, "
+                f"{caller}({task.name}): {problem}, which isn't plain JSON. Pass str(...) for an id, "
                 ".isoformat() for a time."
             )
-    args, kwargs = json.loads(json.dumps([list(args), kwargs]))
+    copied_args, copied_kwargs = json.loads(json.dumps([list(args), kwargs]))
+    return copied_args, copied_kwargs
+
+
+def _after_commit(send) -> None:
+    """Call send once the current transaction commits, or now outside one."""
     if transaction.get_connection().in_atomic_block:
-        transaction.on_commit(lambda: _send_or_store(task, args, kwargs))
+        transaction.on_commit(send)
     else:
-        _send_or_store(task, args, kwargs)
+        send()
 
 
 def _not_plain_json(value, where: str) -> str | None:
@@ -259,12 +286,18 @@ def _not_plain_json(value, where: str) -> str | None:
     return f"{where} is a {type(value).__name__}"
 
 
-def _send_or_store(task, args: list, kwargs: dict) -> None:
+def _send(task, args: list, kwargs: dict) -> None:
     # Imported here: settings import this module before the apps, and so the outbox's models, load.
-    from building_blocks.messaging import enqueue, relay
+    from building_blocks.messaging import relay
+
+    relay.send_bounded(task, args=args, kwargs=kwargs)
+
+
+def _send_or_store(task, args: list, kwargs: dict) -> None:
+    from building_blocks.messaging import enqueue
 
     try:
-        relay.send_bounded(task, args=args, kwargs=kwargs)
+        _send(task, args, kwargs)
         return
     except Exception as error:
         refused = error

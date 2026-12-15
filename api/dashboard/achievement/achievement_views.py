@@ -18,6 +18,7 @@ from api.dashboard.achievement import achievement_serializer
 from db.achievement import Achievement, AchievementRule, UserAchievementsLog, AchievementAuditLog
 from db.task import Level
 from db.user import User
+from building_blocks.tasks import safe_enqueue
 from mu_celery.achievement_tasks import bulk_check_and_issue_achievements
 from utils.permission import (
     BackendApiKeyPermission,
@@ -1327,7 +1328,8 @@ class BulkClaimTaskAchievementAPIView(APIView):
                 return CustomResponse(
                     general_message="Invalid date range: date_from cannot be after date_to."
                 ).get_failure_response()
-            bulk_check_and_issue_achievements.delay(
+            safe_enqueue(
+                bulk_check_and_issue_achievements,
                 date_from_str=date_from_str,
                 date_to_str=date_to_str,
                 performed_by_id=None,

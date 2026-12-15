@@ -1,5 +1,5 @@
 """safe_enqueue on MySQL (issue 0069): after commit, never on rollback, and the outbox when the
-broker is down.
+broker is down. send_on_commit (issue 0070): after commit, never on rollback, and never the outbox.
 
 The transaction tests run inside the test's transaction and run its on_commit callbacks
 (django_capture_on_commit_callbacks). The outbox tests commit for real, so they are
@@ -19,7 +19,7 @@ from kombu.exceptions import OperationalError as BrokerError
 from building_blocks.messaging import dispatch as dispatch_module
 from building_blocks.messaging import enqueue, outbox, relay
 from building_blocks.messaging.models import DeadLetter, OutboxEvent
-from building_blocks.tasks import mu_task, safe_enqueue
+from building_blocks.tasks import mu_task, safe_enqueue, send_on_commit
 
 pytestmark = [pytest.mark.mysql, pytest.mark.django_db]
 COMMITTED = pytest.mark.django_db(transaction=True, available_apps=["building_blocks"])
@@ -126,6 +126,23 @@ def test_when_the_outbox_insert_fails_too_the_call_raises_and_logs_the_task_lost
     )
 
 
+def test_send_on_commit_sends_once_after_commit_and_nothing_on_rollback(broker, django_capture_on_commit_callbacks):
+    with django_capture_on_commit_callbacks(execute=True) as callbacks:
+        with pytest.raises(RuntimeError), transaction.atomic():
+            send_on_commit(record, "rolled-back")
+            raise RuntimeError("the request failed")
+    assert callbacks == []
+
+    token = ["a-token"]
+    with django_capture_on_commit_callbacks(execute=True):
+        with transaction.atomic():
+            send_on_commit(record, token, "u-1")
+            token.append("changed")
+            assert broker.sent == []
+
+    assert broker.sent == [([["a-token"], "u-1"], {})]
+
+
 # ── the outbox ──────────────────────────────────────────────────────────────
 
 
@@ -150,6 +167,16 @@ def test_a_task_the_broker_refuses_at_commit_goes_in_the_outbox_and_the_relay_se
     assert broker.sent == [(["u-1", 2], {"flag": True})]
     row.refresh_from_db()
     assert row.published_at is not None
+
+
+@COMMITTED
+def test_send_on_commit_raises_a_refusal_at_commit_from_the_committing_block_and_stores_nothing(broker, empty_outbox):
+    broker.refuse = 1
+    with pytest.raises(BrokerError, match="the broker is down"), transaction.atomic():
+        send_on_commit(record, "a-token", "u-1")
+
+    # The outbox started empty (empty_outbox) and nothing was written to it.
+    assert OutboxEvent.objects.count() == 0 and broker.sent == []
 
 
 @COMMITTED
