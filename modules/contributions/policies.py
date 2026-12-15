@@ -6,6 +6,7 @@ from building_blocks.authz.core import GLOBAL_SCOPE, IG_SCOPE, MEMBER, Principal
 
 APPRAISER = "Appraiser"  # the role's title (utils.types.RoleType.APPRAISER)
 ADMINS = "Admins"  # utils.types.RoleType.ADMIN
+DISCORD_MODERATOR = "Discord Moderator"  # utils.types.RoleType.DISCORD_MANAGER
 
 
 @policy("contributions.record_submission")
@@ -31,6 +32,18 @@ def can_appraise(grant, submission) -> bool:
 @policy("contributions.reverse")
 def can_reverse(grant, entry=None) -> bool:
     """Only an admin reverses an award or an adjustment: a global Admins grant."""
+    return grant.role == ADMINS and grant.scope_type == GLOBAL_SCOPE
+
+
+@policy("contributions.penalize")
+def can_penalize(grant, member=None) -> bool:
+    """A Discord Moderator or an admin penalises a member: a global grant of either."""
+    return grant.role in (DISCORD_MODERATOR, ADMINS) and grant.scope_type == GLOBAL_SCOPE
+
+
+@policy("contributions.adjust")
+def can_adjust(grant, member=None) -> bool:
+    """Only an admin corrects a balance: a global Admins grant. The command refuses their own."""
     return grant.role == ADMINS and grant.scope_type == GLOBAL_SCOPE
 
 

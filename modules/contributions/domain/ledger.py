@@ -80,10 +80,16 @@ def penalty_amount(amount: int) -> int:
     return -_positive(amount)
 
 
-def adjustment_amount(*, balance: int, delta: int) -> int:
-    """An adjustment by ``delta``. Refused if it is negative and would take ``balance`` below zero."""
+def adjustment_delta(delta: int) -> int:
+    """An adjustment's ``delta``: a whole amount other than zero, before the balance is known."""
     if _whole(delta) == 0:
         raise InvalidAmount("An adjustment must change the balance.")
+    return delta
+
+
+def adjustment_amount(*, balance: int, delta: int) -> int:
+    """An adjustment by ``delta``. Refused if it is negative and would take ``balance`` below zero."""
+    adjustment_delta(delta)
     if delta < 0 and balance + delta < 0:
         raise AdjustmentBelowZero()
     return delta

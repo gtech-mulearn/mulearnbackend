@@ -7,13 +7,11 @@ import datetime
 import uuid
 
 import pytest
-from django.conf import settings
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 
 from building_blocks import clock
-from building_blocks.authz.core import GLOBAL_SCOPE, IG_SCOPE, Grant, NotAllowed, Principal, load_grants
-from building_blocks.messaging.models import OutboxEvent
+from building_blocks.authz.core import IG_SCOPE, NotAllowed, Principal, load_grants
 from modules.contributions import public
 from modules.contributions.contracts import AwardResult, EntryResult
 from modules.contributions.data.models import KarmaActivityLogRow, LedgerEntryRow, WalletRow
@@ -26,6 +24,7 @@ from modules.contributions.domain.errors import (
     InvalidSourceRef,
     InvalidTransition,
     NotReversible,
+    SelfAdjustmentNotAllowed,
     SelfApprovalNotAllowed,
     SourceRefTaken,
     StaleGeneration,
@@ -33,62 +32,11 @@ from modules.contributions.domain.errors import (
     WalletMissing,
 )
 from modules.contributions.policies import ADMINS, APPRAISER
+from modules.contributions.tests.services.support import a_user, audit, balance, entries, events, holding, insert
 
 pytestmark = [pytest.mark.mysql, pytest.mark.django_db]
 
-ADMIN = settings.SYSTEM_ADMIN_ID  # the seeded user
 DAY = datetime.timedelta(days=1)
-
-
-def insert(table, **values):
-    columns = ", ".join(f"`{column}`" for column in values)
-    marks = ", ".join(["%s"] * len(values))
-    with connection.cursor() as cursor:
-        cursor.execute(f"INSERT INTO `{table}` ({columns}) VALUES ({marks})", list(values.values()))
-
-
-def audit():
-    now = clock.now()
-    return {"updated_by": ADMIN, "updated_at": now, "created_by": ADMIN, "created_at": now}
-
-
-def a_user():
-    user_id = str(uuid.uuid4())
-    insert(
-        "user",
-        id=user_id,
-        muid=f"probe-{user_id[:8]}@mulearn",
-        full_name="Probe",
-        email=f"probe-{user_id[:8]}@example.com",
-        created_at=clock.now(),
-    )
-    return user_id
-
-
-def holding(role, scope_type=GLOBAL_SCOPE, scope_id=""):
-    """A principal with one verified grant besides the member grant every active user holds."""
-    user_id = a_user()
-    return Principal(user_id, (*load_grants(user_id), Grant(role, scope_type, scope_id, "verified")))
-
-
-@pytest.fixture
-def wallets():
-    """Opens wallets, and checks each against the ledger when the test ends."""
-    opened = []
-
-    def open_wallet(user_id, karma=0):
-        insert(
-            "wallet", id=str(uuid.uuid4()), user_id=user_id, karma=karma, karma_last_updated_at=clock.now(), **audit()
-        )
-        opened.append(user_id)
-
-    yield open_wallet
-    for user_id in opened:
-        assert balance(user_id) == public.ledger_balance(user_id), f"wallet {user_id} drifted from its ledger"
-
-
-def balance(user_id):
-    return WalletRow.objects.get(user_id=user_id).karma
 
 
 @pytest.fixture
@@ -156,14 +104,6 @@ def stored(submission_id):
     return KarmaActivityLogRow.objects.get(id=submission_id)
 
 
-def entries(user_id):
-    return list(LedgerEntryRow.objects.filter(user_id=user_id).order_by("id"))
-
-
-def events(subject):
-    return list(OutboxEvent.objects.filter(subject=subject).order_by("id").values_list("type", "envelope"))
-
-
 def set_flag(submission_id, value):
     KarmaActivityLogRow.objects.filter(id=submission_id).update(appraiser_approved=value)
 
@@ -211,7 +151,10 @@ def test_an_approval_awards_the_tasks_karma_once(world):
     assert envelope["data"] == {
         "user_id": learner,
         "amount": 200,
+        "entry_id": entry.entry_uuid,
         "period": entry.period,
+        "org_id": None,
+        "ig_id": world["groups"][0],
         "submission_id": submission_id,
     }
 
@@ -442,7 +385,10 @@ def test_an_admin_reverses_an_award(world):
     assert envelope["data"] == {
         "user_id": learner,
         "amount": -200,
+        "entry_id": reversal.entry_uuid,
         "period": original.period,
+        "org_id": None,
+        "ig_id": world["groups"][0],
         "reversed_entry_id": award.entry_id,
         "submission_id": submission_id,
     }
@@ -516,6 +462,19 @@ def test_a_reversal_needs_a_reason(world, reason):
 
     with pytest.raises(InvalidReason):
         reverse(world, award.entry_id, reason=reason)
+
+
+def test_nobody_reverses_an_entry_on_their_own_account(world, wallets):
+    # Else an admin could undo a negative adjustment of their own: the self-adjustment adjust refuses.
+    admin = world["admin"]
+    wallets(admin.user_id)
+    # Recorded under another spelling of the admin's id, which the wallet's collation matches.
+    award = public.award_direct(source="voucher", source_ref="voucher:own", user_id=admin.user_id.upper(), amount=10)
+
+    with pytest.raises(SelfAdjustmentNotAllowed):
+        reverse(world, award.entry_id)
+
+    assert balance(admin.user_id) == 10
 
 
 def test_an_unknown_entry_is_refused(world):

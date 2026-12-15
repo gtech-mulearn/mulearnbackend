@@ -27,6 +27,7 @@ submission whose ``status`` says it waits but whose appraiser_approved is TRUE h
 the bot, so no command decides it again (decision of 2026-12-15).
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from django.core.exceptions import ValidationError
@@ -38,11 +39,14 @@ from building_blocks import clock
 from building_blocks.authz.core import NotAllowed, Principal, require
 from building_blocks.ids import uuid7_str
 from building_blocks.messaging import outbox
+from building_blocks.messaging.events import IntegrationEvent
 from building_blocks.persistence.command import command
 from modules.contributions.contracts import (
     AwardResult,
     EntryResult,
+    KarmaAdjusted,
     KarmaAwarded,
+    KarmaPenalized,
     KarmaReversed,
     ReversalResult,
     SubmissionApproved,
@@ -62,6 +66,7 @@ from modules.contributions.domain.errors import (
     InvalidReason,
     InvalidSourceRef,
     InvalidTransition,
+    SelfAdjustmentNotAllowed,
     SourceRefTaken,
     SubmissionNotFound,
     TaskNotAvailable,
@@ -78,7 +83,15 @@ from modules.contributions.domain.keys import (
     generation_of,
     reversal_key,
 )
-from modules.contributions.domain.ledger import EntryType, approval_amount, award_amount, reversal_amount
+from modules.contributions.domain.ledger import (
+    EntryType,
+    adjustment_amount,
+    adjustment_delta,
+    approval_amount,
+    award_amount,
+    penalty_amount,
+    reversal_amount,
+)
 from modules.contributions.policies import appraiser_scope
 
 OWNER = "contributions"
@@ -286,8 +299,11 @@ def _reason(reason: str | None, *, required: bool) -> str | None:
 
 
 def _locked_wallet(user_id: str) -> WalletRow:
-    """The member's wallet, locked: every balance change in this module happens under it."""
-    wallet = WalletRow.objects.select_for_update().filter(user_id=user_id).only("id").first()
+    """The member's wallet, locked: every balance change in this module happens under it.
+
+    wallet.user_id folds case and accents, so the user id given may be another spelling of the
+    one stored. Compare and store ``wallet.user_id``, never the id given."""
+    wallet = WalletRow.objects.select_for_update().filter(user_id=user_id).only("id", "karma", "user_id").first()
     if wallet is None:
         raise WalletMissing()
     return wallet
@@ -295,6 +311,20 @@ def _locked_wallet(user_id: str) -> WalletRow:
 
 def _move_balance(wallet: WalletRow, amount: int, now) -> None:
     WalletRow.objects.filter(id=wallet.id).update(karma=F("karma") + amount, karma_last_updated_at=now, updated_at=now)
+
+
+def _entry_facts(entry: LedgerEntryRow) -> dict:
+    """The fields every ledger event carries (contracts.py), and its subject, from its entry."""
+    return {
+        "aggregate_type": "karma_entry",
+        "aggregate_id": entry.entry_uuid,
+        "user_id": entry.user_id,
+        "amount": entry.amount,
+        "entry_id": entry.entry_uuid,
+        "period": entry.period,
+        "org_id": entry.org_id,
+        "ig_id": entry.ig_id,
+    }
 
 
 def _award_entry(row: KarmaActivityLogRow) -> LedgerEntryRow | None:
@@ -418,16 +448,7 @@ def appraise(
             amount=award,
         )
     )
-    outbox.publish(
-        KarmaAwarded(
-            aggregate_type="karma_entry",
-            aggregate_id=entry.entry_uuid,
-            user_id=row.user_id,
-            amount=award,
-            period=entry.period,
-            submission_id=row.id,
-        )
-    )
+    outbox.publish(KarmaAwarded(**_entry_facts(entry), submission_id=row.id))
     return _appraisal(row, entry, created=True)
 
 
@@ -438,8 +459,9 @@ def reverse_award(*, principal: Principal, entry_id: str, reason: str) -> Revers
     Appends a reversal entry keyed reversal:<entry number>, at most one per entry, which takes the
     amount back from the wallet even if that leaves it below zero. It carries the reversed entry's
     period and attribution, so that period's total nets to zero. An award's submission becomes
-    ``reversed``, open to a re-award, unless the bot has reversed it already. Publishes
-    KarmaReversed. Locks the submission, then the wallet, then reads the ledger under them."""
+    ``reversed``, open to a re-award, unless the bot has reversed it already. Nobody reverses an
+    entry on their own account. Publishes KarmaReversed. Locks the submission, then the wallet, then
+    reads the ledger under them."""
     require(principal, "contributions.reverse")
     reason = _reason(reason, required=True)
     entry = LedgerEntryRow.objects.filter(entry_uuid=entry_id).first() if isinstance(entry_id, str) else None
@@ -449,6 +471,9 @@ def reverse_award(*, principal: Principal, entry_id: str, reason: str) -> Revers
     if entry.submission_id is not None:
         row = KarmaActivityLogRow.objects.select_for_update().filter(id=entry.submission_id).first()
     wallet = _locked_wallet(entry.user_id)
+    if wallet.user_id == principal.user_id:
+        # Reversing a negative adjustment of one's own would be the self-adjustment adjust refuses.
+        raise SelfAdjustmentNotAllowed()
     # A locking read: this transaction's snapshot, taken by the entry read, may predate a reversal
     # another admin committed while this one waited for the locks.
     reversed_by = LedgerEntryRow.objects.select_for_update().filter(reverses_entry_id=entry.id).values_list("id")
@@ -492,15 +517,7 @@ def reverse_award(*, principal: Principal, entry_id: str, reason: str) -> Revers
             update_fields=["status", "karma", "appraiser_approved", "appraiser_approved_by", "updated_by", "updated_at"]
         )
     outbox.publish(
-        KarmaReversed(
-            aggregate_type="karma_entry",
-            aggregate_id=reversal.entry_uuid,
-            user_id=entry.user_id,
-            amount=amount,
-            period=reversal.period,
-            reversed_entry_id=entry.entry_uuid,
-            submission_id=entry.submission_id,
-        )
+        KarmaReversed(**_entry_facts(reversal), reversed_entry_id=entry.entry_uuid, submission_id=entry.submission_id)
     )
     return ReversalResult(entry_id=reversal.entry_uuid, reversed_entry_id=entry.entry_uuid, amount=amount)
 
@@ -515,10 +532,72 @@ def _direct_ref(source: str, source_ref: str) -> None:
         raise InvalidSourceRef('A system award\'s reference is "<kind>:<ref>", for example "voucher:<id>".')
 
 
-def _direct_replay(existing: LedgerEntryRow, user_id: str, amount: int) -> EntryResult:
-    """The same system award again returns its entry; any other use of its key is refused."""
-    same = (existing.user_id, existing.amount, existing.entry_type, existing.submission_id)
-    if same != (user_id, amount, EntryType.AWARD.value, None):
+PENALTY_SOURCE = "penalty"
+ADJUSTMENT_SOURCE = "adjustment"
+
+
+def _append_once(
+    *,
+    source: str,
+    source_ref: str,
+    user_id: str,
+    entry_type: EntryType,
+    amount: int,
+    reason: str | None,
+    actor_id: str | None,
+    event: Callable[..., IntegrationEvent],
+    within_balance: Callable[[int], int] | None = None,
+    not_for: str | None = None,
+) -> EntryResult:
+    """Append one entry with no submission, idempotent on (source, source_ref), and publish
+    ``event`` for it. ``amount`` is the entry's signed amount; ``within_balance(balance)``, if given,
+    checks it against the balance read under the wallet lock, after a replay has been answered.
+    An entry for ``not_for``'s own wallet is refused (SelfAdjustmentNotAllowed).
+
+    Locks the wallet, then reads the ledger under it. A replay is the same member, type and amount
+    under the key; any other use of the key is refused (SourceRefTaken)."""
+    wallet = _locked_wallet(user_id)
+    user_id = wallet.user_id  # the stored spelling (_locked_wallet)
+    if not_for is not None and user_id == not_for:
+        raise SelfAdjustmentNotAllowed()
+    # A locking read: entries for one member queue on their wallet, and each sees the one before.
+    existing = LedgerEntryRow.objects.select_for_update().filter(source=source, source_ref=source_ref).first()
+    if existing is not None:
+        return _replayed_entry(existing, user_id, entry_type, amount)
+    if within_balance is not None:
+        within_balance(wallet.karma)
+
+    now = clock.now()
+    entry = LedgerEntryRow(
+        entry_uuid=uuid7_str(),
+        user_id=user_id,
+        entry_type=entry_type.value,
+        amount=amount,
+        source=source,
+        source_ref=source_ref,
+        period=clock.period_key(now),
+        reason=reason,
+        created_by=actor_id,
+        created_at=now,
+    )
+    try:
+        with transaction.atomic():  # a savepoint, so the transaction survives a lost race
+            entry.save()
+    except IntegrityError:
+        # The same key for another member: their wallet lock didn't queue this entry behind theirs.
+        existing = LedgerEntryRow.objects.select_for_update().filter(source=source, source_ref=source_ref).first()
+        if existing is None:
+            raise
+        return _replayed_entry(existing, user_id, entry_type, amount)
+    _move_balance(wallet, amount, now)
+    outbox.publish(event(**_entry_facts(entry)))
+    return EntryResult(entry_id=entry.entry_uuid, amount=amount, created=True)
+
+
+def _replayed_entry(existing: LedgerEntryRow, user_id: str, entry_type: EntryType, amount: int) -> EntryResult:
+    """The same entry again returns it; any other use of its key is refused."""
+    same = (existing.user_id, existing.entry_type, existing.amount, existing.submission_id)
+    if same != (user_id, entry_type.value, amount, None):
         raise SourceRefTaken()
     return EntryResult(entry_id=existing.entry_uuid, amount=existing.amount, created=False)
 
@@ -528,48 +607,75 @@ def award_direct(*, source: str, source_ref: str, user_id: str, amount: int, rea
     """A system award with no submission: a voucher, a learning-circle meeting, an intern's work.
 
     Idempotent on (source, source_ref): the same award again returns its entry with
-    ``created=False``, and a key another award holds is refused (SourceRefTaken). Locks the
-    wallet, then reads the ledger under it. Publishes KarmaAwarded."""
+    ``created=False``, and a key another award holds is refused (SourceRefTaken). Publishes
+    KarmaAwarded."""
     check_source(source)
     _direct_ref(source, source_ref)
     amount = award_amount(amount)
     reason = _reason(reason, required=False)
-    wallet = _locked_wallet(user_id)
-    # A locking read: awards to one member queue on their wallet, and each sees the one before.
-    existing = LedgerEntryRow.objects.select_for_update().filter(source=source, source_ref=source_ref).first()
-    if existing is not None:
-        return _direct_replay(existing, user_id, amount)
-
-    now = clock.now()
-    entry = LedgerEntryRow(
-        entry_uuid=uuid7_str(),
-        user_id=user_id,
-        entry_type=EntryType.AWARD.value,
-        amount=amount,
+    return _append_once(
         source=source,
         source_ref=source_ref,
-        period=clock.period_key(now),
+        user_id=user_id,
+        entry_type=EntryType.AWARD,
+        amount=amount,
         reason=reason,
-        created_at=now,
+        actor_id=None,
+        event=_award_event,
     )
-    try:
-        with transaction.atomic():  # a savepoint, so the transaction survives a lost race
-            entry.save()
-    except IntegrityError:
-        # The same key for another member: their wallet lock didn't queue this award behind theirs.
-        existing = LedgerEntryRow.objects.select_for_update().filter(source=source, source_ref=source_ref).first()
-        if existing is None:
-            raise
-        return _direct_replay(existing, user_id, amount)
-    _move_balance(wallet, amount, now)
-    outbox.publish(
-        KarmaAwarded(
-            aggregate_type="karma_entry",
-            aggregate_id=entry.entry_uuid,
-            user_id=user_id,
-            amount=amount,
-            period=entry.period,
-            submission_id=None,
-        )
+
+
+def _award_event(**facts) -> KarmaAwarded:
+    return KarmaAwarded(**facts, submission_id=None)
+
+
+@command(owner=OWNER)
+def penalize(*, principal: Principal, user_id: str, amount: int, reason: str, source_ref: str) -> EntryResult:
+    """A Discord Moderator or an admin takes ``amount`` karma from a member, as a negative
+    ``penalty`` entry that may take the balance below zero (ADR-004). A penalty is never reversed:
+    another admin corrects a wrong one with adjust.
+
+    ``source_ref`` is the caller's key for this penalty, "<kind>:<ref>[:<ref>...]" (keys.direct_key),
+    such as "discord:<message id>:<member id>": the same penalty again returns its entry. Publishes
+    KarmaPenalized."""
+    require(principal, "contributions.penalize")
+    _direct_ref(PENALTY_SOURCE, source_ref)
+    amount = penalty_amount(amount)
+    reason = _reason(reason, required=True)
+    return _append_once(
+        source=PENALTY_SOURCE,
+        source_ref=source_ref,
+        user_id=user_id,
+        entry_type=EntryType.PENALTY,
+        amount=amount,
+        reason=reason,
+        actor_id=principal.user_id,
+        event=KarmaPenalized,
     )
-    return EntryResult(entry_id=entry.entry_uuid, amount=amount, created=True)
+
+
+@command(owner=OWNER)
+def adjust(*, principal: Principal, user_id: str, delta: int, reason: str, source_ref: str) -> EntryResult:
+    """An admin corrects a member's balance by ``delta``, never their own. A negative adjustment
+    that would take the balance below zero is refused (AdjustmentBelowZero); only penalties and
+    reversals go below zero.
+
+    ``source_ref`` is the caller's key for this correction, "<kind>:<ref>[:<ref>...]"
+    (keys.direct_key), such as "admin:<request id>": the same correction again returns its entry.
+    Publishes KarmaAdjusted."""
+    require(principal, "contributions.adjust")
+    _direct_ref(ADJUSTMENT_SOURCE, source_ref)
+    delta = adjustment_delta(delta)
+    reason = _reason(reason, required=True)
+    return _append_once(
+        source=ADJUSTMENT_SOURCE,
+        source_ref=source_ref,
+        user_id=user_id,
+        entry_type=EntryType.ADJUSTMENT,
+        amount=delta,
+        reason=reason,
+        actor_id=principal.user_id,
+        event=KarmaAdjusted,
+        within_balance=lambda balance: adjustment_amount(balance=balance, delta=delta),
+        not_for=principal.user_id,  # compared with the wallet's stored id, under its lock
+    )

@@ -167,7 +167,10 @@ class SubmissionRejected(IntegrationEvent):
     task_id: str
 
 
-# Ledger events. The subject is "karma_entry:<entry_uuid>".
+# Ledger events: one per entry, whose entry_uuid is ``entry_id`` and the subject
+# "karma_entry:<entry_id>". ``period`` is the entry's IST month, and ``org_id`` and ``ig_id`` its
+# attribution (docs/architecture/05-events-and-background-work.md). Consumers recompute from the
+# ledger, keyed by entry_id.
 
 
 @dataclass(frozen=True)
@@ -180,7 +183,10 @@ class KarmaAwarded(IntegrationEvent):
 
     user_id: str
     amount: int
+    entry_id: str
     period: str
+    org_id: str | None
+    ig_id: str | None
     submission_id: str | None
 
 
@@ -194,6 +200,41 @@ class KarmaReversed(IntegrationEvent):
 
     user_id: str
     amount: int
+    entry_id: str
     period: str
+    org_id: str | None
+    ig_id: str | None
     reversed_entry_id: str
     submission_id: str | None
+
+
+@dataclass(frozen=True)
+class KarmaPenalized(IntegrationEvent):
+    """A moderator or an admin took ``-amount`` karma from a member (``amount`` is negative)."""
+
+    EVENT_TYPE = "contributions.karma_penalized"
+    VERSION = 1
+    PRODUCER = "contributions"
+
+    user_id: str
+    amount: int
+    entry_id: str
+    period: str
+    org_id: str | None
+    ig_id: str | None
+
+
+@dataclass(frozen=True)
+class KarmaAdjusted(IntegrationEvent):
+    """An admin corrected a member's balance by ``amount``, up or down."""
+
+    EVENT_TYPE = "contributions.karma_adjusted"
+    VERSION = 1
+    PRODUCER = "contributions"
+
+    user_id: str
+    amount: int
+    entry_id: str
+    period: str
+    org_id: str | None
+    ig_id: str | None
