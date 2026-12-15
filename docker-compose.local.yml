@@ -70,6 +70,12 @@ services:
     # an older process left there still runs; deployed environments split them by worker group.
     command: celery -A mulearnbackend.celery worker -l info -Q critical,default,projections,notifications,bulk,integrations,celery
 
+  # Sends committed outbox events to the broker (issue 0061, manage.py outbox_relay). Several may
+  # run at once: claims use SKIP LOCKED.
+  relay:
+    <<: *backend
+    command: python manage.py outbox_relay
+
   beat:
     <<: *backend
     command: celery -A mulearnbackend.celery beat -l info --schedule /var/lib/beat/celerybeat-schedule
