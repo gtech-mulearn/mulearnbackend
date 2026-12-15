@@ -1,5 +1,5 @@
 {
- "source": {"file": "schema/latest.sql", "sha256": "ab4e9ca2d86ee44902e30f2fadc5016da8c3b2b0b618d90a36af990258e58203"},
+ "source": {"file": "schema/latest.sql", "sha256": "54a2f2208599995e87c49c6e969dc23b6e05154b4f9c6699e3eb4de3f8bbc95f"},
  "tables": {
   "achievement": {
    "columns": {
@@ -1423,6 +1423,39 @@
     "PRIMARY": {"columns": ["id"], "type": "BTREE", "unique": true},
     "fk_el_editor": {"columns": ["edited_by"], "type": "BTREE", "unique": false},
     "idx_el_event_time": {"columns": ["event_id", "edited_at"], "type": "BTREE", "unique": false}
+   }
+  },
+  "feature_flag": {
+   "columns": {
+    "enabled": {"collation": null, "data_type": "tinyint", "default": "0", "max_length": null, "nullable": false, "type": "tinyint(1)"},
+    "expires_at": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": true, "type": "datetime(6)"},
+    "flag_key": {"collation": "ascii_bin", "data_type": "varchar", "default": null, "max_length": 100, "nullable": false, "type": "varchar(100)"},
+    "flip_by": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": true, "type": "datetime(6)"},
+    "kind": {"collation": "utf8mb4_0900_ai_ci", "data_type": "enum", "default": null, "max_length": 10, "nullable": false, "type": "enum('release','ops','kill','shadow','experiment')"},
+    "owner": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 64, "nullable": false, "type": "varchar(64)"},
+    "rollout_percent": {"collation": null, "data_type": "tinyint", "default": "0", "max_length": null, "nullable": false, "type": "tinyint unsigned"},
+    "updated_at": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": false, "type": "datetime(6)"},
+    "updated_by": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": true, "type": "varchar(36)"}
+   },
+   "foreign_keys": {},
+   "indexes": {
+    "PRIMARY": {"columns": ["flag_key"], "type": "BTREE", "unique": true}
+   }
+  },
+  "feature_flag_change": {
+   "columns": {
+    "actor": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 36, "nullable": false, "type": "varchar(36)"},
+    "after_state": {"collation": null, "data_type": "json", "default": null, "max_length": null, "nullable": false, "type": "json"},
+    "before_state": {"collation": null, "data_type": "json", "default": null, "max_length": null, "nullable": true, "type": "json"},
+    "changed_at": {"collation": null, "data_type": "datetime", "default": null, "max_length": null, "nullable": false, "type": "datetime(6)"},
+    "flag_key": {"collation": "ascii_bin", "data_type": "varchar", "default": null, "max_length": 100, "nullable": false, "type": "varchar(100)"},
+    "id": {"collation": null, "data_type": "bigint", "default": null, "max_length": null, "nullable": false, "type": "bigint unsigned"},
+    "reason": {"collation": "utf8mb4_0900_ai_ci", "data_type": "varchar", "default": null, "max_length": 255, "nullable": false, "type": "varchar(255)"}
+   },
+   "foreign_keys": {},
+   "indexes": {
+    "PRIMARY": {"columns": ["id"], "type": "BTREE", "unique": true},
+    "idx_feature_flag_change_key": {"columns": ["flag_key", "changed_at"], "type": "BTREE", "unique": false}
    }
   },
   "forgot_password": {

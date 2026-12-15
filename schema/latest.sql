@@ -3888,3 +3888,29 @@ SET @sql = IF(
 PREPARE stmt FROM @sql;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
+
+CREATE TABLE IF NOT EXISTS `feature_flag` (
+  `flag_key` VARCHAR(100) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `kind` ENUM('release','ops','kill','shadow','experiment') NOT NULL,
+  `enabled` TINYINT(1) NOT NULL DEFAULT 0,
+  `rollout_percent` TINYINT UNSIGNED NOT NULL DEFAULT 0,
+  `owner` VARCHAR(64) NOT NULL,
+  `expires_at` DATETIME(6) NULL DEFAULT NULL,
+  `flip_by` DATETIME(6) NULL DEFAULT NULL,
+  `updated_by` VARCHAR(36) NULL DEFAULT NULL,
+  `updated_at` DATETIME(6) NOT NULL,
+  PRIMARY KEY (`flag_key`),
+  CONSTRAINT `chk_feature_flag_rollout_percent` CHECK ((`rollout_percent` <= 100))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+
+CREATE TABLE IF NOT EXISTS `feature_flag_change` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `flag_key` VARCHAR(100) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `before_state` JSON NULL DEFAULT NULL,
+  `after_state` JSON NOT NULL,
+  `actor` VARCHAR(36) NOT NULL,
+  `reason` VARCHAR(255) NOT NULL,
+  `changed_at` DATETIME(6) NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_feature_flag_change_key` (`flag_key`, `changed_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
