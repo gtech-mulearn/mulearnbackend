@@ -17,7 +17,9 @@ Prometheus takes it as the series' starting point, so after a deploy the counter
 
 The latest heartbeat per client is also kept on the state cache (data/heartbeats.py) for
 last_heartbeat(), as a best effort: a state cache that can't be reached costs that copy, never the
-measurements or the bot's answer.
+measurements or the bot's answer. Of two heartbeats saved at once, the one received later is kept,
+whichever is saved last, unless the other save holds the client for long; this one is then dropped
+with a warning (data/heartbeats.py).
 """
 
 import logging
@@ -78,16 +80,19 @@ def record_heartbeat(
     events_processed.add(processed, labels)
     channel_activity.add(channel_activity_count, labels)
     _last_received[client] = beat.received_at.timestamp()
+    fields = {
+        "processed": processed,
+        "channelActivity": channel_activity_count,
+        "windowSeconds": window_seconds,
+        "receivedAt": beat.received_at.isoformat(),
+    }
     try:
-        kept.save(
-            client,
-            {
-                "processed": processed,
-                "channelActivity": channel_activity_count,
-                "windowSeconds": window_seconds,
-                "receivedAt": beat.received_at.isoformat(),
-            },
-        )
+        outcome = kept.save(client, fields)
     except Exception:  # the cache backend's own errors (a connection refused, a timeout) vary by backend
         logger.warning("Could not keep %s's latest heartbeat on the state cache", client, exc_info=True)
+    else:
+        if outcome == kept.BUSY:
+            logger.warning("Could not keep %s's latest heartbeat: another save held it throughout", client)
+        elif outcome == kept.STALE:
+            logger.debug("Kept %s's heartbeat received later, not this one", client)
     return beat
