@@ -23,6 +23,7 @@ from .serializers import (
     EventListItemSerializer,
     EventDetailSerializer,
     PublicEventDetailSerializer,
+    PublicEventListItemSerializer,
     get_live_events,
     get_active_events,
     EventCalendarItemSerializer,
@@ -97,7 +98,7 @@ def _public_events_queryset(request, *, featured_only=False):
     /events/is-featured/).
 
     NOT the same as `_fully_public_events_queryset` below, which serves the
-    /api/v1/public/events/* routes — no scope gating at all (every anonymous
+    /api/v1/public/events/* routes — global events only (every anonymous
     viewer sees the same set). Don't confuse the two when adding a filter.
     """
     user_id = _get_viewer_id(request)
@@ -226,7 +227,7 @@ class EventListAPI(APIView):
 
 def _fully_public_events_queryset(request, *, featured_only=False):
     """
-    Fully public queryset: no authentication and no campus/IG scope gating
+    Fully public queryset: no authentication, global-scope events only
     (every viewer sees the same set). Only lifecycle-public, not-yet-ended
     events (published or ongoing, with end_datetime in the future) are
     returned; draft/pending/cancelled/rejected/completed events are never
@@ -238,7 +239,10 @@ def _fully_public_events_queryset(request, *, featured_only=False):
     params = request.query_params
     now = timezone.now()
 
-    events = get_active_events().select_related(
+    # Anonymous viewers get global events only, the same as an unauthenticated
+    # caller of the scoped /events/ list (_build_scope_filter(None)). Campus,
+    # IG and company events are for their own members.
+    events = get_active_events().filter(scope=Event.Scope.GLOBAL).select_related(
         'category', 'organiser_ig', 'organiser_org'
     )
 
@@ -303,8 +307,8 @@ class PublicEventListAPI(APIView):
     """
     GET /api/v1/public/events/
 
-    Fully public event listing: no authentication and no campus/IG scope
-    gating (every viewer sees the same set). Only lifecycle-public events
+    Fully public event listing: no authentication, global-scope events
+    only (every viewer sees the same set). Only lifecycle-public events
     that haven't ended yet (published or ongoing, end_datetime in the
     future) are returned; draft/pending/cancelled/rejected/completed
     events are never exposed here.
@@ -319,7 +323,7 @@ class PublicEventListAPI(APIView):
     @extend_schema(
         tags=['Public - Events'],
         description="Fully public, unauthenticated list of events with status and date filters.",
-        responses={200: EventListItemSerializer},
+        responses={200: PublicEventListItemSerializer},
     )
     def get(self, request):
         events = _fully_public_events_queryset(request)
@@ -330,7 +334,7 @@ class PublicEventListAPI(APIView):
             sort_fields=_PUBLIC_EVENT_SORT_FIELDS,
         )
 
-        serializer = EventListItemSerializer(
+        serializer = PublicEventListItemSerializer(
             paginated['queryset'], many=True,
             context={'user_id': None, 'request': request},
         )
@@ -346,14 +350,14 @@ class PublicEventFeaturedAPI(APIView):
 
     Fully public listing of featured events (``is_featured=True``), same
     lifecycle/status/date/type filters as PublicEventListAPI. No authentication,
-    no campus/IG scope gating. Paginated, matching PublicEventListAPI.
+    global-scope events only. Paginated, matching PublicEventListAPI.
     """
     permission_classes = []
 
     @extend_schema(
         tags=['Public - Events'],
         description="Fully public, unauthenticated list of featured events.",
-        responses={200: EventListItemSerializer},
+        responses={200: PublicEventListItemSerializer},
     )
     def get(self, request):
         events = _fully_public_events_queryset(request, featured_only=True)
@@ -364,7 +368,7 @@ class PublicEventFeaturedAPI(APIView):
             sort_fields=_PUBLIC_EVENT_SORT_FIELDS,
         )
 
-        serializer = EventListItemSerializer(
+        serializer = PublicEventListItemSerializer(
             paginated['queryset'], many=True,
             context={'user_id': None, 'request': request},
         )
@@ -378,8 +382,8 @@ class PublicEventDetailAPI(APIView):
     """
     GET /api/v1/public/events/<event_id>/
 
-    Fully public event detail: no authentication and no campus/IG scope
-    gating. Only lifecycle-public events that haven't ended yet (published
+    Fully public event detail: no authentication, global-scope events only
+    (others resolve to "not found"). Only lifecycle-public events that haven't ended yet (published
     or ongoing, end_datetime in the future) are returned; draft/pending/
     cancelled/rejected/completed events resolve to "not found".
     """
@@ -395,6 +399,7 @@ class PublicEventDetailAPI(APIView):
             'category', 'organiser_ig', 'organiser_org', 'scope_org', 'scope_ig',
         ).filter(
             id=event_id,
+            scope=Event.Scope.GLOBAL,
         ).first()
         if not event:
             return CustomResponse(

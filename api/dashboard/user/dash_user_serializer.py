@@ -8,9 +8,10 @@ from rest_framework import serializers
 from db.company import Company
 from db.organization import Department, Organization, UserOrganizationLink
 from db.task import UserIgLink
-from db.user import Role, User, UserDomains, UserMentor, UserRoleLink
+from db.user import Role, User, UserDomains, UserMentor, UserRoleLink, UserSettings
 from utils.ig_limits import DEFAULT_MAX_INTEREST_GROUPS, get_max_interest_groups
-from utils.permission import JWTUtils
+from utils.ig_members import invalidate_ig_list_cache
+from utils.permission import JWTUtils, invalidate_verified_roles
 from utils.types import OrganizationType, RoleType
 from utils.utils import DateTimeUtils, check_alumni_status
 from db.user import DynamicRole, DynamicUser
@@ -46,6 +47,7 @@ class UserSerializer(serializers.ModelSerializer):
     user_domains = serializers.SerializerMethodField()
     user_endgoals = serializers.SerializerMethodField()
     company = serializers.SerializerMethodField()
+    preferred_mentor_tier = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -66,7 +68,17 @@ class UserSerializer(serializers.ModelSerializer):
             "interested_in_work",
             "interested_in_gig_work",
             "company",
+            "preferred_mentor_tier",
         ]
+
+    def get_preferred_mentor_tier(self, obj):
+        # The mentor type picked at signup (IG_MENTOR / COMPANY_MENTOR), or
+        # None. A preference only: the tiers the user holds are in
+        # mentor_application. Older accounts may have no settings row.
+        try:
+            return obj.user_settings_user.preferred_mentor_tier
+        except UserSettings.DoesNotExist:
+            return None
 
     # def get_interest_selected(self, obj):
     #     if not UserInterests.objects.filter(user=obj).exists():
@@ -229,6 +241,8 @@ class UserDetailsSerializer(serializers.ModelSerializer):
                 ]
                 existing_ig.delete()
                 UserIgLink.objects.bulk_create(new_ig)
+                # bulk_create sends no post_save: refresh the cached IG lists.
+                invalidate_ig_list_cache()
 
             return super().update(instance, validated_data)
 
@@ -578,6 +592,8 @@ class UserDetailsEditSerializer(serializers.ModelSerializer):
                         for role_id in role_ids
                     ]
                 )
+                # bulk_create sends no signals: clear the user's cached roles.
+                invalidate_verified_roles(instance.id)
                 self._sync_intern_membership(instance, admin, held_before)
 
             if isinstance(
@@ -595,6 +611,8 @@ class UserDetailsEditSerializer(serializers.ModelSerializer):
                         for ig in interest_group_ids
                     ]
                 )
+                # bulk_create sends no post_save: refresh the cached IG lists.
+                invalidate_ig_list_cache()
 
             return super().update(instance, validated_data)
 

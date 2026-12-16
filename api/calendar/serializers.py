@@ -1,10 +1,11 @@
+from utils.meeting_links import MeetingLinkPrivacyMixin
 from rest_framework import serializers
 
 from db.mentor import MentorshipSession, MentorshipSessionUserLink
 from db.events import Event
 
 
-class MentorshipSessionCalendarSerializer(serializers.ModelSerializer):
+class MentorshipSessionCalendarSerializer(MeetingLinkPrivacyMixin, serializers.ModelSerializer):
     mentor_name = serializers.SerializerMethodField()
     mentee_count = serializers.SerializerMethodField()
 

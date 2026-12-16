@@ -139,6 +139,8 @@ class CampusIGChapterJoinAPI(APIView):
                 assigned_by_id=user_id,
                 created_by_id=user_id,
             )
+        # Saving the learner link refreshes the cached IG lists (post_save
+        # receiver in utils/apps.py), so the next list shows the new count.
 
         return CustomResponse(
             general_message="Successfully joined the Campus IG Chapter"
@@ -199,6 +201,7 @@ class CampusIGChapterLeaveAPI(APIView):
         # Step 4: Soft-deactivate the link
         link.is_active = False
         link.unassigned_at = DateTimeUtils.get_current_utc_time()
+        # Refreshes the cached IG lists via the post_save receiver (utils/apps.py).
         link.save(update_fields=["is_active", "unassigned_at"])
 
         return CustomResponse(

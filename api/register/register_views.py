@@ -6,13 +6,13 @@ from django.utils.decorators import method_decorator
 from db.task import InterestGroup
 from db.user import Role, User, UserDomains, UserEndgoals
 from utils.response import CustomResponse
-from utils.types import OrganizationType
+from utils.types import ManagementType, OrganizationType
 from . import serializers
 from .register_helper import get_auth_token, verify_google_temp_token, get_auth_token_by_id
 from utils.utils import cache_view_response
 from django.core.cache import cache
 from mu_celery.task import send_email
-from utils.permission import CustomizePermission, JWTUtils
+from utils.permission import CustomizePermission, JWTUtils, request_has_capability
 from decouple import config
 import requests
 from mu_celery.task import onboard_user
@@ -310,17 +310,30 @@ class CompanyAPI(APIView):
 
 
 class LearningCircleUserViewAPI(APIView):
+    """Looks up a user's contact details by muid.
+
+    Returns email and phone, so a caller may look up only themselves unless
+    they hold the LC Reports capability (verified Admins included). For
+    anyone else an unknown muid and someone else's muid get the same answer,
+    so the endpoint can't be used to find out which muids exist.
+    """
+    authentication_classes = [CustomizePermission]
+
     @extend_schema(
         tags=['Register'],
         description="Create Learning Circle User View.",
         responses={200: serializers.LearningCircleUserSerializer},
     )
     def post(self, request):
-        muid = request.headers.get("muid")
+        muid = (request.headers.get("muid") or "").strip()
+        if not muid:
+            return CustomResponse(general_message="Invalid muid").get_failure_response()
 
-        user = User.objects.filter(muid=muid).values(
-            "id", "muid", "full_name", "email", "mobile"
-        ).first()
+        users = User.objects.filter(muid=muid)
+        if not request_has_capability(request, ManagementType.LC_REPORTS.value):
+            users = users.filter(id=JWTUtils.fetch_user_id(request))
+
+        user = users.values("id", "muid", "full_name", "email", "mobile").first()
 
         if user is None:
             return CustomResponse(general_message="Invalid muid").get_failure_response()
@@ -391,7 +404,13 @@ class RegisterDataAPI(APIView):
                     return CustomResponse(
                         general_message="This account has been suspended."
                     ).get_failure_response()
-                # Orphan NULL-password user → re-issue tokens without creating a new row
+                # Orphan NULL-password user → re-issue tokens without creating a new row.
+                # The serializer is skipped here, so keep a mentor type sent on
+                # this retry: only a valid self-service tier, only for a Mentor,
+                # and only when none is stored yet (never overwrite).
+                serializers.fill_missing_preferred_mentor_tier(
+                    existing, user_data.get("preferred_mentor_tier")
+                )
                 try:
                     res_data = get_auth_token_by_id(existing.id)
                 except CustomException as e:

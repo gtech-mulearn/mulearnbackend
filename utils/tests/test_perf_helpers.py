@@ -23,9 +23,28 @@ from utils.utils import CommonUtils, external_json_request
 LOCMEM = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
 
 
+@pytest.fixture(autouse=True)
+def _fresh_cache():
+    """Tests that cache under LOCMEM must not see each other's entries."""
+    from django.core.cache import cache
+    with override_settings(CACHES=LOCMEM):
+        cache.clear()
+        yield
+        cache.clear()
+
+
+def _db_roles(by_user):
+    """Stand in for the database: {user_id: {verified role titles}}."""
+    return mock.patch.object(
+        permission, "verified_role_titles",
+        side_effect=lambda user_id: frozenset(by_user.get(user_id, ())),
+    )
+
+
 def _token(**extra):
     expiry = (datetime.now(timezone.utc) + timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S%z")
-    payload = {"id": "u-1", "muid": "u1@mulearn", "roles": ["Student"], "expiry": expiry, **extra}
+    payload = {"id": "u-1", "muid": "u1@mulearn", "roles": ["Student"], "expiry": expiry,
+               "tokenType": "access", **extra}
     return jwt.encode(payload, settings.SECRET_KEY, algorithm="HS256")
 
 
@@ -83,7 +102,8 @@ def test_list_without_pagination_returns_list():
 def test_jwt_payload_decoded_once_per_request():
     request = _get(token=_token())
     real_decode = jwt.decode
-    with mock.patch.object(permission.jwt, "decode", side_effect=real_decode) as decode:
+    with mock.patch.object(permission.jwt, "decode", side_effect=real_decode) as decode, \
+            _db_roles({"u-1": {"Student"}}):
         JWTUtils.is_jwt_authenticated(request)
         assert JWTUtils.fetch_user_id(request) == "u-1"
         assert JWTUtils.fetch_muid(request) == "u1@mulearn"
@@ -110,11 +130,12 @@ def test_invalid_signature_still_rejected():
 
 def test_role_required_accepts_enum_and_value():
     decorator = RoleRequired([RoleType.ADMIN, RoleType.STUDENT.value])
-    assert decorator.roles == [RoleType.ADMIN.value, RoleType.STUDENT.value]
+    assert decorator.roles == {RoleType.ADMIN.value, RoleType.STUDENT.value}
 
     view = decorator(lambda obj, request: "allowed")
-    assert view(None, _get(token=_token(roles=["Student"]))) == "allowed"
-    denied = view(None, _get(token=_token(roles=["Mentor"])))
+    with _db_roles({"u-1": {"Student"}, "u-2": {"Mentor"}}):
+        assert view(None, _get(token=_token())) == "allowed"
+        denied = view(None, _get(token=_token(id="u-2")))
     assert denied.data["hasError"] is True
 
 
@@ -196,9 +217,10 @@ def test_dynamic_role_required_allows_listed_role_and_user():
     with mock.patch.object(permission, "get_dynamic_access",
                            return_value={"roles": ["Admins"], "users": ["u-1"]}):
         view = permission.dynamic_role_required("Campus")(lambda obj, request: "allowed")
-        assert view(None, _get(token=_token(roles=["Admins"]))) == "allowed"
-        assert view(None, _get(token=_token(roles=["Student"]))) == "allowed"  # listed user
-        denied = view(None, _get(token=_token(id="u-2", roles=["Student"])))
+        with _db_roles({"u-3": {"Admins"}, "u-1": {"Student"}, "u-2": {"Student"}}):
+            assert view(None, _get(token=_token(id="u-3"))) == "allowed"  # listed role
+            assert view(None, _get(token=_token())) == "allowed"  # listed user
+            denied = view(None, _get(token=_token(id="u-2")))
         assert denied.data["hasError"] is True
 
 

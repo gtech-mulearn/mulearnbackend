@@ -1,4 +1,3 @@
-import os
 import uuid
 
 from decouple import config as decouple_config
@@ -9,12 +8,14 @@ from rest_framework.views import APIView
 from drf_spectacular.utils import extend_schema, inline_serializer
 from rest_framework import serializers as s
 
-from db.comic import Comic, Chapter, ChapterPage
-from utils.permission import CustomizePermission, JWTUtils
+from db.comic import Comic, Chapter, ChapterPage, ComicContributorLink
+from utils.permission import CustomizePermission, JWTUtils, has_role
 from utils.response import CustomResponse
+from utils.types import RoleType
 from utils.utils import CommonUtils
 
 from api.muComics.comic.comic_views import can_edit_comic
+from api.muComics.uploads import UploadRejected, clean_media_key, detect_upload
 from .serializers import (
     ChapterListSerializer,
     ChapterDetailSerializer,
@@ -33,6 +34,64 @@ def check_chapter_archived(chapter):
         return CustomResponse(
             general_message='Archived chapters cannot be edited.'
         ).get_failure_response()
+    return None
+
+
+def _edits_any_comic(user_id):
+    """True if the user created, or is an assigned editor of, a live comic."""
+    return (
+        Comic.objects.filter(created_by_id=user_id, deleted_at__isnull=True).exists()
+        or ComicContributorLink.objects.filter(
+            user_id=user_id,
+            contributor_type=ComicContributorLink.ContributorType.EDITOR,
+            comic__deleted_at__isnull=True,
+        ).exists()
+    )
+
+
+def _upload_permission_error(request, user_id):
+    """None if the caller may upload comic files, else the refusal response.
+
+    With `chapter_id` or `comic_id`, the caller must be able to edit that
+    comic (creator, assigned editor, or verified Admin) and the chapter must
+    not be archived. Without them (a cover for a comic not created yet, or a
+    client that sends neither), the caller must be a verified Admin or edit
+    at least one comic.
+    """
+    is_admin = has_role(request, [RoleType.ADMIN.value])
+    chapter_id = request.data.get('chapter_id')
+    comic_id = request.data.get('comic_id')
+
+    comic = None
+    if chapter_id:
+        chapter = Chapter.objects.filter(
+            id=chapter_id, deleted_at__isnull=True
+        ).select_related('comic').first()
+        if not chapter or chapter.comic.deleted_at is not None:
+            return CustomResponse(general_message='Chapter not found.').get_failure_response(
+                status_code=404, http_status_code=404
+            )
+        if comic_id and str(chapter.comic_id) != str(comic_id):
+            return CustomResponse(
+                general_message='The chapter does not belong to that comic.'
+            ).get_failure_response()
+        if error_response := check_chapter_archived(chapter):
+            return error_response
+        comic = chapter.comic
+    elif comic_id:
+        comic = Comic.objects.filter(id=comic_id, deleted_at__isnull=True).first()
+        if not comic:
+            return CustomResponse(general_message='Comic not found.').get_failure_response(
+                status_code=404, http_status_code=404
+            )
+
+    allowed = is_admin or (
+        can_edit_comic(user_id, comic) if comic else _edits_any_comic(user_id)
+    )
+    if not allowed:
+        return CustomResponse(
+            general_message='You do not have permission to upload comic files.'
+        ).get_unauthorized_response()
     return None
 
 
@@ -646,12 +705,18 @@ class ChapterUploadURLAPI(APIView):
 
     @extend_schema(
         tags=['muComics - Uploads'],
-        description="Upload a media file (Image or PDF) to local storage.",
+        description=(
+            "Upload a chapter image (JPEG, PNG, WebP, GIF; 5 MB) or PDF (20 MB). The type "
+            "is detected from the file's bytes. Comic creators, assigned editors and "
+            "verified Admins only: pass chapter_id or comic_id to upload for that comic."
+        ),
         request={
             'multipart/form-data': inline_serializer(
                 name='ChapterUploadRequest',
                 fields={
                     'file': s.FileField(),
+                    'chapter_id': s.CharField(required=False),
+                    'comic_id': s.CharField(required=False),
                 }
             )
         },
@@ -665,51 +730,26 @@ class ChapterUploadURLAPI(APIView):
     )
     def post(self, request):
         user_id = JWTUtils.fetch_user_id(request)
-        file_obj = request.FILES.get('file')
 
+        # Only people who can edit comics may store files (audit H23).
+        if error_response := _upload_permission_error(request, user_id):
+            return error_response
+
+        file_obj = request.FILES.get('file')
         if file_obj is None:
             return CustomResponse(
                 general_message='No file provided.'
             ).get_failure_response()
 
-        content_type = file_obj.content_type or ''
-        file_name = file_obj.name or ''
-        ext = os.path.splitext(file_name)[1].lower()
-
-        is_image = content_type.startswith("image/") or ext in ['.jpg', '.jpeg', '.png', '.webp', '.gif']
-        is_pdf = content_type == "application/pdf" or ext == ".pdf"
-
-        if not (is_image or is_pdf):
-            return CustomResponse(
-                general_message='Unsupported file type. Only images and PDFs are allowed.'
-            ).get_failure_response()
-
-        if is_image:
-            if file_obj.size > 5 * 1024 * 1024:
-                return CustomResponse(
-                    general_message='Image file must be under 5 MB.'
-                ).get_failure_response()
-            try:
-                from PIL import Image
-                img = Image.open(file_obj)
-                img.verify()
-                file_obj.seek(0)
-            except Exception:
-                return CustomResponse(
-                    general_message='Invalid or corrupted image file.'
-                ).get_failure_response()
-
-        elif is_pdf:
-            if file_obj.size > 20 * 1024 * 1024:
-                return CustomResponse(
-                    general_message='PDF file must be under 20 MB.'
-                ).get_failure_response()
+        # The type comes from the bytes, and the stored file always carries
+        # the detected type's extension, never the client's.
+        try:
+            ext = detect_upload(file_obj)
+        except UploadRejected as exc:
+            return CustomResponse(general_message=str(exc)).get_failure_response()
 
         fs = FileSystemStorage()
-        unique_id = uuid.uuid4()
-        image_key = f"comics/chapters/{unique_id}{ext}"
-        
-        fs.save(image_key, file_obj)
+        image_key = fs.save(f"comics/chapters/{uuid.uuid4()}.{ext}", file_obj)
 
         be_domain = decouple_config("BE_DOMAIN_NAME")
         upload_url = f"{be_domain}{fs.url(image_key)}"
@@ -762,11 +802,12 @@ class ChapterRegisterImagesAPI(APIView):
                 general_message='image_keys must be a non-empty list of string paths.'
             ).get_failure_response()
 
-        # Validate string image keys
-        if not all(isinstance(k, str) and k.strip() for k in image_keys):
-            return CustomResponse(
-                general_message='Each image key must be a non-empty string.'
-            ).get_failure_response()
+        # Each key must be an uploaded image/PDF key or an http(s) URL: not an
+        # uploaded HTML or SVG file, another URL scheme, or a path outside.
+        try:
+            image_keys = [clean_media_key(k) for k in image_keys]
+        except UploadRejected as exc:
+            return CustomResponse(general_message=str(exc)).get_failure_response()
 
         now = timezone.now()
         with transaction.atomic():
