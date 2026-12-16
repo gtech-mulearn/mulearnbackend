@@ -7,7 +7,11 @@
 # tests/architecture/test_legacy_reads.py checks it. Remove an entry when the owner's public.py
 # offers the read.
 #
-# Issue 0095 adds the legacy writers to this file.
+# [writers]: the functions outside modules/contributions that write karma_activity_log or wallet,
+# which contributions owns (ADR-038), as "path::function" ("path::Class.method" for a method).
+# tests/architecture/test_legacy_writers.py scans the code and fails on a writer not listed here,
+# and on an entry that no longer writes. Issues 0096-0099 route these through contributions and
+# remove their entries; issue 0095 routed utils/karma.py's two, which still write the karma rows.
 
 [reads]
 models = [
@@ -17,4 +21,30 @@ models = [
     "building_blocks/authz/models.py::UserRow",
     "building_blocks/authz/models.py::RoleLinkRow",
     "building_blocks/authz/models.py::RoleRow",
+]
+
+[writers]
+functions = [
+    # Learning circles: meeting records and attendance (issue 0096).
+    "api/dashboard/lc/dash_lc_serializer.py::MeetRecordsCreateEditDeleteSerializer.create",
+    "api/dashboard/lc/dash_lc_view.py::CircleMeetJoinAPI.post",
+    "api/dashboard/lc/dash_lc_view.py::CircleMeetVerifyAPI.post",
+    # Intern karma: revoking a legacy row (issue 0097).
+    "utils/intern_karma.py::_revoke_legacy_log",
+    # Profile: karma for linking a social account (issue 0098).
+    "api/dashboard/profile/profile_serializer.py::LinkSocials.update.create_karma_activity_log",
+    # Signup opens the wallet (issue 0099).
+    "api/register/serializers.py::UserSerializer.create",
+    # The shared helpers: add_karma and remove_karma write the karma rows and move the wallets the
+    # ledger doesn't (issue 0095); change_wallet_karma is intern karma's wallet write (issue 0097).
+    "utils/karma.py::add_karma",
+    "utils/karma.py::remove_karma",
+    "utils/karma.py::change_wallet_karma",
+]
+# The frozen coin writer: it is meant to change only wallet.coin, which belongs to the external μCoin
+# consumer (ADR-054), and it stays listed after the cut-over. Today it saves the whole row it read,
+# karma included: test_the_coin_writer_writes_no_column_but_the_coin is expected to fail until
+# issue 0099 makes the save name only coin.
+coin = [
+    "api/dashboard/referral/referral_view.py::Referral.post",
 ]

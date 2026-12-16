@@ -1,6 +1,6 @@
 # `contributions`
 
-**Status:** the module exists (issue 0081) with its models, the submission rules (issues 0082, 0083), the command that classifies existing karma rows (issue 0093), its queries and the `contributions.appraise` policy (issue 0087), and its commands: `record_submission` and `peer_approve` (issue 0084), `appraise`, `reverse_award` and `award_direct` (issue 0085), and `penalize` and `adjust` (issue 0086). No endpoint calls the commands yet, so its tables are still written by the legacy code listed below, through the legacy `db/` app's models.
+**Status:** the module exists (issue 0081) with its models, the submission rules (issues 0082, 0083), the command that classifies existing karma rows (issue 0093), its queries and the `contributions.appraise` policy (issue 0087), and its commands: `record_submission` and `peer_approve` (issue 0084), `appraise`, `reverse_award` and `award_direct` (issue 0085), and `penalize` and `adjust` (issue 0086). `utils/karma.py`'s `add_karma` and `remove_karma` keep the ledger in step through `record_legacy_awards`, which follows the flag `contributions.ledger_writes`, and `remove_legacy_awards`, which follows the ledger (issue 0095). No endpoint calls the other commands yet, so its tables are still written by the legacy code listed below, through the legacy `db/` app's models.
 
 ## Models
 
@@ -28,12 +28,21 @@ Record submissions of work from every channel (dashboard, app, Discord, partners
 
 ## Who writes these tables today
 
-Measured at `dev` 7fd66060 with an AST scan of the backend (file and function), plus other services by name.
+`tests/architecture/test_legacy_writers.py` scans the backend (`tests/architecture/legacy_writers_scan.py`) and fails when it finds a write to `karma_activity_log` or `wallet`, outside this module, in a function that isn't listed in the `[writers]` section of `tests/architecture/allowlists/legacy_writers.toml`, or when a listed one no longer writes. It finds the writes its docstring describes; a reviewer still reads for the ones it names as out of reach. Issues 0096–0099 move the rest and remove their entries.
 
-| Table | Backend write sites at 7fd66060 (file :: function) | Other writers |
+| Writer (file :: function) | Tables | Moves in |
 |---|---|---|
-| `karma_activity_log` | `api/dashboard/lc/dash_lc_serializer.py` :: `create`<br>`api/dashboard/lc/dash_lc_view.py` :: `post`<br>`api/dashboard/manage_interns/reviews/review_views.py` :: `_award_missing_milestone_karma`<br>`api/dashboard/manage_interns/reviews/review_views.py` :: `patch`<br>`api/dashboard/manage_interns/tasks/serializers.py` :: `update`<br>`api/dashboard/manage_interns/tasks/tasks_views.py` :: `post`<br>`api/dashboard/profile/profile_serializer.py` :: `create_karma_activity_log`<br>`utils/karma.py` :: `add_karma`<br>`utils/karma.py` :: `remove_karma` | Discord bot |
-| `wallet` (karma column; coin column frozen, ADR-054) | `api/dashboard/lc/dash_lc_serializer.py` :: `create`<br>`api/dashboard/lc/dash_lc_view.py` :: `post`<br>`api/dashboard/manage_interns/reviews/review_views.py` :: `_award_missing_milestone_karma`<br>`api/dashboard/manage_interns/reviews/review_views.py` :: `patch`<br>`api/dashboard/manage_interns/tasks/serializers.py` :: `update`<br>`api/dashboard/manage_interns/tasks/tasks_views.py` :: `post`<br>`api/dashboard/profile/profile_serializer.py` :: `create_karma_activity_log`<br>`api/dashboard/referral/referral_view.py` :: `post` (the `coin` column only, frozen)<br>`api/register/serializers.py` :: `create`<br>`utils/karma.py` :: `add_karma`<br>`utils/karma.py` :: `remove_karma` | Discord bot |
+| `api/dashboard/lc/dash_lc_serializer.py` :: `MeetRecordsCreateEditDeleteSerializer.create` | both | 0096 |
+| `api/dashboard/lc/dash_lc_view.py` :: `CircleMeetJoinAPI.post` | both | 0096 |
+| `api/dashboard/lc/dash_lc_view.py` :: `CircleMeetVerifyAPI.post` | `karma_activity_log` | 0096 |
+| `utils/intern_karma.py` :: `_revoke_legacy_log` | `karma_activity_log` | 0097 |
+| `utils/karma.py` :: `change_wallet_karma` (intern karma's wallet write) | `wallet` | 0097 |
+| `api/dashboard/profile/profile_serializer.py` :: `LinkSocials.update.create_karma_activity_log` | both | 0098 |
+| `api/register/serializers.py` :: `UserSerializer.create` | `wallet` | 0099 |
+| `utils/karma.py` :: `add_karma`, `remove_karma` | both: the karma rows, and the wallets the ledger doesn't move | routed (0095) |
+| `api/dashboard/referral/referral_view.py` :: `Referral.post` | `wallet`: meant to change `coin` only, which is frozen ([ADR-054](../adr/ADR-054-mucoin-external-consumer.md)), but it saves the whole row it read, so it can write back a karma value another request changed meanwhile, until issue 0099 narrows the save to `coin` | stays |
+
+The Discord bot writes both tables with SQL of its own until it moves to the internal API (issue 0103).
 
 ## Invariants
 
@@ -111,6 +120,23 @@ More rules:
 - **Idempotent.** A user with an opening entry is left alone, so a second run writes nothing. Drift that appears later is never closed by changing the opening (see *Reconciliation*). The backfill moves no balance and publishes no event: its entries describe karma already in the wallets.
 - **Dry run and batches.** It is a dry run by default (`--no-dry-run` writes). It reads `--batch` wallets at a time (1,000; at most 5,000); `--after-user-id` resumes and `--max-batches` stops early. Before each batch it reads `Threads_running`. Above `--max-threads-running` (25) it pauses 30 seconds, and after three pauses in a row it stops and prints the user id to resume after.
 
+## The legacy karma helpers (issue 0095)
+
+`utils/karma.py`'s `add_karma` and `remove_karma` still write their `karma_activity_log` rows. `services/legacy_karma.py` keeps the ledger in step with them, so a row's karma moves a wallet through the ledger or the legacy way, never both. The flag `contributions.ledger_writes` (`flags.py`: `release`, default off, expiring 2027-06-30) decides, per user, which way an award goes.
+
+- **`record_legacy_awards(row_ids, reason)`**, which `add_karma` calls after writing its rows, marks each unmarked row as the classifier would (issue 0093): `legacy` / `kal:<id>`, `approved` at generation 1 (`rejected` for negative karma), whatever the flag. Then, for each approved row with karma above 0 whose user has a wallet and has the flag on, it appends the award under that key through the append `award_direct` uses, which moves the wallet. The award names the row as its submission, as the backfill's do, and is attributed to the row's task's organization and interest group; a backfilled award of the same row is the same award, so nothing is added twice. It answers the rows it awarded, and `add_karma` moves the other users' wallets as before. A row with karma 0 gets no award (see *Decisions*). A user without a wallet is left to the legacy path, which skips them in a list and fails for a single user, as it did before.
+- **`remove_legacy_awards(removed, removed_by, reason)`**, which `remove_karma` calls after deleting its rows with the `(user id, row id)` pairs it deleted, follows the ledger, not the flag. For each deleted row whose award the ledger holds, by the row's legacy key or naming the row as its submission (a backfilled, appraised or bot row), it appends a reversal (`reversal:<entry number>`, the entry's amount, submission, period and attribution, `created_by` the remover) and publishes `KarmaReversed`. An award already reversed, by an admin or an earlier call, moves nothing more. It answers the rows the ledger holds an award for, and `remove_karma` debits the others the legacy way. So a user whose flag changed between an award and its removal is debited once, the way they were credited.
+- **A system reversal, not `reverse_award`.** `remove_karma`'s callers are a member withdrawing their own attendance report and the meeting's creator withdrawing the meeting report; neither holds `contributions.reverse`, which `reverse_award` needs.
+- **The amount.** `remove_karma` debits the amount its caller gives, and the ledger reverses the amount it awarded. Callers give the same constant to both helpers, so the two agree.
+- **One transaction each.** `add_karma` writes its rows, their marks, the ledger's awards and the legacy credit in one transaction (three of its four callers open none), so a backfill never sees a marked row whose credit hasn't committed, and a failure leaves no row behind; the single-user path also locks the wallet it saves whole. `remove_karma` deletes and debits in one. Both are listed in `tests/architecture/allowlists/legacy_tx_callers.toml` until `utils/karma.py` moves: the commands join the transaction, without a deadlock retry.
+- **Negative karma.** Every caller passes a positive constant. A negative row would be marked `rejected` and get no entry; if the backfill had made it a penalty, `remove_karma` would credit it back the legacy way and leave the penalty, since the removal reverses awards only.
+- **An admin's reversal.** Since the award names its row, `reverse_award` on it sets the row `reversed` with karma 0, as for any submission; `remove_karma` later deletes the row and moves nothing more.
+- **Locks.** Both commands lock every wallet of the call, in user order, before they decide anything, then the ledger: `record_legacy_awards` after reading its rows `FOR UPDATE` (and no wallet at all when the flag is off for each of its users, as `add_karma` locked none), `remove_legacy_awards` first. So an award and a concurrent backfill of the same user wait for each other instead of both deciding on what they read.
+
+**Deploy prerequisite.** alter-2.00 (the karma row's classifier columns and `karma_ledger_entry`) must be applied before 0095 is deployed, even with the flag off: every `add_karma` marks its rows and every `remove_karma` reads the ledger. `SCHEMA_CHECK` warns by default, so a missing alter would show as errors on the learning-circle karma actions, not at start-up.
+
+**Rollout order.** The flag is off in production until the cut-over (issue 0104). Once 0095 is deployed, every row `add_karma` writes is marked, so run `contributions_classify` again before `contributions_backfill`: a row written in between would otherwise go into its user's opening, and its later removal would drift the ledger. Run the backfill in production only at the cut-over, as the flag goes on: after it, a removal reverses the backfilled award even with the flag off, which keeps wallet and ledger together, but each `add_karma` with the flag off moves the wallet without an entry, and reconciliation reports it.
+
 ## Reconciliation
 
 `contributions.reconcile_nightly` (issue 0100) runs on the `bulk` queue at 03:15 IST, and `manage.py contributions_reconcile [--user <id>]` runs the same check by hand. `services/reconciliation.py` holds it. It reads every wallet in user-id order, with its ledger sum from a correlated subquery on `idx_karma_ledger_entry_user_period`, and only reads.
@@ -130,6 +156,7 @@ More rules:
 | `penalize(principal, user_id, amount, reason, source_ref)` | `submission_status(submission_id)` |
 | `adjust(principal, user_id, delta, reason, source_ref)` | `task_id_for_hashtag(hashtag)` |
 | `award_direct(source, source_ref, user_id, amount, reason)` (system sources) | |
+| `record_legacy_awards(row_ids, reason)`, `remove_legacy_awards(removed, removed_by, reason)` (`utils/karma.py` only, issue 0095) | |
 
 DTOs and events are defined in `contracts.py`. The queries exist (issue 0087, `selectors/`), and so do the commands: `record_submission` and `peer_approve` (issue 0084), `appraise`, `reverse_award` and `award_direct` (issue 0085), and `penalize` and `adjust` (issue 0086).
 
@@ -228,8 +255,8 @@ Routes under `/api/v1/internal/contributions/`, in `api/internal_views.py` (issu
 
 ## What moves from legacy code
 
-- `utils/karma.py` `add_karma` and `remove_karma`
-- the karma writes in `api/dashboard/lc/`, `api/dashboard/manage_interns/`, `api/dashboard/profile/profile_serializer.py` and `api/register/serializers.py`
+- `utils/karma.py` `add_karma` and `remove_karma`: routed through the ledger behind the flag (issue 0095); their karma rows move with the rest of `utils/karma.py`
+- the karma writes in `api/dashboard/lc/`, `utils/intern_karma.py` (with `utils/karma.py`'s `change_wallet_karma`), `api/dashboard/profile/profile_serializer.py` and `api/register/serializers.py`
 - `api/dashboard/discord_moderator/`
 - the Discord bot's karma and wallet SQL, which moves to the internal API (issues 0091, 0103 and the cut-over epic)
 
@@ -263,7 +290,8 @@ Routes under `/api/v1/internal/contributions/`, in `api/internal_views.py` (issu
 - Backfill tests (issue 0094, `tests/mysql/test_backfill.py`): every wallet equals its ledger after a run, a second run writes nothing, and the dry run writes nothing.
 - Reconciliation tests (issue 0100, `tests/mysql/test_reconciliation.py`): seeded drift is reported with its users, amounts and sources; no drift reports nothing; two beats run the nightly job once.
 - Internal API tests (issue 0091, `tests/api/test_internal_api.py`): every route refuses a client without the scope or the capability and a call that names no member; each command's effect, a retry that changes nothing, and a dry run that leaves no row, no event and no wallet change.
-- Characterization tests for every legacy writer before it moves (issues 0095–0099).
+- Characterization tests for every legacy writer before it moves (issues 0095–0099): `tests/characterization/test_utils_karma.py` runs `add_karma` and `remove_karma` with the flag off and on, and `tests/mysql/test_legacy_karma.py` the two commands behind them.
+- The writers scan (issue 0095, `tests/architecture/test_legacy_writers.py`): a new direct writer of `karma_activity_log` or `wallet` fails, and so does a listed one that no longer writes.
 - The reconciliation report is empty for backend sources for 14 days before ledger writes go to 100%.
 
 ## Decisions

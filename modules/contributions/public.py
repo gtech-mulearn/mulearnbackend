@@ -13,6 +13,7 @@ from modules.contributions.services.commands import (
     record_submission,
     reverse_award,
 )
+from modules.contributions.services.legacy_karma import record_legacy_awards, remove_legacy_awards
 
 __all__ = [
     "adjust",
@@ -25,7 +26,9 @@ __all__ = [
     "list_entries",
     "peer_approve",
     "penalize",
+    "record_legacy_awards",
     "record_submission",
+    "remove_legacy_awards",
     "reverse_award",
     "submission_status",
     "task_id_for_hashtag",
