@@ -5,11 +5,14 @@ and sent the email inside the request (SMTP, about 1-2 s), so both the text
 and the delay told a stranger who has an account. Nothing limited how many
 emails one account could be sent.
 
-Now every request gets the same answer, the email goes out through Celery
-after the response, and one account gets at most RESET_EMAILS_PER_HOUR reset
-emails an hour. Used by the main and the Launchpad forgot-password views.
+Now every request gets the same answer, the email is handed to Celery from a
+background thread (the request never waits on the broker), and one account
+gets at most RESET_EMAILS_PER_HOUR reset emails an hour. Used by the main
+and the Launchpad forgot-password views.
 """
 import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 from django.core.cache import cache
 from django.db import transaction
@@ -57,22 +60,74 @@ def allow_reset_email(kind: str, account_id) -> bool:
     return True
 
 
+# Reset emails handed to the broker from a background thread, so the request
+# never waits on Redis. At most MAX_PENDING_RESET_MAILS wait at once; past
+# that they are dropped and logged, so a flood while the broker hangs can't
+# grow memory without limit. The pool's threads start on first use (after
+# any worker fork).
+MAX_PENDING_RESET_MAILS = 100
+_publisher = ThreadPoolExecutor(max_workers=2, thread_name_prefix="pwreset-mail")
+_pending_lock = threading.Condition()
+_pending = 0
+
+
+def _release_slot():
+    global _pending
+    with _pending_lock:
+        _pending -= 1
+        _pending_lock.notify_all()
+
+
+def wait_for_pending_reset_mail(timeout: float = 5.0) -> bool:
+    """Block until every handed-off reset email has been published (or has
+    failed). True if none is left. For tests and shutdown hooks."""
+    with _pending_lock:
+        return _pending_lock.wait_for(lambda: _pending == 0, timeout)
+
+
 def queue_reset_email(context: dict, subject: str, template: list[str], *, kind: str, account_id) -> None:
-    """Send the reset email from the Celery worker once the request's
-    transaction commits, so the answer takes the same time whether or not the
-    account exists. If the queue is down the request still gets the generic
-    answer; the failure is logged (without the email or the token)."""
+    """Send the reset email through the Celery worker without making the
+    request wait for it.
+
+    Only real accounts get an email, so anything the request waits on here
+    would show up as a slower answer and reveal the account. The commit hook
+    (nothing is sent for a rolled-back request) only hands the email to a
+    background thread; that thread publishes it to the broker. A slow or dead
+    broker therefore costs the same as an unknown account: nothing. Failures
+    are logged without the email or the token."""
     from mu_celery.task import send_email
 
     payload = {k: str(v) if v is not None else None for k, v in context.items()}
+    template = list(template)
 
-    def _enqueue():
+    def _publish():
         try:
-            send_email.delay(payload, subject, list(template))
+            send_email.delay(payload, subject, template)
         except Exception as exc:
             security_log.error(
                 "password_reset_mail_queue_failed kind=%s account=%s error=%s",
                 kind, account_id, type(exc).__name__,
             )
+        finally:
+            _release_slot()
 
-    transaction.on_commit(_enqueue)
+    def _hand_off():
+        global _pending
+        with _pending_lock:
+            if _pending >= MAX_PENDING_RESET_MAILS:
+                security_log.error(
+                    "password_reset_mail_dropped kind=%s account=%s pending=%s",
+                    kind, account_id, _pending,
+                )
+                return
+            _pending += 1
+        try:
+            _publisher.submit(_publish)
+        except Exception as exc:  # pool shut down (interpreter exiting)
+            _release_slot()
+            security_log.error(
+                "password_reset_mail_queue_failed kind=%s account=%s error=%s",
+                kind, account_id, type(exc).__name__,
+            )
+
+    transaction.on_commit(_hand_off)
