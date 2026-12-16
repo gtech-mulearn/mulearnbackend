@@ -18,11 +18,13 @@ Real tables in in-memory SQLite. Run with the SQLite environment only:
     python -m pytest api/dashboard/security_tests/test_generic_reset.py \
         -p no:cacheprovider
 """
+import os
+import threading
+import time
 import uuid
 from datetime import timedelta
 from unittest import mock
 
-import os
 from django.core.cache import cache
 from django.test import override_settings
 from django.utils import timezone
@@ -31,6 +33,12 @@ from rest_framework.test import APIClient
 from db.launchpad import LaunchpadCompanies, LaunchpadRecruiters
 from db.user import ForgotPassword, User
 from utils.tests.unmanaged_db import UnmanagedDbTestCase
+
+try:
+    from utils.password_reset import wait_for_pending_reset_mail
+except ImportError:  # older code: the email was queued (or sent) in the request
+    def wait_for_pending_reset_mail(timeout=5.0):
+        return True
 
 MAIN_URL = "/api/v1/dashboard/user/forgot-password/"
 LAUNCHPAD_URL = "/api/v1/launchpad/forgot-password/"
@@ -64,12 +72,20 @@ class _Base(UnmanagedDbTestCase):
             "api.launchpad.launchpad_views.send_template_mail"
         ).start()
         self.addCleanup(mock.patch.stopall)
+        # Runs before stopall (cleanups are LIFO): no publish from this test
+        # may still be running when the next one starts.
+        self.addCleanup(self.drain)
+
+    def drain(self):
+        """Wait for the background thread to publish every handed-off email."""
+        self.assertTrue(wait_for_pending_reset_mail(5), "reset mail still pending")
 
     def post(self, url, data, fmt="json"):
         return self.client.post(url, data, format=fmt)
 
     def queued(self):
         """(context, subject, template) of every email put on the queue."""
+        self.drain()
         return [c.args for c in self.delay.call_args_list]
 
 
@@ -231,12 +247,68 @@ class MainForgotPasswordTests(_Base):
         self.delay.side_effect = ConnectionError("broker down")
         with self.assertLogs("security", level="ERROR") as logs:
             response = self.ask("anu@test.invalid")
+            self.drain()
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["message"]["general"], [GENERIC])
         text = "\n".join(logs.output)
         self.assertIn("password_reset_mail_queue_failed", text)
         self.assertNotIn("anu@test.invalid", text)
         self.assertNotIn(str(ForgotPassword.objects.get().id), text)
+
+    def test_slow_broker_does_not_slow_the_answer(self):
+        """Review finding on #3593: publishing to Redis inside the request
+        made a real account slower than an unknown one when the broker was
+        slow or down. The request must not wait for the publish at all."""
+        self.make_user()
+        self.delay.side_effect = lambda *a, **k: time.sleep(1.5)
+        start = time.perf_counter()
+        known = self.ask("anu@test.invalid")
+        known_seconds = time.perf_counter() - start
+        start = time.perf_counter()
+        unknown = self.ask("nobody@test.invalid")
+        unknown_seconds = time.perf_counter() - start
+        self.assertEqual(known.content, unknown.content)
+        self.assertLess(known_seconds, 0.75, "the request waited for the broker")
+        self.assertLess(unknown_seconds, 0.75)
+        self.assertEqual(len(self.queued()), 1)  # still sent, just later
+
+    def test_mail_is_published_off_the_request_thread(self):
+        self.make_user()
+        threads = []
+        self.delay.side_effect = lambda *a, **k: threads.append(threading.current_thread())
+        self.ask("anu@test.invalid")
+        self.drain()
+        self.assertEqual(len(threads), 1)
+        self.assertIsNot(threads[0], threading.current_thread())
+
+    def test_too_many_waiting_mails_are_dropped_and_logged(self):
+        """A flood while the broker hangs can't pile up without limit."""
+        self.make_user()
+        self.make_user("ben", "ben@test.invalid")
+        release = threading.Event()
+        self.addCleanup(release.set)
+        self.delay.side_effect = lambda *a, **k: release.wait(5)
+        with mock.patch("utils.password_reset.MAX_PENDING_RESET_MAILS", 1), \
+                self.assertLogs("security", level="ERROR") as logs:
+            first = self.ask("anu@test.invalid")   # held by the hung broker
+            second = self.ask("ben@test.invalid")  # no room: dropped
+        release.set()
+        self.assertEqual(first.content, second.content)
+        self.assertEqual([c[0]["email"] for c in self.queued()], ["anu@test.invalid"])
+        text = "\n".join(logs.output)
+        self.assertIn("password_reset_mail_dropped", text)
+        self.assertNotIn("ben@test.invalid", text)
+
+    def test_closed_publisher_is_logged_not_raised(self):
+        self.make_user()
+        with mock.patch("utils.password_reset._publisher.submit",
+                        side_effect=RuntimeError("cannot schedule new futures after shutdown")), \
+                self.assertLogs("security", level="ERROR") as logs:
+            response = self.ask("anu@test.invalid")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["message"]["general"], [GENERIC])
+        self.assertIn("password_reset_mail_queue_failed", "\n".join(logs.output))
+        self.assertTrue(wait_for_pending_reset_mail(1))  # its slot was given back
 
     # --- bad input: 400, never 500, never an account hint --------------------
 
@@ -373,6 +445,7 @@ class LaunchpadForgotPasswordTests(_Base):
         self.delay.side_effect = ConnectionError("broker down")
         with self.assertLogs("security", level="ERROR"):
             response = self.ask("hr@acme.test.invalid")
+            self.drain()
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["message"]["general"], [LAUNCHPAD_GENERIC])
 
@@ -416,6 +489,7 @@ class LaunchpadForgotPasswordTests(_Base):
         with self.assertLogs("security", level="DEBUG") as logs:
             for _ in range(4):
                 self.ask("hr@acme.test.invalid")
+            self.drain()
         text = "\n".join(logs.output)
         self.assertNotIn("hr@acme.test.invalid", text)
         self.assertNotIn(LaunchpadCompanies.objects.get().reset_token, text)
