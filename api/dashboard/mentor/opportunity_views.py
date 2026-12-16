@@ -8,6 +8,7 @@ from db.mentor import IgOpportunity, SystemActionLog
 from db.user import MentorScopeGrant
 from . import opportunity_serializers
 from .dash_mentor_helper import get_mentor_scopes, is_mentor_active
+from utils.public_endpoint import public_endpoint
 
 
 def _has_management_access(user_id, opportunity):
@@ -215,6 +216,7 @@ class IgOpportunityCloseAPI(APIView):
         return CustomResponse(general_message="Opportunity closed successfully.").get_success_response()
 
 
+@public_endpoint(reason="Public mentor opportunities")
 class PublicIgOpportunityListAPI(APIView):
     permission_classes = []
 

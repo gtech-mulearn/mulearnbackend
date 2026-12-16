@@ -13,6 +13,7 @@ from utils import problem_statement as ps_utils
 from utils.utils import CommonUtils
 
 from . import serializers
+from utils.public_endpoint import public_endpoint
 
 TAGS = ["Dashboard - Problem Statements (Learner)"]
 
@@ -26,6 +27,7 @@ def _published_or_none(statement_id):
     return _published().filter(id=statement_id).first()
 
 
+@public_endpoint(reason="Public problem statements (logged-in users get more, checked in code)")
 class ProblemStatementListAPI(APIView):
     """Public: anonymous callers get the list without per-user interaction status."""
     authentication_classes = [OptionalAuthentication]
@@ -79,6 +81,7 @@ class ProblemStatementListAPI(APIView):
         )
 
 
+@public_endpoint(reason="Public problem statement (logged-in users get more, checked in code)")
 class ProblemStatementDetailAPI(APIView):
     """Public: anonymous callers get the details without per-user interaction status."""
     authentication_classes = [OptionalAuthentication]

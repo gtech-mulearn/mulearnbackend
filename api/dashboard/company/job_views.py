@@ -15,6 +15,7 @@ from api.notification.audience import Audience
 from django.conf import settings
 from . import job_serializers
 from .company_views import _get_company_for_user
+from utils.public_endpoint import public_endpoint
 
 # Addon §6.4 — rate/abuse limit: cap how many drafts-pending-approval a
 # single mentor can have open at once, so an active grant can't be used to
@@ -446,6 +447,7 @@ class CompanyJobRejectAPI(APIView):
         return CustomResponse(general_message="Job rejected successfully.").get_success_response()
 
 
+@public_endpoint(reason="Public job board")
 class PublicJobAPI(APIView):
     permission_classes = []
 
@@ -570,6 +572,7 @@ class ApplicationStatusAPI(APIView):
             ).get_success_response()
         return CustomResponse(message=serializer.errors).get_failure_response()
 
+@public_endpoint(reason="Public company jobs")
 class PublicCompanyJobListAPI(APIView):
     permission_classes = []
 
@@ -696,6 +699,10 @@ class UserAppliedJobsAPI(APIView):
         ).get_success_response()
 
 
+@public_endpoint(
+    reason="Job view counter on the public job board",
+    review="H14: de-duplication trusts X-Forwarded-For (P1.5)",
+)
 class TrackJobViewAPIView(APIView):
     """
     POST /company/jobs/<job_id>/view/

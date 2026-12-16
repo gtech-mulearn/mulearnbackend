@@ -44,6 +44,7 @@ from django.contrib.auth.hashers import check_password
 from . import profile_serializer
 from .profile_serializer import LinkSocials, ResetPasswordSerialzier
 from .profile_serializer import UserTermSerializer
+from utils.public_endpoint import public_endpoint
 
 
 class UserProfileEditView(APIView):
@@ -303,6 +304,9 @@ class UserIgEditView(APIView):
         ).get_success_response()
 
 
+@public_endpoint(
+    reason="Public profile by muid (private ones refused in code); without a muid the code requires a login",
+)
 class UserProfileAPI(APIView):
     @extend_schema(
         tags=['Dashboard - Profile'],
@@ -355,6 +359,9 @@ class UserProfileAPI(APIView):
         return CustomResponse(response=serializer.data).get_success_response()
 
 
+@public_endpoint(
+    reason="Public profile: karma log by muid (private ones refused in code); without a muid the code requires a login",
+)
 class UserLogAPI(APIView):
     @extend_schema(
         tags=['Dashboard - Profile'],
@@ -511,6 +518,9 @@ class ShareUserProfileAPI(APIView):
             ).get_success_response()
 
 
+@public_endpoint(
+    reason="Public profile: levels by muid (private ones refused in code); without a muid the code requires a login",
+)
 class UserLevelsAPI(APIView):
     @extend_schema(
         tags=['Dashboard - Profile'],
@@ -546,6 +556,7 @@ class UserLevelsAPI(APIView):
         return CustomResponse(response=serializer.data).get_success_response()
 
 
+@public_endpoint(reason="Public profile: rank by muid")
 class UserRankAPI(APIView):
     @extend_schema(
         tags=['Dashboard - Profile'],
@@ -568,6 +579,9 @@ class UserRankAPI(APIView):
         return CustomResponse(response=serializer.data).get_success_response()
 
 
+@public_endpoint(
+    reason="Public profile: social links by muid (private ones refused in code); without a muid the code requires a login",
+)
 class GetSocialsAPI(APIView):
     @extend_schema(tags=['Dashboard - Profile'], description="Retrieve Get Socials.",
         responses={200: profile_serializer.LinkSocials},
@@ -666,6 +680,7 @@ class ResetPasswordAPI(APIView):
         ).get_success_response()
 
 
+@public_endpoint(reason="Shared profile QR code (private profiles refused in code)")
 class QrcodeRetrieveAPI(APIView):
     @extend_schema(tags=['Dashboard - Profile'], description="Retrieve Qrcode Retrieve.",
         responses={200: profile_serializer.UserShareQrcode},
@@ -695,6 +710,7 @@ class QrcodeRetrieveAPI(APIView):
             ).get_failure_response()
 
 
+@public_endpoint(reason="Public profile: badges by muid")
 class BadgesAPI(APIView):
     @extend_schema(tags=['Dashboard - Profile'], description="Retrieve Badges.",
         responses={200: inline_serializer("ProfileBadgesResponse", fields={
@@ -807,6 +823,7 @@ class UsertermAPI(APIView):
             return CustomResponse(response=response_data).get_failure_response()
 
 
+@public_endpoint(reason="Public karma feed: last month's top user and college")
 class KarmaFeedAPI(APIView):
     @extend_schema(tags=['Dashboard - Profile'], description="Retrieve Karma Feed.",
         responses={200: inline_serializer("ProfileKarmaFeedResponse", fields={
@@ -1017,6 +1034,10 @@ class UserPreferencesAPI(APIView):
         return CustomResponse(response=serializer.errors).get_failure_response()
 
     
+@public_endpoint(
+    reason="Public profile summary by muid",
+    review="returns name, college and domains of any muid without the is_public check",
+)
 class UserPermuteAPI(APIView):
     @extend_schema(
         tags=['Dashboard - Profile'],
