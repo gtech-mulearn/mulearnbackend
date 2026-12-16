@@ -8,8 +8,10 @@ from rest_framework.views import APIView
 
 from mu_celery.beat_test_cron import BEAT_TEST_COUNT_KEY
 from utils.response import CustomResponse
+from utils.public_endpoint import public_endpoint
 
 
+@public_endpoint(reason="Public counter")
 class BeatTestCountAPI(APIView):
     authentication_classes = []
     permission_classes = []

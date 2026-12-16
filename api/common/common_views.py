@@ -22,7 +22,12 @@ from .serializer import StudentInfoSerializer, CollegeInfoSerializer, LearningCi
 from api.dashboard.ig.dash_ig_serializer import InterestGroupSerializer
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiResponse
 from rest_framework import serializers as s
+from utils.public_endpoint import public_endpoint
 
+@public_endpoint(
+    reason="Public learning circle details",
+    review="M4: heavy uncached query, anyone can trigger it",
+)
 class LcDetailsAPI(APIView):
     @extend_schema(
         tags=['Common'],
@@ -57,6 +62,10 @@ class LcDetailsAPI(APIView):
 
         return CustomResponse(response=serializer.data).get_success_response()
 
+@public_endpoint(
+    reason="Public learning circle list",
+    review="M4: heavy uncached query, anyone can trigger it",
+)
 class LcListAPI(APIView):
     @extend_schema(
         tags=['Common'],
@@ -115,6 +124,10 @@ class LcListAPI(APIView):
         )
 
     
+@public_endpoint(
+    reason="Public learning circle stats",
+    review="M4: heavy uncached query, anyone can trigger it",
+)
 class LcDashboardAPI(APIView):
     @extend_schema(tags=['Common'], description="Retrieve Lc Dashboard.",
         responses={200: inline_serializer("CommonLcDashboardResponse", fields={
@@ -403,6 +416,7 @@ class LcReportDownloadAPI(APIView):
         return CommonUtils.generate_csv(student_info_data, "Learning Circle Report")
 
 
+@public_endpoint(reason="Public college-wise learning circle report")
 class CollegeWiseLcReport(APIView):
     @extend_schema(
         tags=['Common'],
@@ -451,6 +465,7 @@ class CollegeWiseLcReport(APIView):
         )
 
 
+@public_endpoint(reason="Public college-wise learning circle report (CSV)")
 class CollegeWiseLcReportCSV(APIView):
     @extend_schema(
         tags=['Common'],
@@ -598,6 +613,7 @@ class LearningCircleEnrollmentCSV(APIView):
         return CommonUtils.generate_csv(lc_enrollment, "Learning Enrollment Report")
 
 
+@public_endpoint(reason="Public site counters")
 class GlobalCountAPI(APIView):
     @extend_schema(tags=['Common'], description="Retrieve Global Count.",
         responses={200: inline_serializer("CommonGlobalCountResponse", fields={
@@ -643,6 +659,7 @@ class GlobalCountAPI(APIView):
         return CustomResponse(response=data).get_success_response()
 
 
+@public_endpoint(reason="Public GTA Sandshore stats")
 class GTASANDSHOREAPI(APIView):
     @extend_schema(tags=['Common'], description="Retrieve G T A S A N D S H O R E.",
         responses={200: inline_serializer("CommonGtasandshoreResponse", fields={
@@ -691,6 +708,7 @@ class GTASANDSHOREAPI(APIView):
         return CustomResponse(response=grouped_colleges).get_success_response()
 
 
+@public_endpoint(reason="Public profile picture by muid")
 class UserProfilePicAPI(APIView):
     @extend_schema(tags=['Common'], description="Retrieve User Profile Pic.",
         responses={200: inline_serializer("CommonUserProfilePicResponse", fields={
@@ -710,6 +728,7 @@ class UserProfilePicAPI(APIView):
         return CustomResponse(response={'image': user.profile_pic}).get_success_response()
 
 
+@public_endpoint(reason="Public interest group list")
 class ListIGAPI(APIView):
 
     @extend_schema(tags=['Common'], description="Retrieve List I G.",
@@ -730,6 +749,7 @@ class ListIGAPI(APIView):
         return CustomResponse(response=InterestGroup.objects.filter(status=InterestGroupStatus.ACTIVE.value).values("name")).get_success_response()
 
 
+@public_endpoint(reason="Public interest group page")
 class IGDetailAPI(APIView):
     @extend_schema(
         tags=['Common'],
@@ -758,6 +778,7 @@ class IGDetailAPI(APIView):
         return CustomResponse(
             response={"interestGroup": serializer.data}
         ).get_success_response()
+@public_endpoint(reason="Public level list")
 class ListAllLevelInfo(APIView):
     @extend_schema(tags=['Common'], description="Retrieve List All Level Info.",
         responses={200: inline_serializer("CommonListAllLevelInfoResponse", fields={
@@ -831,6 +852,7 @@ class ListAllLevelInfo(APIView):
             })
         return CustomResponse(response=response).get_success_response()
 
+@public_endpoint(reason="Public top users per interest group")
 class ListTopIgUsersAPI(APIView):
 
     @extend_schema(tags=['Common'], description="Retrieve List Top Ig Users.",
@@ -895,6 +917,7 @@ class ListTopIgUsersAPI(APIView):
         return CustomResponse(response=user_karma_by_ig).get_success_response()
 
 
+@public_endpoint(reason="Public top-100 leaderboard")
 class BekenAPI(APIView):
     @extend_schema(
         tags=['Common'],
@@ -927,6 +950,7 @@ class BekenAPI(APIView):
         return json.loads(json.dumps(UserLeaderboardSerializer(user_info, many=True).data))
 
 
+@public_endpoint(reason="Public learning circle filter: colleges")
 class LcCollegeAPI(APIView):
     @extend_schema(
         tags=['Common'],
@@ -957,6 +981,7 @@ class LcCollegeAPI(APIView):
 
 
 
+@public_endpoint(reason="Public learning circle filter: districts")
 class LcDistrictAPI(APIView):
     @extend_schema(
         tags=['Common'],
@@ -974,6 +999,7 @@ class LcDistrictAPI(APIView):
             }
         ).get_success_response()
 
+@public_endpoint(reason="Public learning circle filter: states")
 class LcStateAPI(APIView):
     @extend_schema(
         tags=['Common'],
@@ -992,6 +1018,7 @@ class LcStateAPI(APIView):
         ).get_success_response()
 
 
+@public_endpoint(reason="Public learning circle filter: countries")
 class LcCountryAPI(APIView):
     @extend_schema(
         tags=['Common'],

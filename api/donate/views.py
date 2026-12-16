@@ -22,6 +22,7 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.platypus import Paragraph, Table, TableStyle
 from reportlab.lib.units import mm
 from drf_spectacular.utils import extend_schema
+from utils.public_endpoint import public_endpoint
 
 razorpay_client = razorpay.Client(auth=(RAZORPAY_ID, RAZORPAY_SECRET))
 
@@ -423,6 +424,7 @@ def get_or_create_donor(email, donor_data):
         raise ValueError(f"Invalid donor data: {serializer.errors}")
 
 
+@public_endpoint(reason="Donations: donors do not log in")
 class RazorPayOrderAPI(APIView):
     @extend_schema(
         tags=['Donate'],
@@ -459,6 +461,10 @@ class RazorPayOrderAPI(APIView):
             return CustomResponse(general_message=str(e)).get_failure_response()
 
 
+@public_endpoint(
+    reason="Donations: donors do not log in",
+    review="H12: payment replay / donor overwrite (P0.13, parked)",
+)
 class RazorPayVerification(APIView):
     @extend_schema(
         tags=['Donate'],
@@ -590,6 +596,10 @@ class RazorPayVerification(APIView):
 # RECURRING PAYMENT APIs (Subscriptions)
 # ============================================
 
+@public_endpoint(
+    reason="Donations: donors do not log in",
+    review="H4/M5: each call creates a Razorpay plan, no throttle",
+)
 class RazorPaySubscriptionAPI(APIView):
     
     @extend_schema(
@@ -692,6 +702,10 @@ class RazorPaySubscriptionAPI(APIView):
             return CustomResponse(general_message=hidden_error("donate_subscription_create", "Error creating subscription.")).get_failure_response()
 
 
+@public_endpoint(
+    reason="Donations: donors do not log in",
+    review="H12: payment replay / donor overwrite (P0.13, parked)",
+)
 class RazorPaySubscriptionVerification(APIView):
     
     @extend_schema(
@@ -833,6 +847,10 @@ class RazorPaySubscriptionVerification(APIView):
 # BANK TRANSFER API (for donations >= 5L)
 # ============================================
 
+@public_endpoint(
+    reason="Donations: donors do not log in",
+    review="H12: payment replay / donor overwrite (P0.13, parked)",
+)
 class BankTransferAPI(APIView):
     """
     Handle bank transfer donations for amounts >= ₹5,00,000.

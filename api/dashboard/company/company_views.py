@@ -12,6 +12,7 @@ from api.notification.service import NotificationService
 from api.notification.types import NotificationType
 from api.notification.audience import Audience
 from . import serializers
+from utils.public_endpoint import public_endpoint
 
 
 # PRD §4.4.5 open question, resolved: a small cap keeps the co-admin access
@@ -761,6 +762,7 @@ def _notify_admins_company_action(actor, company, action_description):
     )
 
 
+@public_endpoint(reason="Public company page")
 class PublicCompanyProfileAPI(APIView):
     permission_classes = []
 
