@@ -30,6 +30,12 @@ from . import dash_user_serializer
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiResponse
 from rest_framework import serializers as s
 from utils.public_endpoint import public_endpoint
+from utils.password_reset import (
+    MAX_RESET_IDENTIFIER_LENGTH,
+    RESET_SENT_MESSAGE,
+    allow_reset_email,
+    queue_reset_email,
+)
 
 BE_DOMAIN_NAME = decouple_config("BE_DOMAIN_NAME")
 
@@ -424,46 +430,53 @@ class UserVerificationCSV(APIView):
 
 @public_endpoint(
     reason="Password reset request: the user is logged out",
-    review="H4: account enumeration and unlimited emails (P1.5, P1.6)",
+    review="H4: no per-IP throttle yet (P1.5)",
 )
 class ForgotPasswordAPI(APIView):
+    """Start a password reset.
+
+    The answer is the same for every outcome (account found, not found,
+    suspended, capped, mail queue down), so it cannot be used to find out
+    who has an account (audit H4, P1.6). The mail goes through Celery after
+    the commit, so a real account is not slower to answer either.
+    """
+
     @extend_schema(tags=['Dashboard - User'], description="Create Forgot Password.",
-        responses={200: OpenApiResponse(description="Forgot-password email sent")},
+        responses={200: OpenApiResponse(description="Same answer whether or not the account exists")},
     )
     def post(self, request):
         email_muid = request.data.get("emailOrMuid")
-
-        if not (
-            user := User.objects.filter(
-                Q(muid=email_muid) | Q(email=email_muid)
-            ).first()
+        if isinstance(email_muid, str):
+            email_muid = email_muid.strip()
+        if (
+            not isinstance(email_muid, str)
+            or not email_muid
+            or len(email_muid) > MAX_RESET_IDENTIFIER_LENGTH
         ):
             return CustomResponse(
-                general_message="User not exist"
+                general_message="emailOrMuid is required"
             ).get_failure_response()
 
-        created_at = DateTimeUtils.get_current_utc_time()
-        expiry = created_at + timedelta(seconds=900)  # 15 minutes
+        user = User.objects.filter(
+            Q(muid=email_muid) | Q(email=email_muid)
+        ).first()
 
-        forget_user = ForgotPassword.objects.create(
-            id=uuid.uuid4(), user=user, expiry=expiry, created_at=created_at
-        )
-
-        receiver_mail = user.email
-        html_address = ["forgot_password.html"]
-        context = {
-            "email": receiver_mail,
-            "token": forget_user.id,
-        }
-
-        send_template_mail(
-            context=context,
-            subject="Password Reset Requested",
-            address=html_address,
-        )
+        if user and user.email and allow_reset_email("main", user.id):
+            created_at = DateTimeUtils.get_current_utc_time()
+            expiry = created_at + timedelta(seconds=900)  # 15 minutes
+            forget_user = ForgotPassword.objects.create(
+                id=uuid.uuid4(), user=user, expiry=expiry, created_at=created_at
+            )
+            queue_reset_email(
+                {"email": user.email, "token": forget_user.id},
+                "Password Reset Requested",
+                ["forgot_password.html"],
+                kind="main",
+                account_id=user.id,
+            )
 
         return CustomResponse(
-            general_message="Forgot Password Email Send Successfully"
+            general_message=RESET_SENT_MESSAGE
         ).get_success_response()
 
 
