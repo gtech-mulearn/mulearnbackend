@@ -31,6 +31,7 @@ from utils.types import ManagementType
 from utils.utils import DateTimeUtils, CommonUtils
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiResponse
 from rest_framework import serializers as s
+from utils.public_endpoint import public_endpoint
 
 
 class AchievementListAPIView(APIView):
@@ -358,6 +359,7 @@ class AchievementDeleteAPIView(APIView):
         ).get_success_response()
 
 
+@public_endpoint(reason="Public profile: achievements by muid")
 class UserAchievementsListAPIView(APIView):
     @extend_schema(
         tags=['Dashboard - Achievement'],

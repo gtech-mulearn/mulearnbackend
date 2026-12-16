@@ -46,6 +46,7 @@ from .serializers import (
     UnverifiedOrganizationsSerializer,
 )
 from drf_spectacular.utils import extend_schema, OpenApiResponse
+from utils.public_endpoint import public_endpoint
 
 
 class InstitutionPostUpdateDeleteAPI(APIView):
@@ -170,6 +171,7 @@ class InstitutionPostUpdateDeleteAPI(APIView):
 
 
 
+@public_endpoint(reason="Public institution list")
 class InstitutionAPI(APIView):
     @extend_schema(
         tags=['Dashboard - Organisation'],

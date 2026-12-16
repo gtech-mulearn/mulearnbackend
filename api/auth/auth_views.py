@@ -6,6 +6,7 @@ from utils.response import CustomResponse
 from utils.exception import hidden_error
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiResponse
 from rest_framework import serializers as s
+from utils.public_endpoint import public_endpoint
 
 
 AUTH_DOMAIN = decouple.config("AUTH_DOMAIN")
@@ -68,6 +69,10 @@ def _forward_to_auth(path, payload, failure_message, success_message=None):
     return CustomResponse(response=data.get("response")).get_success_response()
 
 
+@public_endpoint(
+    reason="Google login (mobile): the caller has no token yet",
+    review="H4: no throttle yet (P1.5)",
+)
 class GoogleMobileAuthProxyAPI(APIView):
     """
     Proxy endpoint for Google mobile authentication.
@@ -97,6 +102,10 @@ class GoogleMobileAuthProxyAPI(APIView):
         )
 
 
+@public_endpoint(
+    reason="Apple login (mobile): the caller has no token yet",
+    review="H4: no throttle yet (P1.5)",
+)
 class AppleMobileAuthProxyAPI(APIView):
     """
     Proxy endpoint for Apple mobile authentication.
@@ -131,6 +140,7 @@ class AppleMobileAuthProxyAPI(APIView):
         )
 
 
+@public_endpoint(reason="Login: the caller has no token yet", review="H4: no throttle yet (P1.5)")
 class UserAuthenticationProxyAPI(APIView):
     """
     Proxy endpoint for email/password user authentication.
@@ -161,6 +171,10 @@ class UserAuthenticationProxyAPI(APIView):
         )
 
 
+@public_endpoint(
+    reason="Token refresh: the access token has expired by then",
+    review="H4: no throttle yet (P1.5)",
+)
 class RefreshTokenProxyAPI(APIView):
     """
     Proxy endpoint for token refresh.

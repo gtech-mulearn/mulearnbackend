@@ -4,7 +4,12 @@ from rest_framework import status
 from db.user import User
 from db.task import TaskList, KarmaActivityLog
 from utils.response import CustomResponse
+from utils.public_endpoint import public_endpoint
 
+@public_endpoint(
+    reason="muFIFA partner: was a task verified",
+    review="H4/M5: muid + email oracle, no throttle and no partner key",
+)
 class ExternalTaskVerificationAPI(APIView):
     def get(self, request):
         muid = request.query_params.get('muid')

@@ -31,6 +31,7 @@ from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiRespo
 from drf_spectacular.openapi import OpenApiTypes
 from rest_framework import serializers as s
 from utils.schema_utils import CustomResponseSerializer
+from utils.public_endpoint import public_endpoint
 
 
 # search_fields/sort_fields shared by TaskListAPI, TaskActiveListAPI, TaskInactiveListAPI,
@@ -233,6 +234,7 @@ def _fetch_task_reference_data(keys=None):
     return result
 
 
+@public_endpoint(reason="Public task list (logged-in users get their status, checked in code)")
 class TaskPublicListAPI(APIView):
     authentication_classes = [OptionalAuthentication]
 
