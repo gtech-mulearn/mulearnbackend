@@ -25,7 +25,6 @@ import uuid
 from datetime import timedelta
 from unittest import mock
 
-from django.core.cache import cache
 from django.test import override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -212,13 +211,44 @@ class MainForgotPasswordTests(_Base):
         self.assertEqual(emails.count("anu@test.invalid"), 3)
         self.assertEqual(emails.count("ben@test.invalid"), 1)
 
-    def test_allowed_again_after_the_hour(self):
+    def _clock(self):
+        """Patch the clock the cache uses for expiry; returns a setter for
+        how many seconds to move it forward."""
+        real_time = time.time
+        offset = {"seconds": 0.0}
+        patcher = mock.patch("time.time", side_effect=lambda: real_time() + offset["seconds"])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return lambda seconds: offset.__setitem__("seconds", seconds)
+
+    def test_cap_window_expires_one_hour_after_the_first_request(self):
+        """The counter really expires (no cache.clear()): if it were stored
+        forever or with the wrong timeout, the user could never reset again."""
         self.make_user()
+        move_clock = self._clock()
         for _ in range(4):
             self.ask("anu@test.invalid")
-        cache.clear()  # the hour's counter expired
+        self.assertEqual(len(self.queued()), 3)
+
+        move_clock(59 * 60)  # still inside the hour
+        self.ask("anu@test.invalid")
+        self.assertEqual(len(self.queued()), 3)
+
+        # One hour after the FIRST request; the capped requests since then
+        # did not push the window back.
+        move_clock(60 * 60 + 5)
         self.ask("anu@test.invalid")
         self.assertEqual(len(self.queued()), 4)
+
+    def test_new_window_has_its_own_three(self):
+        self.make_user()
+        move_clock = self._clock()
+        for _ in range(3):
+            self.ask("anu@test.invalid")
+        move_clock(60 * 60 + 5)
+        for _ in range(4):
+            self.ask("anu@test.invalid")
+        self.assertEqual(len(self.queued()), 6)  # 3 + 3, the 4th of the new hour capped
 
     def test_capped_request_is_logged_without_the_email(self):
         user = self.make_user()
