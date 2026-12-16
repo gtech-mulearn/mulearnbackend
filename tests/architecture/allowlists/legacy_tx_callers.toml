@@ -2,4 +2,10 @@
 # (building_blocks/persistence/command.py, issue 0021). One "path/from/repo/root.py::function"
 # string each. This list only shrinks: add a call site only while its code moves into a
 # module, and remove it when the move is done. @command reads this file once per process.
-callers = []
+callers = [
+    # Issue 0095: add_karma writes its rows and credits wallets in one transaction, and
+    # remove_karma deletes its rows and debits wallets in one; contributions' legacy-karma
+    # commands join them. Remove both when utils/karma.py moves into contributions.
+    "utils/karma.py::add_karma",
+    "utils/karma.py::remove_karma",
+]

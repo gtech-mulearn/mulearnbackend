@@ -1,3 +1,4 @@
+import ast
 import logging
 
 import pytest
@@ -281,10 +282,17 @@ def test_a_violation_outside_strict_mode_still_runs_the_command_inside_a_transac
     assert violation_count() == before + 1
 
 
-def test_the_legacy_caller_allowlist_starts_empty():
+def test_each_listed_legacy_caller_names_a_function_that_exists():
+    # The list holds call sites only while their code moves into a module (issue 0095 added the
+    # first two); a stale entry would let a new caller of the same name through.
     command_module.legacy_callers.cache_clear()
 
-    assert command_module.legacy_callers() == frozenset()
+    for caller in command_module.legacy_callers():
+        path, separator, name = caller.partition("::")
+        assert separator and path.endswith(".py") and name.isidentifier(), caller
+        tree = ast.parse((command_module.ROOT / path).read_text(encoding="utf-8"))
+        functions = {node.name for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        assert name in functions, caller
 
 
 @transactional

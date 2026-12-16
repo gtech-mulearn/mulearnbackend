@@ -5,6 +5,8 @@ from utils.utils import DateTimeUtils
 from django.db import transaction
 from django.db.models import F
 
+from modules.contributions.public import record_legacy_awards, remove_legacy_awards
+
 
 def notify_karma_change(notif_type, recipient_id, actor_id, task_title, karma, kal_id, entity_type=None):
     """
@@ -95,44 +97,51 @@ def add_karma(
             )
             for uid in user_ids
         ]
-        KarmaActivityLog.objects.bulk_create(kal_rows)
-        Wallet.objects.filter(user_id__in=user_ids).update(
-            karma=F("karma") + karma,
-            karma_last_updated_at=DateTimeUtils.get_current_utc_time(),
-            updated_at=DateTimeUtils.get_current_utc_time(),
-        )
-        for row in kal_rows:
-            notify_karma_change(
-                NotificationType.KARMA_AWARDED, row.user_id, approved_by, task.title, karma, row.id
+        # The rows, their marks, the ledger and the wallets commit together (issue 0095).
+        with transaction.atomic():
+            KarmaActivityLog.objects.bulk_create(kal_rows)
+            # The ledger moves the wallets of the users it is on for (issue 0095); the rest move here.
+            on_ledger = record_legacy_awards([row.id for row in kal_rows], reason=task.title)
+            Wallet.objects.filter(user_id__in=[row.user_id for row in kal_rows if row.id not in on_ledger]).update(
+                karma=F("karma") + karma,
+                karma_last_updated_at=DateTimeUtils.get_current_utc_time(),
+                updated_at=DateTimeUtils.get_current_utc_time(),
             )
+            for row in kal_rows:
+                notify_karma_change(
+                    NotificationType.KARMA_AWARDED, row.user_id, approved_by, task.title, karma, row.id
+                )
     else:
         if not User.objects.filter(id=user_id).exists():
             return False
-        kal = KarmaActivityLog.objects.create(
-            id=str(uuid.uuid4()),
-            user_id=user_id,
-            karma=karma,
-            task=task,
-            updated_by_id=user_id,
-            created_by_id=user_id,
-            appraiser_approved=True,
-            peer_approved=True,
-            appraiser_approved_by_id=approved_by,
-            peer_approved_by_id=approved_by,
-            task_message_id="none",
-            lobby_message_id="none",
-            dm_message_id="none",
-        )
+        with transaction.atomic():  # as above
+            kal = KarmaActivityLog.objects.create(
+                id=str(uuid.uuid4()),
+                user_id=user_id,
+                karma=karma,
+                task=task,
+                updated_by_id=user_id,
+                created_by_id=user_id,
+                appraiser_approved=True,
+                peer_approved=True,
+                appraiser_approved_by_id=approved_by,
+                peer_approved_by_id=approved_by,
+                task_message_id="none",
+                lobby_message_id="none",
+                dm_message_id="none",
+            )
 
-        wallet = Wallet.objects.filter(user_id=user_id).first()
-        wallet.karma += karma
-        wallet.karma_last_updated_at = DateTimeUtils.get_current_utc_time()
-        wallet.updated_at = DateTimeUtils.get_current_utc_time()
-        wallet.save()
+            if kal.id not in record_legacy_awards([kal.id], reason=task.title):
+                # Locked: save() writes the whole row, so a change made meanwhile would be lost.
+                wallet = Wallet.objects.select_for_update().filter(user_id=user_id).first()
+                wallet.karma += karma
+                wallet.karma_last_updated_at = DateTimeUtils.get_current_utc_time()
+                wallet.updated_at = DateTimeUtils.get_current_utc_time()
+                wallet.save()
 
-        notify_karma_change(
-            NotificationType.KARMA_AWARDED, user_id, approved_by, task.title, karma, kal.id
-        )
+            notify_karma_change(
+                NotificationType.KARMA_AWARDED, user_id, approved_by, task.title, karma, kal.id
+            )
     return True
 
 
@@ -157,7 +166,7 @@ def remove_karma(
     if User.objects.filter(id__in=user_ids).count() != len(user_ids):
         return False
     with transaction.atomic():
-        removed = []
+        removed = []  # (user id, the id of the row deleted for them)
         for uid in user_ids:
             latest = (
                 KarmaActivityLog.objects.filter(user_id=uid, task=task)
@@ -170,13 +179,16 @@ def remove_karma(
             deleted, _ = KarmaActivityLog.objects.filter(id=latest.id).delete()
             if not deleted:
                 continue
-            removed.append(uid)
+            removed.append((uid, latest.id))
             # dispatch() writes the notification only after the transaction commits.
             notify_karma_change(
                 NotificationType.KARMA_REMOVED, uid, removed_by, task.title, karma, latest.id
             )
-        if removed:
-            Wallet.objects.filter(user_id__in=removed).update(
+        # The ledger takes back the awards it holds (issue 0095); the rest are debited here.
+        on_ledger = remove_legacy_awards(removed, removed_by=removed_by, reason=task.title) if removed else frozenset()
+        debited = [uid for uid, row_id in removed if row_id not in on_ledger]
+        if debited:
+            Wallet.objects.filter(user_id__in=debited).update(
                 karma=F("karma") - karma,
                 karma_last_updated_at=DateTimeUtils.get_current_utc_time(),
                 updated_at=DateTimeUtils.get_current_utc_time(),

@@ -555,14 +555,18 @@ def _append_once(
     event: Callable[..., IntegrationEvent],
     within_balance: Callable[[int], int] | None = None,
     not_for: str | None = None,
+    submission_id: str | None = None,
+    org_id: str | None = None,
+    ig_id: str | None = None,
 ) -> EntryResult:
-    """Append one entry with no submission, idempotent on (source, source_ref), and publish
+    """Append one entry outside the submission flow, idempotent on (source, source_ref), and publish
     ``event`` for it. ``amount`` is the entry's signed amount; ``within_balance(balance)``, if given,
     checks it against the balance read under the wallet lock, after a replay has been answered.
-    An entry for ``not_for``'s own wallet is refused (SelfAdjustmentNotAllowed).
+    An entry for ``not_for``'s own wallet is refused (SelfAdjustmentNotAllowed). ``submission_id``,
+    ``org_id`` and ``ig_id`` are the entry's: a legacy row's award names its row (issue 0095).
 
     Locks the wallet, then reads the ledger under it. A replay is the same member, type and amount
-    under the key; any other use of the key is refused (SourceRefTaken)."""
+    under the key, naming the same submission; any other use of the key is refused (SourceRefTaken)."""
     wallet = _locked_wallet(user_id)
     user_id = wallet.user_id  # the stored spelling (_locked_wallet)
     if not_for is not None and user_id == not_for:
@@ -570,7 +574,7 @@ def _append_once(
     # A locking read: entries for one member queue on their wallet, and each sees the one before.
     existing = _held(source, source_ref)
     if existing is not None:
-        return _replayed_entry(existing, user_id, entry_type, amount)
+        return _replayed_entry(existing, user_id, entry_type, amount, submission_id)
     if within_balance is not None:
         within_balance(wallet.karma)
 
@@ -578,11 +582,14 @@ def _append_once(
     entry = LedgerEntryRow(
         entry_uuid=uuid7_str(),
         user_id=user_id,
+        submission_id=submission_id,
         entry_type=entry_type.value,
         amount=amount,
         source=source,
         source_ref=source_ref,
         period=clock.period_key(now),
+        org_id=org_id,
+        ig_id=ig_id,
         reason=reason,
         created_by=actor_id,
         created_at=now,
@@ -595,16 +602,18 @@ def _append_once(
         existing = _held(source, source_ref)
         if existing is None:
             raise
-        return _replayed_entry(existing, user_id, entry_type, amount)
+        return _replayed_entry(existing, user_id, entry_type, amount, submission_id)
     _move_balance(wallet, amount, now)
     outbox.publish(event(**_entry_facts(entry)))
     return EntryResult(entry_id=entry.entry_uuid, amount=amount, created=True)
 
 
-def _replayed_entry(existing: LedgerEntryRow, user_id: str, entry_type: EntryType, amount: int) -> EntryResult:
+def _replayed_entry(
+    existing: LedgerEntryRow, user_id: str, entry_type: EntryType, amount: int, submission_id: str | None = None
+) -> EntryResult:
     """The same entry again returns it; any other use of its key is refused."""
     same = (existing.user_id, existing.entry_type, existing.amount, existing.submission_id)
-    if same != (user_id, entry_type.value, amount, None):
+    if same != (user_id, entry_type.value, amount, submission_id):
         raise SourceRefTaken()
     return EntryResult(entry_id=existing.entry_uuid, amount=existing.amount, created=False)
 
