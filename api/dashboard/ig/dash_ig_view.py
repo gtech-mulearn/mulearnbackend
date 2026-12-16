@@ -38,6 +38,7 @@ from utils.types import RoleType
 from utils.utils import DateTimeUtils
 from drf_spectacular.utils import extend_schema
 from api.notification.notifications_utils import NotificationUtils
+from utils.public_endpoint import public_endpoint
 
 
 def _validate_muids(request_data, fields=("leads", "mentors", "thinktank")):
@@ -1287,6 +1288,7 @@ def _cached_ig_list(key, build):
     return cached_ig_list(key, build, IG_LIST_CACHE_TTL)
 
 
+@public_endpoint(reason="Interest group list (logged-in users get more, checked in code)")
 class InterestGroupListApi(APIView):
     @extend_schema(
         tags=['Dashboard - Ig'],
@@ -1319,6 +1321,7 @@ class InterestGroupListApi(APIView):
         return json.loads(json.dumps(serializer.data, default=str))
 
 
+@public_endpoint(reason="Public interest group list")
 class PublicInterestGroupListApi(APIView):
     @extend_schema(
         tags=['Dashboard - Ig'],

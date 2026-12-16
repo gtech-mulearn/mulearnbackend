@@ -23,6 +23,7 @@ from utils.types import RoleType
 from utils.utils import CommonUtils
 
 from .serializers import GenreReadSerializer, GenreWriteSerializer
+from utils.public_endpoint import public_endpoint
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -40,6 +41,7 @@ def _is_admin(request):
 # GENRE LIST + CREATE
 # ─────────────────────────────────────────────────────────────────────────────
 
+@public_endpoint("GET", reason="Public comic genres (writes check admin in code)")
 class GenreListCreateView(APIView):
     """
     GET  /muComics/comics/genres/
@@ -130,6 +132,7 @@ class GenreListCreateView(APIView):
 # GENRE DETAIL — GET / PATCH / DELETE (soft deactivate)
 # ─────────────────────────────────────────────────────────────────────────────
 
+@public_endpoint("GET", reason="Public comic genres (writes check admin in code)")
 class GenreDetailView(APIView):
     """
     GET    → active genres only for non-admins (and unauthenticated users); any genre for admins.

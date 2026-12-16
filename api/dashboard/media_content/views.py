@@ -59,6 +59,7 @@ from api.notification.types import NotificationType
 from api.notification.audience import Audience
 
 from drf_spectacular.utils import extend_schema
+from utils.public_endpoint import public_endpoint
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -253,6 +254,10 @@ def _notify_new_media_content(record, actor_id, link_ids=None, *, can_announce_g
 
 
 
+@public_endpoint(
+    "GET",
+    reason="Public media content (PublicGetMixin: GET has no login; writes need one)",
+)
 class OfficeHoursListCreateAPI(PublicGetMixin, APIView):
     """
     GET  /media-content/office-hours/  — Public paginated list of sessions.
@@ -335,6 +340,10 @@ class OfficeHoursListCreateAPI(PublicGetMixin, APIView):
         ).get_success_response()
 
 
+@public_endpoint(
+    "GET",
+    reason="Public media content (PublicGetMixin: GET has no login; writes need one)",
+)
 class OfficeHoursDetailAPI(PublicGetMixin, APIView):
     """
     GET    /media-content/office-hours/<record_id>/  — Public session detail.
@@ -458,6 +467,10 @@ class OfficeHoursDetailAPI(PublicGetMixin, APIView):
 # Salt Mango Tree
 # ─────────────────────────────────────────────────────────────────────────────
 
+@public_endpoint(
+    "GET",
+    reason="Public media content (PublicGetMixin: GET has no login; writes need one)",
+)
 class SaltMangoTreeListCreateAPI(PublicGetMixin, APIView):
     """
     GET  /media-content/salt-mango-tree/  — Public paginated list of episodes.
@@ -524,6 +537,10 @@ class SaltMangoTreeListCreateAPI(PublicGetMixin, APIView):
         ).get_success_response()
 
 
+@public_endpoint(
+    "GET",
+    reason="Public media content (PublicGetMixin: GET has no login; writes need one)",
+)
 class SaltMangoTreeDetailAPI(PublicGetMixin, APIView):
     """
     GET    /media-content/salt-mango-tree/<record_id>/
@@ -616,6 +633,10 @@ class SaltMangoTreeDetailAPI(PublicGetMixin, APIView):
 # Inspiration Station Radio
 # ─────────────────────────────────────────────────────────────────────────────
 
+@public_endpoint(
+    "GET",
+    reason="Public media content (PublicGetMixin: GET has no login; writes need one)",
+)
 class InspirationStationListCreateAPI(PublicGetMixin, APIView):
     """
     GET  /media-content/inspiration-station/  — Public paginated list.
@@ -682,6 +703,10 @@ class InspirationStationListCreateAPI(PublicGetMixin, APIView):
         ).get_success_response()
 
 
+@public_endpoint(
+    "GET",
+    reason="Public media content (PublicGetMixin: GET has no login; writes need one)",
+)
 class InspirationStationDetailAPI(PublicGetMixin, APIView):
     """
     GET    /media-content/inspiration-station/<record_id>/
@@ -774,6 +799,10 @@ class InspirationStationDetailAPI(PublicGetMixin, APIView):
 # Grab Your Superpowers
 # ─────────────────────────────────────────────────────────────────────────────
 
+@public_endpoint(
+    "GET",
+    reason="Public media content (PublicGetMixin: GET has no login; writes need one)",
+)
 class GrabYourSuperpowersListCreateAPI(PublicGetMixin, APIView):
     """
     GET  /media-content/grab-your-superpowers/  — Public paginated list of sessions.
@@ -840,6 +869,10 @@ class GrabYourSuperpowersListCreateAPI(PublicGetMixin, APIView):
         ).get_success_response()
 
 
+@public_endpoint(
+    "GET",
+    reason="Public media content (PublicGetMixin: GET has no login; writes need one)",
+)
 class GrabYourSuperpowersDetailAPI(PublicGetMixin, APIView):
     """
     GET    /media-content/grab-your-superpowers/<record_id>/

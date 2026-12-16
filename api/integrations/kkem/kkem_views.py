@@ -20,8 +20,10 @@ from . import kkem_helper
 from .kkem_serializer import KKEMAuthorization, KKEMUserSerializer
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiResponse
 from rest_framework import serializers as s
+from utils.public_endpoint import public_endpoint
 
 
+@public_endpoint(reason="KKEM partner API: @token_required checks the partner key")
 class KKEMBulkKarmaAPI(APIView):
     @integrations_helper.token_required(IntegrationType.KKEM.value)
     @extend_schema(
@@ -72,6 +74,7 @@ class KKEMBulkKarmaAPI(APIView):
         return CustomResponse(response=serialized_users.data).get_success_response()
 
 
+@public_endpoint(reason="KKEM partner API: @token_required checks the partner key")
 class KKEMIndividualKarmaAPI(APIView):
     @integrations_helper.token_required(IntegrationType.KKEM.value)
     @extend_schema(
@@ -99,6 +102,10 @@ class KKEMIndividualKarmaAPI(APIView):
         return CustomResponse(response=serializer.data).get_success_response()
 
 
+@public_endpoint(
+    reason="KKEM account linking: request and email confirmation",
+    review="M5: KKEM integration hardening",
+)
 class KKEMAuthorizationAPI(APIView):
     @extend_schema(tags=['Integrations - Kkem'], description="Create K K E M Authorization.",
         responses={200: OpenApiResponse(description="Authorization created; confirmation email sent.")},
@@ -171,6 +178,10 @@ class KKEMAuthorizationAPI(APIView):
             return CustomResponse(general_message=str(e)).get_failure_response()
 
 
+@public_endpoint(
+    reason="KKEM account linking: log in with the muLearn password",
+    review="H4: no throttle yet (P1.5)",
+)
 class KKEMIntegrationLogin(APIView):
     @extend_schema(tags=['Integrations - Kkem'], description="Create K K E M Integration Login.",
         responses={200: inline_serializer(
@@ -227,6 +238,10 @@ class KKEMIntegrationLogin(APIView):
             return CustomResponse(general_message=str(e)).get_failure_response()
 
 
+@public_endpoint(
+    reason="KKEM: jobseeker details for KKEM's encrypted link",
+    review="M5: AES-ECB link data, calls KKEM with muLearn's key",
+)
 class KKEMdetailsFetchAPI(APIView):
     @extend_schema(tags=['Integrations - Kkem'], description="Retrieve K K E Mdetails Fetch.",
         responses={200: OpenApiResponse(description="KKEM jobseeker details returned from the KKEM API.")},
@@ -268,6 +283,10 @@ class KKEMdetailsFetchAPI(APIView):
             return CustomResponse(general_message=str(e)).get_failure_response()
 
 
+@public_endpoint(
+    reason="KKEM: muid for KKEM's encrypted link",
+    review="M5: AES-ECB link data without a MAC",
+)
 class KKEMUserStatusAPI(APIView):
     @extend_schema(tags=['Integrations - Kkem'], description="Retrieve K K E M User Status.",
         responses={200: KKEMUserSerializer},
@@ -283,6 +302,7 @@ class KKEMUserStatusAPI(APIView):
             return CustomResponse(general_message=str(e)).get_failure_response()
 
 
+@public_endpoint(reason="KKEM partner API: @token_required checks the partner key")
 class HackathonStatsAPI(APIView):
     @integrations_helper.token_required(IntegrationType.KKEM.value)
     @extend_schema(tags=['Integrations - Kkem'], description="Retrieve Hackathon Stats.",

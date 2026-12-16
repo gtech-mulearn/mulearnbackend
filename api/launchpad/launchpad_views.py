@@ -45,6 +45,7 @@ import secrets
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiResponse
 from rest_framework import serializers as s
 from utils.schema_utils import CustomResponseSerializer
+from utils.public_endpoint import public_endpoint
 
 
 def send_template_mail(context: dict, subject: str, address: List[str], attachment: str = None):
@@ -200,6 +201,7 @@ def status_counts(applications, **extra):
     )
 
 
+@public_endpoint(reason="Launchpad company sign-up")
 class RegisterCompanyAPI(APIView):
     @extend_schema(
         tags=['Launchpad'],
@@ -299,6 +301,7 @@ class CompanyListAPI(APIView):
       general_message="Company list fetched successfully"
     ).get_success_response()
 
+@public_endpoint(reason="Public list of verified Launchpad companies")
 class CompanyListVerifiedAPI(APIView):
     @extend_schema(
         tags=['Launchpad'],
@@ -804,6 +807,7 @@ class VerifyTaskAPI(APIView):
                 general_message="Task verification failed"
             ).get_failure_response()
 
+@public_endpoint(reason="Launchpad company login", review="H4: no throttle yet (P1.5)")
 class LoginCompanyAPI(APIView):
     @extend_schema(tags=['Launchpad'], description="Create Login Company.",
         responses={200: inline_serializer("LaunchpadLoginCompanyResponse", fields={
@@ -850,6 +854,7 @@ class LoginCompanyAPI(APIView):
             'refreshToken': refresh_token
         }).get_success_response()
 
+@public_endpoint(reason="Launchpad recruiter login", review="H4: no throttle yet (P1.5)")
 class LoginRecruiterAPI(APIView):
     @extend_schema(tags=['Launchpad'], description="Create Login Recruiter.",
         responses={200: inline_serializer("LaunchpadLoginRecruiterResponse", fields={
@@ -902,6 +907,9 @@ class LoginRecruiterAPI(APIView):
             'refreshToken': refresh_token
         }).get_success_response()
 
+@public_endpoint(
+    reason="Launchpad company page (contacts only for the company itself, checked in code)",
+)
 class GetCompanyInfoAPI(APIView):
     @extend_schema(tags=['Launchpad'], description="Create Get Company Info.",
         responses={200: inline_serializer("LaunchpadCompanyInfoResponse", fields={
@@ -960,6 +968,9 @@ class GetCompanyInfoAPI(APIView):
         except LaunchpadCompanies.DoesNotExist:
             return CustomResponse(general_message="Company not found.").get_failure_response()
 
+@public_endpoint(
+    reason="Launchpad recruiter page (contacts only for the company itself, checked in code)",
+)
 class GetRecruiterInfoAPI(APIView):
     @extend_schema(tags=['Launchpad'], description="Create Get Recruiter Info.",
         responses={200: inline_serializer("LaunchpadRecruiterInfoResponse", fields={
@@ -997,6 +1008,7 @@ class GetRecruiterInfoAPI(APIView):
             return CustomResponse(general_message="Recruiter not found.").get_failure_response()
 
 
+@public_endpoint(reason="Launchpad token refresh")
 class RefreshTokenAPI(APIView):
     @extend_schema(tags=['Launchpad'], description="Create Refresh Token.",
         responses={200: inline_serializer("LaunchpadRefreshTokenResponse", fields={
@@ -2218,6 +2230,7 @@ class DeleteCompanyAPI(APIView):
 
 
 #<--------------------------------------------------- old launchpad ------------------------------------------------->
+@public_endpoint(reason="Public Launchpad leaderboard")
 class Leaderboard(APIView):
     @extend_schema(
         tags=['Launchpad'],
@@ -2317,6 +2330,7 @@ class Leaderboard(APIView):
         )
 
 
+@public_endpoint(reason="Public Launchpad leaderboard")
 class TaskCompletedLeaderboard(APIView):
     @extend_schema(
         tags=['Launchpad'],
@@ -2409,6 +2423,7 @@ class TaskCompletedLeaderboard(APIView):
         )
 
 
+@public_endpoint(reason="Public Launchpad participants")
 class ListParticipantsAPI(APIView):
     @extend_schema(
         tags=['Launchpad'],
@@ -2498,6 +2513,7 @@ class ListParticipantsAPI(APIView):
         )
 
 
+@public_endpoint(reason="Public Launchpad counters")
 class LaunchpadDetailsCount(APIView):
     @extend_schema(tags=['Launchpad'], description="Retrieve Launchpad Details Count.",
         responses={200: inline_serializer("LaunchpadDetailsCountResponse", fields={
@@ -2587,6 +2603,7 @@ class LaunchpadDetailsCount(APIView):
         return CustomResponse(response=level_counts).get_success_response()
 
 
+@public_endpoint(reason="Public Launchpad college stats")
 class CollegeData(APIView):
     @extend_schema(
         tags=['Launchpad'],
@@ -2664,6 +2681,10 @@ class CollegeData(APIView):
         )
 
 
+@public_endpoint(
+    reason="Old Launchpad admin flow",
+    review="C6: old Launchpad admin flow, identity is an email in the request (P0.8, parked)",
+)
 class LaunchPadUser(APIView):
 
     @extend_schema(
@@ -2779,6 +2800,10 @@ class LaunchPadUser(APIView):
         return CustomResponse(message=serializer.errors).get_failure_response()
 
 
+@public_endpoint(
+    reason="Old Launchpad admin flow",
+    review="C6: old Launchpad admin flow, identity is an email in the request (P0.8, parked)",
+)
 class LaunchPadUserPublic(APIView):
 
     @extend_schema(
@@ -2797,6 +2822,10 @@ class LaunchPadUserPublic(APIView):
         return CustomResponse(response=serializer.data).get_success_response()
 
 
+@public_endpoint(
+    reason="Old Launchpad admin flow",
+    review="C6: old Launchpad admin flow, identity is an email in the request (P0.8, parked)",
+)
 class UserProfile(APIView):
 
     @extend_schema(
@@ -2831,6 +2860,10 @@ class UserProfile(APIView):
         return CustomResponse(message=serializer.errors).get_failure_response()
 
 
+@public_endpoint(
+    reason="Old Launchpad admin flow",
+    review="C6: old Launchpad admin flow, identity is an email in the request (P0.8, parked)",
+)
 class UserBasedCollegeData(APIView):
 
     @extend_schema(
@@ -2905,6 +2938,10 @@ class UserBasedCollegeData(APIView):
         )
 
 
+@public_endpoint(
+    reason="Old Launchpad admin flow",
+    review="C6: old Launchpad admin flow, identity is an email in the request (P0.8, parked)",
+)
 class BulkLaunchpadUser(APIView):
 
     @extend_schema(
@@ -2978,6 +3015,10 @@ class BulkLaunchpadUser(APIView):
         ).get_success_response()
 
 
+@public_endpoint(
+    reason="Old Launchpad admin flow",
+    review="C6: old Launchpad admin flow, identity is an email in the request (P0.8, parked)",
+)
 class LaunchPadListAdmin(APIView):
 
     @extend_schema(
@@ -3097,6 +3138,10 @@ class BaseAPI(APIView):
         return user, None
 
 
+@public_endpoint(
+    reason="Old Launchpad admin flow",
+    review="C6: old Launchpad admin flow, identity is an email in the request (P0.8, parked)",
+)
 class UserProfileAPI(BaseAPI):
     def get(self, request, launchpad_id=None):
         user, response = self.get_authenticated_user(request, launchpad_id)
@@ -3120,6 +3165,10 @@ class UserProfileAPI(BaseAPI):
         return CustomResponse(response=data).get_success_response()
 
 
+@public_endpoint(
+    reason="Old Launchpad admin flow",
+    review="C6: old Launchpad admin flow, identity is an email in the request (P0.8, parked)",
+)
 class GetSocialsAPI(BaseAPI):
     def get(self, request, launchpad_id=None):
         user, response = self.get_authenticated_user(request, launchpad_id)
@@ -3130,6 +3179,10 @@ class GetSocialsAPI(BaseAPI):
         return CustomResponse(response=serializer.data).get_success_response()
 
 
+@public_endpoint(
+    reason="Old Launchpad admin flow",
+    review="C6: old Launchpad admin flow, identity is an email in the request (P0.8, parked)",
+)
 class UserLevelsAPI(BaseAPI):
     def get(self, request, launchpad_id=None):
         user, response = self.get_authenticated_user(request, launchpad_id)
@@ -3142,6 +3195,10 @@ class UserLevelsAPI(BaseAPI):
         return CustomResponse(response=serializer.data).get_success_response()
 
 
+@public_endpoint(
+    reason="Old Launchpad admin flow",
+    review="C6: old Launchpad admin flow, identity is an email in the request (P0.8, parked)",
+)
 class UserLogAPI(BaseAPI):
     def get(self, request, launchpad_id=None):
         launchpad_log = request.query_params.get("launchpad_log", False)
@@ -3167,6 +3224,7 @@ class UserLogAPI(BaseAPI):
         return CustomResponse(response=serializer.data).get_success_response()
 
 
+@public_endpoint(reason="Public Launchpad interest group leaderboard")
 class IGLeaderboardView(APIView):
     @extend_schema(tags=['Launchpad'], description="Retrieve I G Leaderboard.",
         responses={200: inline_serializer("LaunchpadIGLeaderboardResponse", fields={
@@ -3272,6 +3330,10 @@ class IGLeaderboardView(APIView):
             data=data, pagination=paginated_queryset.get("pagination")
         )
 
+@public_endpoint(
+    reason="Launchpad password reset request",
+    review="H4: account enumeration, no throttle (P1.5, P1.6)",
+)
 class ForgotPasswordAPI(APIView):
     @extend_schema(
         tags=['Launchpad'],
@@ -3342,6 +3404,7 @@ class ForgotPasswordAPI(APIView):
                 general_message="If an account with this email exists, a password reset link has been sent."
             ).get_success_response()
 
+@public_endpoint(reason="Launchpad password reset with the emailed token")
 class ResetPasswordAPI(APIView):
     @extend_schema(
         tags=['Launchpad'],
@@ -3371,6 +3434,7 @@ class ResetPasswordAPI(APIView):
             general_message="Password has been reset successfully. You can now login with your new password."
         ).get_success_response()
 
+@public_endpoint(reason="Launchpad password reset: check the emailed token")
 class VerifyResetTokenAPI(APIView):
     @extend_schema(tags=['Launchpad'], description="Create Verify Reset Token.",
         responses={200: inline_serializer("LaunchpadVerifyResetTokenResponse", fields={
