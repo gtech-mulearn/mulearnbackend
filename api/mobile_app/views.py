@@ -6,6 +6,7 @@ from utils.response import CustomResponse
 from utils.utils import cache_view_response
 
 from . import versions
+from utils.public_endpoint import public_endpoint
 
 
 def _platform_schema(platform):
@@ -47,6 +48,7 @@ APP_VERSION_UPDATE_SCHEMA = inline_serializer(
 )
 
 
+@public_endpoint(reason="Mobile app version check before login")
 class AppVersionAPI(APIView):
     """
     Minimum and latest mobile app version per platform, and the store link.

@@ -13,7 +13,9 @@ from .serializer import (
     CollegeListSerializer,
     CollegeChangeSerializer,
 )
+from utils.public_endpoint import public_endpoint
 
+@public_endpoint(reason="Public college list")
 class CollegeApi(APIView):
     @extend_schema(
         tags=['Dashboard - College'],

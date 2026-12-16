@@ -6,6 +6,7 @@ from db.user import User
 from utils.response import CustomResponse
 from .external_api_serializer import ExternalUserDetailsSerializer
 from drf_spectacular.utils import extend_schema
+from utils.public_endpoint import public_endpoint
 
 
 def rate_limit(max_requests=100, time_window=60):
@@ -45,6 +46,7 @@ def rate_limit(max_requests=100, time_window=60):
     return decorator
 
 
+@public_endpoint(reason="Profile card for external sites (public profiles only, rate limited)")
 class ExternalUserDetailsAPI(APIView):
     """
     External API endpoint for fetching basic user details.

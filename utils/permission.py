@@ -410,6 +410,10 @@ class TokenPrincipal:
 
     is_authenticated = True
     is_anonymous = False
+    # DRF's IsAdminUser (the /api/schema/ view) reads is_staff: a token user
+    # is never Django staff.
+    is_staff = False
+    is_superuser = False
 
     def __init__(self, payload):
         self.id = payload["id"]

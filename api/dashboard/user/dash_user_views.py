@@ -29,6 +29,7 @@ from utils.utils import CommonUtils, DateTimeUtils, DiscordWebhooks, send_templa
 from . import dash_user_serializer
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiResponse
 from rest_framework import serializers as s
+from utils.public_endpoint import public_endpoint
 
 BE_DOMAIN_NAME = decouple_config("BE_DOMAIN_NAME")
 
@@ -421,6 +422,10 @@ class UserVerificationCSV(APIView):
         return CommonUtils.generate_csv(serializer.data, "User")
 
 
+@public_endpoint(
+    reason="Password reset request: the user is logged out",
+    review="H4: account enumeration and unlimited emails (P1.5, P1.6)",
+)
 class ForgotPasswordAPI(APIView):
     @extend_schema(tags=['Dashboard - User'], description="Create Forgot Password.",
         responses={200: OpenApiResponse(description="Forgot-password email sent")},
@@ -462,6 +467,7 @@ class ForgotPasswordAPI(APIView):
         ).get_success_response()
 
 
+@public_endpoint(reason="Password reset: check the emailed token")
 class ResetPasswordVerifyTokenAPI(APIView):
     @extend_schema(tags=['Dashboard - User'], description="Create Reset Password Verify Token.",
         responses={200: inline_serializer(
@@ -487,6 +493,10 @@ class ResetPasswordVerifyTokenAPI(APIView):
             ).get_failure_response()
 
 
+@public_endpoint(
+    reason="Password reset: set the password with the emailed token",
+    review="M15: reset token stored in plain text, older tokens stay valid",
+)
 class ResetPasswordConfirmAPI(APIView):
     @extend_schema(tags=['Dashboard - User'], description="Create Reset Password Confirm.",
         responses={200: OpenApiResponse(description="Password reset confirmation")},
@@ -659,6 +669,10 @@ class UserAddOrgAPI(APIView):
         return CustomResponse(response=serializer.data).get_success_response()
 
 
+@public_endpoint(
+    reason="User search used by public pages",
+    review="M11: anyone can list every user (id, name, muid, karma, orgs, IGs)",
+)
 class UserSearchAPI(APIView):
     @extend_schema(
         tags=['Dashboard - User'],
