@@ -78,10 +78,11 @@ INSTALLED_APPS = [
     "drf_spectacular",
     # Modules (docs/architecture/04-module-rules.md), created with manage.py new_module.
     "modules.contributions",
+    "modules.integrations",
 ]
 
 # The schema comes from db-scripts, never from Django migrations (ADR-016): no module has any.
-MIGRATION_MODULES = {"contributions": None}
+MIGRATION_MODULES = {"contributions": None, "integrations": None}
 
 MIDDLEWARE = [
     # First, so every response carries X-Request-Id and every log line its request id.

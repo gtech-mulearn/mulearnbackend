@@ -108,3 +108,56 @@ forbidden_modules =
     building_blocks.messaging
     building_blocks.http
     building_blocks.cache
+
+[importlinter:contract:contributions-boundaries]
+name = modules.contributions reaches other modules only through their public and contracts, as declared
+type = forbidden
+source_modules =
+    modules.contributions
+forbidden_modules =
+    modules.integrations
+ignore_imports =
+    modules.contributions -> modules.integrations.contracts
+    modules.contributions.** -> modules.integrations.contracts
+allow_indirect_imports = True
+unmatched_ignore_imports_alerting = none
+
+[importlinter:contract:integrations-layers]
+name = modules.integrations layers point downwards
+type = layers
+layers =
+    (modules.integrations.api) | (modules.integrations.tasks)
+    (modules.integrations.services)
+    (modules.integrations.selectors)
+    (modules.integrations.data) | (modules.integrations.adapters)
+    (modules.integrations.domain)
+
+[importlinter:contract:integrations-domain]
+name = modules.integrations.domain is framework-free
+type = forbidden
+source_modules =
+    modules.integrations.domain
+forbidden_modules =
+    django
+    rest_framework
+    celery
+    requests
+    httpx
+    opentelemetry
+    building_blocks.persistence
+    building_blocks.messaging
+    building_blocks.http
+    building_blocks.cache
+
+[importlinter:contract:integrations-boundaries]
+name = modules.integrations reaches other modules only through their public and contracts, as declared
+type = forbidden
+source_modules =
+    modules.integrations
+forbidden_modules =
+    modules.contributions
+ignore_imports =
+    modules.integrations -> modules.contributions.contracts
+    modules.integrations.** -> modules.contributions.contracts
+allow_indirect_imports = True
+unmatched_ignore_imports_alerting = none
