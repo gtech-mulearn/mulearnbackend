@@ -46,6 +46,12 @@ from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiRespo
 from rest_framework import serializers as s
 from utils.schema_utils import CustomResponseSerializer
 from utils.public_endpoint import public_endpoint
+from utils.password_reset import (
+    LAUNCHPAD_RESET_SENT_MESSAGE,
+    allow_reset_email,
+    queue_reset_email,
+    security_log,
+)
 
 
 def send_template_mail(context: dict, subject: str, address: List[str], attachment: str = None):
@@ -3332,9 +3338,16 @@ class IGLeaderboardView(APIView):
 
 @public_endpoint(
     reason="Launchpad password reset request",
-    review="H4: account enumeration, no throttle (P1.5, P1.6)",
+    review="H4: no per-IP throttle yet (P1.5)",
 )
 class ForgotPasswordAPI(APIView):
+    """Start a Launchpad password reset.
+
+    Same answer for every outcome (account found, not found, capped, mail
+    queue down) so the endpoint can't be used to find out which companies or
+    recruiters have an account (audit H4, P1.6).
+    """
+
     @extend_schema(
         tags=['Launchpad'],
         description="Create Forgot Password.",
@@ -3343,7 +3356,7 @@ class ForgotPasswordAPI(APIView):
     )
     def post(self, request):
         serializer = ForgotPasswordSerializer(data=request.data)
-        
+
         if not serializer.is_valid():
             return CustomResponse(
                 message=serializer.errors,
@@ -3352,57 +3365,48 @@ class ForgotPasswordAPI(APIView):
 
         email = serializer.validated_data['email']
         user_type = serializer.validated_data['user_type']
-        
-        # Generate reset token
-        reset_token = secrets.token_urlsafe(32)
-        expires_at = timezone.now() + timedelta(hours=1)  # Token expires in 1 hour
-        
-        try:
-            if user_type == 'company':
-                user = LaunchpadCompanies.objects.get(poc_email=email)
-                user.reset_token = reset_token
-                user.reset_token_expires = expires_at
-                user.save()
-                
-                user_name = user.name or user.poc_name
-                user_email = user.poc_email
-                
-            else:  # recruiter
-                user = LaunchpadRecruiters.objects.get(email=email)
-                user.reset_token = reset_token
-                user.reset_token_expires = expires_at
-                user.save()
-                
-                user_name = user.name
-                user_email = user.email
-            
-            # Send reset email
-            try:
-                reset_link = f"{decouple.config('LAUNCHPAD_FR_DOMAIN_NAME')}/reset-password?token={reset_token}&type={user_type}"
-                send_template_mail(
-                    context={
-                        "email": user_email,
-                        "full_name": user_name,
-                        "reset_link": reset_link,
-                        "expires_in": "1 hour"
-                    },
-                    subject="Password Reset - MuLearn Launchpad",
-                    address=["launchpad-password-reset.html"]
-                )
-            except Exception as e:
-                return CustomResponse(
-                    general_message="Failed to send reset email. Please try again."
-                ).get_failure_response()
-            
-            return CustomResponse(
-                general_message="Password reset link has been sent to your email."
-            ).get_success_response()
-            
-        except (LaunchpadCompanies.DoesNotExist, LaunchpadRecruiters.DoesNotExist):
-            # Don't reveal if user exists or not for security
-            return CustomResponse(
-                general_message="If an account with this email exists, a password reset link has been sent."
-            ).get_success_response()
+
+        if user_type == 'company':
+            # poc_email is not unique: .first() instead of .get(), which
+            # crashed (500) only for emails that exist.
+            user = LaunchpadCompanies.objects.filter(poc_email=email).order_by("pk").first()
+            user_name = user and (user.name or user.poc_name)
+            user_email = user and user.poc_email
+        else:  # recruiter
+            user = LaunchpadRecruiters.objects.filter(email=email).order_by("pk").first()
+            user_name = user and user.name
+            user_email = user and user.email
+
+        # Read before deciding, and never raise: a missing setting must not
+        # turn into an error that only real accounts get.
+        frontend = decouple.config('LAUNCHPAD_FR_DOMAIN_NAME', default="")
+        if user and not frontend:
+            security_log.error("launchpad_reset_domain_missing")
+            user = None
+
+        if user and allow_reset_email(f"launchpad_{user_type}", user.pk):
+            reset_token = secrets.token_urlsafe(32)
+            user.reset_token = reset_token
+            user.reset_token_expires = timezone.now() + timedelta(hours=1)
+            user.save(update_fields=["reset_token", "reset_token_expires", "updated_at"])
+
+            reset_link = f"{frontend}/reset-password?token={reset_token}&type={user_type}"
+            queue_reset_email(
+                {
+                    "email": user_email,
+                    "full_name": user_name,
+                    "reset_link": reset_link,
+                    "expires_in": "1 hour",
+                },
+                "Password Reset - MuLearn Launchpad",
+                ["launchpad-password-reset.html"],
+                kind=f"launchpad_{user_type}",
+                account_id=user.pk,
+            )
+
+        return CustomResponse(
+            general_message=LAUNCHPAD_RESET_SENT_MESSAGE
+        ).get_success_response()
 
 @public_endpoint(reason="Launchpad password reset with the emailed token")
 class ResetPasswordAPI(APIView):
