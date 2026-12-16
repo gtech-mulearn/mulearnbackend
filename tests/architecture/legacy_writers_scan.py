@@ -14,7 +14,7 @@ writes a table when it:
 - holds, in a string (constant parts of concatenations and f-strings joined), the SQL of an INSERT,
   REPLACE, UPDATE ... SET, DELETE ... FROM or TRUNCATE whose target is the table: a table only read
   in its SELECT, VALUES or WHERE doesn't count, and a multi-table UPDATE or DELETE counts every table
-  it joins.
+  it names before its SET or WHERE.
 
 A method is "Class.method" and a function defined in another "outer.inner": each write belongs to
 the innermost one. What a name holds is followed through the whole function (closures included),
@@ -23,8 +23,9 @@ any function is "<module>". A name is followed regardless of the order of statem
 it to something else still counts.
 
 Out of reach, so a reviewer still reads for them: a helper given a row or queryset without an
-annotation, a writable ModelSerializer on the models, and deletes Django's collector makes when a
-user or a task is deleted (on_delete): those belong to the user's and the task's deletion flows.
+annotation, a writable ModelSerializer on the models, SQL that starts with a comment or a WITH
+clause, and deletes Django's collector makes when a user or a task is deleted (on_delete): those
+belong to the user's and the task's deletion flows.
 """
 
 import ast
@@ -97,12 +98,13 @@ _SQL_SHAPE = {
     "truncate": re.compile(r"^\s+(?:table\s+)?`?(?:\w+`?\.`?)?\w+`?\s*$", re.IGNORECASE),
 }
 # Where each statement's target ends: tables named after it (in a SELECT, a VALUES list or a
-# WHERE) are only read. A multi-table UPDATE or DELETE counts every table it joins.
+# WHERE) are only read. A multi-table UPDATE or DELETE counts every table it names before its SET
+# or WHERE, its USING clause included, since an alias there may stand for the table it changes.
 _TARGET_END = {
     "insert": re.compile(r"\(|\b(?:values?|select|set|table|with)\b", re.IGNORECASE),
     "replace": re.compile(r"\(|\b(?:values?|select|set|table|with)\b", re.IGNORECASE),
     "update": re.compile(r"\bset\b", re.IGNORECASE),
-    "delete": re.compile(r"\b(?:where|using|order|limit)\b", re.IGNORECASE),
+    "delete": re.compile(r"\b(?:where|order|limit)\b", re.IGNORECASE),
 }
 _MENTIONS = re.compile(r"wallet|karma_?activity_?log", re.IGNORECASE)
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)

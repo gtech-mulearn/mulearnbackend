@@ -149,6 +149,8 @@ def writers_in(source: str, relative: str = "api/probe/views.py") -> dict[str, s
         "cursor.execute('INSERT wallet (id) VALUES (%s)', [u])",
         "cursor.execute('TRUNCATE TABLE wallet')",
         "cursor.execute('DELETE w FROM wallet w')",
+        "cursor.execute('DELETE FROM w USING wallet AS w WHERE w.karma < 0')",
+        "cursor.execute('DELETE LOW_PRIORITY FROM wallet ORDER BY karma LIMIT 10')",
         "cursor.execute('INSERT INTO wallet SELECT * FROM wallet_archive')",
         "cursor.execute('UPDATE wallet ' + 'SET karma = 0')",
         "cursor.execute(f'UPDATE wallet SET karma = {u}')",
