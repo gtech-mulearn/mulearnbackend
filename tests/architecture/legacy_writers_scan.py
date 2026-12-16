@@ -12,7 +12,9 @@ writes a table when it:
   get_object_or_404() and the like; on a view's ``self.model`` or ``self.get_queryset()``; or on a
   reverse relation to it, such as ``user.wallet_user``;
 - holds, in a string (constant parts of concatenations and f-strings joined), the SQL of an INSERT,
-  REPLACE, UPDATE ... SET, DELETE ... FROM or TRUNCATE naming the table.
+  REPLACE, UPDATE ... SET, DELETE ... FROM or TRUNCATE whose target is the table: a table only read
+  in its SELECT, VALUES or WHERE doesn't count, and a multi-table UPDATE or DELETE counts every table
+  it joins.
 
 A method is "Class.method" and a function defined in another "outer.inner": each write belongs to
 the innermost one. What a name holds is followed through the whole function (closures included),
@@ -94,6 +96,14 @@ _SQL_SHAPE = {
     "delete": re.compile(r"\bfrom\b", re.IGNORECASE),
     "truncate": re.compile(r"^\s+(?:table\s+)?`?(?:\w+`?\.`?)?\w+`?\s*$", re.IGNORECASE),
 }
+# Where each statement's target ends: tables named after it (in a SELECT, a VALUES list or a
+# WHERE) are only read. A multi-table UPDATE or DELETE counts every table it joins.
+_TARGET_END = {
+    "insert": re.compile(r"\(|\b(?:values?|select|set|table|with)\b", re.IGNORECASE),
+    "replace": re.compile(r"\(|\b(?:values?|select|set|table|with)\b", re.IGNORECASE),
+    "update": re.compile(r"\bset\b", re.IGNORECASE),
+    "delete": re.compile(r"\b(?:where|using|order|limit)\b", re.IGNORECASE),
+}
 _MENTIONS = re.compile(r"wallet|karma_?activity_?log", re.IGNORECASE)
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _DEFINITIONS = (*_FUNCTIONS, ast.ClassDef)
@@ -116,11 +126,13 @@ def source_files(root: Path) -> Iterable[tuple[Path, str]]:
 
 
 def sql_tables(text: str) -> set[str]:
-    """The tables an INSERT, REPLACE, UPDATE ... SET, DELETE ... FROM or TRUNCATE in ``text`` names."""
+    """The tables an INSERT, REPLACE, UPDATE ... SET, DELETE ... FROM or TRUNCATE in ``text`` changes."""
     found = set()
     for verb, rest in _STATEMENT.findall(text):
         if _SQL_SHAPE[verb.lower()].search(rest):
-            found |= {table.lower() for table in _TABLE.findall(rest)}
+            end = _TARGET_END[verb.lower()].search(rest) if verb.lower() in _TARGET_END else None
+            target = rest[: end.start()] if end else rest  # TRUNCATE names only its target
+            found |= {table.lower() for table in _TABLE.findall(target)}
     return found
 
 
