@@ -41,6 +41,10 @@ mkdir -p "${log_dir:-./logs}"
 # Exported variables win over .env, because decouple reads the environment first.
 # pytest-django switches DEBUG off, so the @command guard is made strict explicitly.
 export COMMAND_GUARD_STRICT=1
+# Telemetry stays off whatever .env says: a test that imports wsgi.py or sends worker_init would
+# otherwise instrument the run and send its errors to a real Sentry. test_telemetry.py turns it on
+# in a process of its own.
+export OTEL_ENABLED=false SENTRY_DSN=
 if [ "${1:-}" = "--mysql" ]; then
     shift
     export DATABASE_ENGINE=django.db.backends.mysql

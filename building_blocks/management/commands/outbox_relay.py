@@ -62,6 +62,11 @@ class Command(BaseCommand):
             raise CommandError(f"--batch is at least 1, not {batch}.")
         if not idle_seconds > 0:
             raise CommandError(f"--idle-seconds is more than 0, not {idle_seconds}.")
+        # Traces, metrics and error reports, each off until configured (issue 0043).
+        from building_blocks.observability import otel, sentry
+
+        otel.setup("relay")
+        sentry.setup()
         stopping = threading.Event()
         previous = {sig: signal.signal(sig, lambda *_: stopping.set()) for sig in (signal.SIGTERM, signal.SIGINT)}
         logger.info("outbox relay started: %s rows a pass", batch)

@@ -23,8 +23,16 @@ from building_blocks import db_connections
 # Before anything serves a request: refuse persistent connections, which leak under ASGI (issue 0046).
 db_connections.refuse_persistent_connections_under_asgi()
 
+# Traces, metrics and error reports, each off until configured (issue 0043). Before the application
+# is made, which reads the middleware the tracing adds.
+from building_blocks.observability import otel, sentry
+
+otel.setup("web")
+sentry.setup()
+
 application = ProtocolTypeRouter({
-    'http': get_asgi_application(),
+    # Without a caller's sentry-trace and baggage headers, which Sentry would otherwise follow.
+    'http': sentry.asgi_without_sentry_trace(get_asgi_application()),
     'websocket': URLRouter(
             urlpatterns,
         )

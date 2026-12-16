@@ -31,6 +31,10 @@ from building_blocks.observability import context
 
 SENSITIVE = frozenset({"password", "token", "otp", "email", "phone", "muid"})
 REDACTED = "[redacted]"
+# The logger whose lines hold a whole request: path, auth claims and body (mulearnbackend/middlewares.py).
+# Log files keep them; telemetry never sends them (sentry.py ignores this logger), since no pattern
+# can tell a name or free text in a body apart.
+REQUEST_DUMP_LOGGER = "django.exception_info"
 
 # Every attribute a plain LogRecord has; anything else on a record came from `extra`.
 _STANDARD = frozenset(vars(logging.LogRecord("", 0, "", 0, "", (), None))) | {"message", "asctime"}
@@ -46,6 +50,60 @@ VALUE_PATTERNS = (
     re.compile(r"(?<![0-9A-Za-z])(?:(?:\+?91|0)[\s-]?)?[6-9]\d{4}[\s-]?\d{5}(?![0-9A-Za-z])"),
     re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]+"),  # bearer token
     re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"),  # JWT
+)
+# A muid (name@mulearn, also URL-encoded), as a URL path or an error message names a person by it.
+# Only data that leaves the process (scrub) loses it: a log line carries the request's user id and
+# redacts a muid by key. Not followed by a domain, which makes it an email (VALUE_PATTERNS).
+MUID_PATTERN = re.compile(r"(?i)(?<![\w.+%-])[\w.+%-]+(?:@|%40)mulearn(?![\w-]|\.[\w-])")
+# Also only in data that leaves the process: an IP address, IPv4 or IPv6 (a rate-limit key in a
+# Redis command names the caller by theirs). Not a time such as 12:30:45, nor a MAC address, nor a
+# bare "::". A four-part version (4.2.7.1) reads as an address too: sentry.py doesn't scrub the
+# fields that name the build and its packages.
+IP_PATTERNS = (
+    re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])"),
+    re.compile(r"(?i)(?<![\w:])(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}(?![\w:])"),
+    re.compile(
+        r"(?i)(?<![\w:])(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6}::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?"
+        r"|::[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})(?![\w:])"
+    ),
+)
+# A URL of any scheme (https, wss, redis, amqp) loses the user and password before its host (up to
+# the last "@", as urllib and redis-py read it, so a password may hold one, or a quote), and keeps
+# only its origin. Its path runs to the next space or double quote, past a single quote (O'Brien);
+# a quoted URL loses its closing quote. The path urllib3 and requests put in an error ("Max retries
+# exceeded with url: /path"), past a quote too, is dropped, and an absolute URL there ("Not Found for url: https://...")
+# keeps its origin. An outgoing call's path can hold a token (the auth server's
+# token-verification/<token>/) or a member's id. A scheme is at most 16 characters, which keeps the
+# search linear. channels' "No route found for path '...'" loses the WebSocket path it names.
+_SCHEME = r"[a-z][a-z0-9+.-]{0,15}://"
+URL_USERINFO = re.compile(rf"""(?i)\b({_SCHEME})[^/?#\s"]+@""")
+URL_PATH = re.compile(rf"""(?i)\b({_SCHEME}[^/?#\s'"]*)[/?#][^\s"]*""")
+URL_IN_ERROR = re.compile(rf"""(?i)\b((?:with|for) url: )(?!{_SCHEME})[^\s"]+""")
+ROUTE_IN_ERROR = re.compile(r"""(?i)\b(no route found for path )(?:'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*")""")
+# A Discord webhook's token in a path with no origin (/api/webhooks/<id>/<token>, also under a
+# version: /api/v10/webhooks/...).
+WEBHOOK_TOKEN = re.compile(r"(?i)(/api/(?:v\d+/)?webhooks/\d+/)[\w-]+")
+# The value a MySQL error quotes back: Duplicate entry 'D'Souza Ann-1122' for key ..., Incorrect
+# integer value: 'x' for column ... (and Truncated incorrect DOUBLE value: ...), Invalid utf8mb4
+# character string: '...', Cannot convert string '...' from binary to utf8mb4, and the statement a
+# syntax error quotes (near '...' at line 1). Only MySQL's own wording starts one, so another
+# message's "value: '...'" is left as it is. MySQL doesn't escape a quote inside it, so the value
+# runs to the last quote before " for key", " for column", " at line" or " from <charset> to" within
+# 256 characters (the value may hold that text too), across lines, as an entry or a statement can
+# hold a newline.
+# MySQL quotes at most 192 characters; the bound keeps the search linear. In Python's repr of the
+# error's arguments a quote may be escaped (\'), when the value holds a double quote, and a value
+# may start after an escaped newline (\nDuplicate entry). With no such end after it (Truncated
+# incorrect DOUBLE value: 'x'), or past the bound, SQL_QUOTED_REST takes the rest of the line. The
+# quote stays, so the message still reads as the driver's.
+_SQL_START = r"(?i)(?:\b|(?<=\\n))"
+SQL_QUOTED_VALUE = re.compile(
+    _SQL_START + r"(duplicate entry|incorrect \w+ value:?|near|cannot convert string)\s*\\?'[\s\S]{0,256}\\?'"
+    r"(?= for (?:key|column)\b| at line \d| from \w+ to \w)"
+)
+SQL_QUOTED_REST = re.compile(
+    _SQL_START + r"(duplicate entry|incorrect \w+ value:|invalid \w+ character string:|cannot convert string)"
+    rf"\s*\\?'(?!{re.escape(REDACTED)}')[^\n]*"
 )
 # A key, optionally quoted, then ":" or "=". It starts only after a character that can't be part of
 # a name, so a long run of word characters is scanned once, not once per character.
@@ -177,18 +235,40 @@ def _scrub_text(text: str) -> str:
     return redact_values(redact_key_values(text))
 
 
-def _scrub(value):
+def _scrub_export_text(text: str) -> str:
+    # The user and password first: the key rules would read "user:password@host" as a key and value.
+    text = URL_USERINFO.sub(rf"\1{REDACTED}@", text)
+    text = MUID_PATTERN.sub(REDACTED, _scrub_text(text))
+    for pattern in IP_PATTERNS:
+        text = pattern.sub(REDACTED, text)
+    text = URL_PATH.sub(rf"\1/{REDACTED}", text)
+    text = URL_IN_ERROR.sub(rf"\1{REDACTED}", text)
+    text = ROUTE_IN_ERROR.sub(rf"\1'{REDACTED}'", text)
+    text = WEBHOOK_TOKEN.sub(rf"\1{REDACTED}", text)
+    text = SQL_QUOTED_VALUE.sub(rf"\1 '{REDACTED}'", text)
+    return SQL_QUOTED_REST.sub(rf"\1 '{REDACTED}'", text)
+
+
+def scrub(value):
+    """``value`` with personal data and secrets removed, for data that leaves the process another
+    way than a log line (otel.py, sentry.py): the rules a log line follows (a mapping key that names
+    a sensitive value loses its value; every string loses sensitive pairs and the value patterns),
+    and every string also loses muids."""
+    return _scrub(redact(value), _scrub_export_text)
+
+
+def _scrub(value, scrub_text=_scrub_text):
     """``value`` with sensitive pairs and the value patterns replaced in every string. Other objects
     become their str(), as json.dumps(default=str) would show them, so nothing escapes either."""
     if isinstance(value, str):
-        return _scrub_text(value)
+        return scrub_text(value)
     if isinstance(value, dict):
-        return {key: _scrub(item) for key, item in value.items()}
+        return {key: _scrub(item, scrub_text) for key, item in value.items()}
     if isinstance(value, list):
-        return [_scrub(item) for item in value]
+        return [_scrub(item, scrub_text) for item in value]
     if value is None or isinstance(value, (bool, int, float)):
         return value
-    return _scrub_text(str(value))
+    return scrub_text(str(value))
 
 
 class JsonFormatter(logging.Formatter):
@@ -206,7 +286,7 @@ class JsonFormatter(logging.Formatter):
             "message": message,
             "request_id": context.current_request_id(),
             "user_id": context.current_user_id(),
-            "trace_id": None,  # set once tracing lands (issue 0043)
+            "trace_id": context.current_trace_id(),
         }
         for key, value in vars(record).items():
             if key not in _STANDARD and key not in line:
