@@ -92,13 +92,10 @@ class CustomizePermission(BasePermission):
     secret_key = SECRET_KEY
 
     def has_permission(self, request, view):
-        try:
-            JWTUtils.is_jwt_authenticated(request)
-            return True
-        except UnauthorizedAccessException as e:
-            raise e
-        except Exception as e:
-            raise UnauthorizedAccessException(token_error_message(e)) from e
+        # Refuses with UnauthorizedAccessException (403). Anything else (a
+        # database outage) is a real error, not "log in again".
+        JWTUtils.is_jwt_authenticated(request)
+        return True
 
     def authenticate(self, request):
         """
@@ -176,13 +173,12 @@ def _with_renamed_role_titles(roles):
 
 def _payload_cache_get(request, header):
     """
-    Return the JWT payload already decoded for this request, or None.
+    Return the JWT payload already signature-decoded for this request, or None.
 
-    A view typically calls is_jwt_authenticated plus two or three fetch_*
-    helpers, each of which used to verify the same token again. The decoded
-    payload is kept on the underlying HttpRequest (the DRF Request wraps it, so
-    both see the same cache) and is keyed on the raw header, so a request whose
-    Authorization header changes is decoded afresh.
+    Used by the Launchpad checks only (utils/launchpad_permission.py). It holds
+    a payload whose SIGNATURE was checked and nothing else, so main-app code
+    must never read it: main tokens go through authenticated_payload(), which
+    keeps its own memo of fully checked payloads.
     """
     cached = getattr(getattr(request, "_request", request), "_jwt_payload_cache", None)
     if cached is not None and cached[0] == header:
@@ -194,16 +190,253 @@ def _payload_cache_set(request, header, payload):
     getattr(request, "_request", request)._jwt_payload_cache = (header, payload)
 
 
-def _decoded_payload(request):
+def _signed_payload(request):
+    """The token's payload with only its SIGNATURE checked (no expiry, no
+    token type). For Launchpad's fetch_* helpers, whose views check the token
+    at the door with LaunchpadJWTPermission. Main-app code uses
+    authenticated_payload()."""
     header = authentication.get_authorization_header(request)
     payload = _payload_cache_get(request, header)
     if payload is None:
-        token = header.decode("utf-8").split()
-        payload = jwt.decode(
-            token[1], settings.SECRET_KEY, algorithms=["HS256"], verify=True
-        )
+        try:
+            token = _bearer_token(header)
+            payload = jwt.decode(token, settings.SECRET_KEY, algorithms=["HS256"])
+        except (_TokenRejected, jwt.exceptions.InvalidTokenError) as e:
+            raise _invalid_token(getattr(e, "message", None)) from e
         _payload_cache_set(request, header, payload)
     return payload
+
+
+# ------------------------------------------------------- main token check (P1.1)
+#
+# Security audit H1/H15/C2. Every main-app token is checked in ONE place,
+# authenticated_payload(), whoever asks: CustomizePermission,
+# OptionalAuthentication, MuJWTAuthentication, the role checks and
+# JWTUtils.fetch_*. Before, fetch_* checked only the signature, so views that
+# authenticated through fetch_* alone accepted expired tokens forever and
+# 7-day refresh tokens as access tokens, and a missing header was a 500.
+#
+# The checks, in order: Bearer header -> signature (HS256) -> claims ("id",
+# and the "expiry" text field: the authserver sets no standard "exp" on
+# main tokens, so jwt.decode alone never notices expiry) -> token family
+# (access, not Launchpad) -> the account still exists and is not suspended.
+#
+# Every refusal answers 403 with statusCode 1000, which the dashboard reads
+# as "refresh the session". The text is "Token Expired or Invalid", except
+# for header problems, which keep "Invalid token header" / "Empty Token".
+#
+# Logout: the authserver records global logout in ITS Redis, which the
+# backend can't read (separate servers in production). Logout still holds
+# within one access-token lifetime (15 min): the authserver refuses the
+# refresh token, and the access token expires here.
+
+ACCESS_TOKEN_EXPIRY_FORMAT = "%Y-%m-%d %H:%M:%S%z"
+_MAIN_AUTH_MEMO = "_mu_main_auth"
+
+
+# Header problems keep the texts the API has always sent (P1.4 kept them);
+# every other refusal says TOKEN_INVALID_MESSAGE. All carry statusCode 1000.
+INVALID_HEADER_MESSAGE = "Invalid token header"
+EMPTY_TOKEN_MESSAGE = "Empty Token"
+
+
+class _TokenRejected(Exception):
+    """Internal: why a token was refused. The reason is logged; only the
+    public message is sent."""
+
+    def __init__(self, reason, user_id=None, message=None):
+        super().__init__(reason)
+        self.reason = reason
+        self.user_id = user_id
+        self.message = message
+
+
+def _invalid_token(message=None):
+    # statusCode 1000 tells the dashboard to refresh the token (P1.4 keeps it).
+    return UnauthorizedAccessException(
+        {
+            "hasError": True,
+            "message": {"general": [message or TOKEN_INVALID_MESSAGE]},
+            "statusCode": 1000,
+        }
+    )
+
+
+def _bearer_token(raw_header) -> str:
+    """The token from `Authorization: Bearer <token>`, or _TokenRejected."""
+    if not raw_header:
+        raise _TokenRejected("missing_header", message=INVALID_HEADER_MESSAGE)
+    try:
+        text = raw_header.decode("utf-8")
+    except (UnicodeDecodeError, AttributeError):
+        raise _TokenRejected("unreadable_header")
+    parts = text.split()
+    if not parts or parts[0] != "Bearer":
+        raise _TokenRejected("malformed_header", message=INVALID_HEADER_MESSAGE)
+    if len(parts) == 1:
+        raise _TokenRejected("empty_token", message=EMPTY_TOKEN_MESSAGE)
+    if len(parts) != 2:
+        raise _TokenRejected("malformed_header")
+    return parts[1]
+
+
+def _check_main_claims(payload) -> str:
+    """The user id of a main ACCESS token that is unexpired, or _TokenRejected."""
+    if not isinstance(payload, dict):
+        raise _TokenRejected("bad_payload")
+    user_id = payload.get("id")
+    if not isinstance(user_id, str) or not user_id.strip():
+        raise _TokenRejected("no_user_id")
+    expiry_text = payload.get("expiry")
+    try:
+        expiry = datetime.strptime(expiry_text, ACCESS_TOKEN_EXPIRY_FORMAT)
+    except (TypeError, ValueError):
+        raise _TokenRejected("bad_expiry", user_id)
+    if expiry.tzinfo is None:
+        raise _TokenRejected("bad_expiry", user_id)
+    if expiry <= DateTimeUtils.get_current_utc_time():
+        raise _TokenRejected("expired", user_id)
+    try:
+        check_token_family(payload, "main")  # logs token_family_rejected itself
+    except UnauthorizedAccessException:
+        raise _TokenRejected("wrong_family", user_id)
+    return user_id
+
+
+# Account state (exists, not suspended), cached per user for
+# ACCOUNT_STATE_CACHE_TTL under the same per-user version as the verified
+# roles: saving or deleting a User bumps it (signal in utils.apps), and so does
+# invalidate_verified_roles(). Suspension is usually set straight in SQL, which
+# sends no signal, so the TTL is the bound: a suspended user is refused within
+# a minute. If the cache is down, the database is read (never refuse a request
+# because of the cache).
+ACCOUNT_STATE_CACHE_TTL = 60
+
+
+def _account_state_cache_key(user_id, version):
+    # The exact id (not _user_key): the answer comes from an exact-match
+    # lookup, so two spellings must not share it. Tokens carry the id as the
+    # authserver stored it, so in practice there is one spelling per user.
+    return f"account_state:v{version}:{user_id.strip()}"
+
+
+def _load_account_state(user_id) -> str:
+    # User.every: the default manager hides suspended users, and here we must
+    # tell "suspended" from "does not exist".
+    from db.user import User
+
+    row = (
+        User.every.filter(id=user_id.strip())
+        .values_list("suspended_at", "suspended_by_id")
+        .first()
+    )
+    if row is None:
+        return "missing"
+    if row[0] is not None or row[1] is not None:
+        return "suspended"
+    return "active"
+
+
+def user_account_state(user_id) -> str:
+    """"active", "suspended" or "missing", for the user a token names."""
+    version = _verified_roles_version(user_id)
+    key = _account_state_cache_key(user_id, version) if version is not None else None
+    state = None
+    if key is not None:
+        try:
+            state = cache.get(key)
+        except Exception:
+            state = None
+    if state not in ("active", "suspended", "missing"):
+        state = _load_account_state(user_id)
+        if key is not None:
+            try:
+                cache.set(key, state, ACCOUNT_STATE_CACHE_TTL)
+            except Exception:
+                pass
+    return state
+
+
+def _log_rejection(reason, user_id=None):
+    # No header is an anonymous visitor (public pages ask "logged in?" on
+    # every request): not logged. Expired tokens are routine (every 15 minutes
+    # per user), so info; the rest are worth a look. Never log the token.
+    if reason == "missing_header":
+        return
+    level = logging.INFO if reason == "expired" else logging.WARNING
+    security_log.log(level, "token_rejected reason=%s user_id=%s", reason, user_id)
+
+
+def authenticated_payload(request) -> dict:
+    """The payload of the request's main ACCESS token after every check, or
+    UnauthorizedAccessException (403, statusCode 1000).
+
+    Kept on the request, keyed on the raw header, so a view that checks the
+    token, its roles and the user id reads it once. Only a token that passed
+    every check is kept; a refused one is checked again if asked again.
+    """
+    base = getattr(request, "_request", request)
+    raw_header = get_authorization_header(request)
+    memo = getattr(base, _MAIN_AUTH_MEMO, None)
+    if memo is not None and memo[0] == raw_header:
+        return memo[1]
+    try:
+        token = _bearer_token(raw_header)
+        try:
+            payload = jwt.decode(token, SECRET_KEY, algorithms=["HS256"])
+        except jwt.exceptions.ExpiredSignatureError:
+            raise _TokenRejected("expired")
+        except jwt.exceptions.InvalidSignatureError:
+            raise _TokenRejected("bad_signature")
+        except jwt.exceptions.InvalidTokenError:
+            raise _TokenRejected("undecodable")
+        user_id = _check_main_claims(payload)
+    except _TokenRejected as e:
+        if e.reason != "wrong_family":  # check_token_family logged it already
+            _log_rejection(e.reason, e.user_id)
+        raise _invalid_token(e.message) from e
+    # Outside the try: a database outage here is a 500, not "log in again".
+    state = user_account_state(user_id)
+    if state != "active":
+        _log_rejection(f"account_{state}", user_id)
+        raise _invalid_token()
+    setattr(base, _MAIN_AUTH_MEMO, (raw_header, payload))
+    return payload
+
+
+class TokenPrincipal:
+    """request.user for MuJWTAuthentication: who the token names. Not a
+    database row; load the User when a view needs one."""
+
+    is_authenticated = True
+    is_anonymous = False
+
+    def __init__(self, payload):
+        self.id = payload["id"]
+        self.pk = self.id
+        self.muid = payload.get("muid")
+
+    def __str__(self):
+        return f"TokenPrincipal({self.id})"
+
+
+class MuJWTAuthentication(authentication.BaseAuthentication):
+    """DRF authentication class for main-app tokens (audit P1.1).
+
+    No Authorization header: anonymous (None), and the view's permissions
+    decide. A header that is present must pass every check of
+    authenticated_payload(). request.user is a TokenPrincipal, request.auth
+    the checked payload.
+    """
+
+    def authenticate(self, request):
+        if not get_authorization_header(request):
+            return None
+        payload = authenticated_payload(request)
+        return TokenPrincipal(payload), payload
+
+    def authenticate_header(self, request):
+        return 'Bearer realm="api"'
 
 
 class JWTUtils:
@@ -219,70 +452,29 @@ class JWTUtils:
 
     @staticmethod
     def fetch_user_id(request):
-        payload = _decoded_payload(request)
-        user_id = payload.get("id")
-        if user_id is None:
-            raise Exception(
-                "The corresponding JWT token does not contain the 'user_id' key"
-            )
-        return user_id
+        """The caller's user id. Runs every token check (expiry, token type,
+        suspension...), so a view that only calls this is still protected.
+        Raises UnauthorizedAccessException (403) without a valid token."""
+        return authenticated_payload(request)["id"]
 
     @staticmethod
     def fetch_muid(request):
-        payload = _decoded_payload(request)
-        muid = payload.get("muid")
-        if muid is None:
-            raise Exception(
-                "The corresponding JWT token does not contain the 'muid' key"
-            )
+        muid = authenticated_payload(request).get("muid")
+        if not muid:
+            _log_rejection("no_muid")
+            raise _invalid_token()
         return muid
 
     @staticmethod
     def is_jwt_authenticated(request):
-        token_prefix = "Bearer"
-        secret_key = SECRET_KEY
-        try:
-            raw_header = get_authorization_header(request)
-            auth_header = raw_header.decode("utf-8")
-            if not auth_header or not auth_header.startswith(token_prefix):
-                raise UnauthorizedAccessException("Invalid token header")
-
-            token = auth_header[len(token_prefix):].strip()
-            if not token:
-                raise UnauthorizedAccessException("Empty Token")
-
-            payload = _payload_cache_get(request, raw_header)
-            if payload is None:
-                payload = jwt.decode(token, secret_key, algorithms=["HS256"], verify=True)
-                _payload_cache_set(request, raw_header, payload)
-
-            user_id = payload.get("id")
-            expiry = datetime.strptime(payload.get("expiry"), "%Y-%m-%d %H:%M:%S%z")
-
-            if not user_id or expiry < DateTimeUtils.get_current_utc_time():
-                raise UnauthorizedAccessException("Token Expired or Invalid")
-
-            check_token_family(payload, "main")
-
-            return None, payload
-        except AuthenticationFailed as e:
-            raise UnauthorizedAccessException(str(e)) from e
-        except Exception as e:
-            # statusCode 1000 tells the dashboard to refresh the token. The
-            # text is ours ("Token Expired or Invalid", "Empty Token"...) or a
-            # generic one: never a library's or an unexpected error's (P1.4).
-            raise UnauthorizedAccessException(
-                {
-                    "hasError": True,
-                    "message": {"general": [token_error_message(e)]},
-                    "statusCode": 1000,
-                }
-            ) from e
+        """(None, payload) for a valid main access token, else
+        UnauthorizedAccessException. Same checks as authenticated_payload()."""
+        return None, authenticated_payload(request)
 
     @staticmethod
     def is_logged_in(request):
         try:
-            JWTUtils.is_jwt_authenticated(request)
+            authenticated_payload(request)
             return True
         except UnauthorizedAccessException:
             return False
