@@ -463,7 +463,9 @@ class RequestDeadlineMiddleware:
                     stack.enter_context(connection.execute_wrapper(DeadlineWrapper(connection.vendor)))
                 response = self.get_response(request)
         except RequestStopped:
-            logger.warning("Stopped %s %s at its %s s deadline", request.method, request.path, seconds)
+            # The route, not the path: a path can name a person or hold a token.
+            route = getattr(getattr(request, "resolver_match", None), "route", None) or "an unresolved path"
+            logger.warning("Stopped %s %s at its %s s deadline", request.method, route, seconds)
             return _stopped_response()
         finally:
             _budget.reset(token)

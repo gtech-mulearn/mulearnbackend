@@ -7,4 +7,5 @@ from django.urls import include, path
 
 urlpatterns = [
     path("contributions/", include("modules.contributions.api.urls")),
+    path("integrations/", include("modules.integrations.api.urls")),
 ]

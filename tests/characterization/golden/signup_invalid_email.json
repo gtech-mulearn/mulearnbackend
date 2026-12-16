@@ -1,0 +1,15 @@
+{
+  "code": "domain_error",
+  "hasError": true,
+  "message": {
+    "general": [],
+    "user": {
+      "email": [
+        "Enter a valid email address."
+      ]
+    }
+  },
+  "requestId": "<request-id>",
+  "response": {},
+  "statusCode": 400
+}

@@ -65,6 +65,13 @@ declare(
     Setting("LOG_OUTPUT", Choices({"files", "stdout"}), default="files"),
     # Statements slower than this many milliseconds are logged at WARNING; 0 logs every statement.
     Setting("SLOW_QUERY_MS", int, default=200, minimum=0),
+    # Telemetry (issue 0043, building_blocks/observability/otel.py and sentry.py). Both stay off until
+    # set. OTEL_EXPORTER_OTLP_ENDPOINT is the collector's OTLP/HTTP base URL (http://localhost:4318
+    # when empty). RELEASE names the running build, such as the image tag, in Sentry.
+    Setting("OTEL_ENABLED", bool, default=False),
+    Setting("OTEL_EXPORTER_OTLP_ENDPOINT", URL, default=""),
+    Setting("SENTRY_DSN", URL, default="", secret=True),
+    Setting("RELEASE", str, default=""),
     # Email
     Setting("EMAIL_BACKEND", str, required_in=ALL),
     Setting("EMAIL_HOST", str, required_in=ALL),

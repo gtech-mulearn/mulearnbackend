@@ -14,7 +14,7 @@ manage.py service_client create discord-bot \
     --reason "The Discord bot records members' submissions" --by <your user id>
 ```
 
-- `--scope` names an endpoint family the client may call, `<module>.<action>`; repeat it for each. An internal view states the one it needs (`required_scope`).
+- `--scope` names an endpoint family the client may call, `<module>.<action>`; repeat it for each. An internal view states the one it needs (`required_scope`). The Discord bot needs `contributions.write` and `integrations.heartbeat` (its heartbeat, [integrations](../architecture/modules/integrations.md#heartbeat)). Scopes are set here only: a client made without one can't gain it later.
 - `--act-as discord_member` lets the client act for a member named by `X-Act-As-Discord-Id`. Leave it out for a client that only acts as itself.
 - `--quota` is calls a minute (default 600). Past it the client gets 429 with `Retry-After`.
 

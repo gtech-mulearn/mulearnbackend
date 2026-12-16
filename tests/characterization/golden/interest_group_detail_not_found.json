@@ -1,0 +1,12 @@
+{
+  "code": "domain_error",
+  "hasError": true,
+  "message": {
+    "general": [
+      "Interest Group Does Not Exist"
+    ]
+  },
+  "requestId": "<request-id>",
+  "response": {},
+  "statusCode": 400
+}

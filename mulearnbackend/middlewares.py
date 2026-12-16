@@ -12,12 +12,13 @@ from django.http import JsonResponse
 from rest_framework import status
 from rest_framework.renderers import JSONRenderer
 
-from building_blocks.observability.logging import redact
+from building_blocks.observability.logging import REQUEST_DUMP_LOGGER, redact
 from utils.exception import CustomException
 from utils.response import CustomResponse
 from utils.utils import _CustomHTTPHandler
 
-logger = logging.getLogger("django")
+# A child of "django", so its lines still reach error.log, which the Error Log page reads.
+logger = logging.getLogger(REQUEST_DUMP_LOGGER)
 
 
 class IpBindingMiddleware(object):

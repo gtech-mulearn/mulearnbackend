@@ -9,4 +9,5 @@ from django.urls import include, path
 
 urlpatterns = [
     path("contributions/", include("modules.contributions.api.internal_urls")),
+    path("integrations/", include("modules.integrations.api.internal_urls")),
 ]

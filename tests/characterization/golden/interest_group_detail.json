@@ -1,0 +1,43 @@
+{
+  "code": "ok",
+  "hasError": false,
+  "message": {
+    "general": []
+  },
+  "requestId": "<request-id>",
+  "response": {
+    "interestGroup": {
+      "about": "What this group does.",
+      "career_opportunities": null,
+      "category": "others",
+      "code": "DTLIG",
+      "community_partners": [],
+      "cover_image": null,
+      "cover_media_id": null,
+      "created_at": "<datetime>",
+      "created_by": "System",
+      "icon_image": null,
+      "icon_media_id": null,
+      "id": "<uuid>",
+      "impact_projects": [],
+      "is_sponsored": false,
+      "leads": null,
+      "media_content_links": [],
+      "members": 0,
+      "mentors": [],
+      "name": "Detail IG",
+      "office_hours": null,
+      "people_to_follow": null,
+      "prerequisites": "Curiosity.",
+      "resource": null,
+      "sponsor_company_logo": null,
+      "sponsor_company_name": null,
+      "status": "active",
+      "thinktank": null,
+      "top_blogs": null,
+      "updated_at": "<datetime>",
+      "updated_by": "System"
+    }
+  },
+  "statusCode": 200
+}

@@ -2,7 +2,7 @@ import os
 import pkgutil
 
 from celery import Celery
-from celery.signals import worker_init
+from celery.signals import beat_init, worker_init, worker_process_init, worker_process_shutdown
 from kombu import Queue
 
 import mu_celery
@@ -47,3 +47,39 @@ def check_state_redis(**kwargs):
     from building_blocks import cache as redis_roles
 
     redis_roles.warn_if_state_evicts()
+
+
+# Telemetry (issue 0043), each off until configured. Never at import: every Django process imports
+# this module (mulearnbackend/__init__.py), the web's too. Sentry starts in the worker's main process
+# and restarts its sender in each child it forks. OpenTelemetry starts in each pool process, as its
+# Celery instrumentation asks: worker_process_init is sent by the prefork pool (the default) and the
+# solo pool, so a worker started with -P threads sends no traces.
+@worker_init.connect
+def start_error_reports(**kwargs):
+    from building_blocks.observability import sentry
+
+    sentry.setup()
+
+
+@worker_process_init.connect
+def start_worker_telemetry(**kwargs):
+    from building_blocks.observability import otel
+
+    otel.setup("worker")
+
+
+# A pool process leaves through os._exit, which runs no exit handlers: send the error from its last
+# task first. The Celery instrumentation flushes OpenTelemetry here itself, after this, within a second.
+@worker_process_shutdown.connect
+def flush_worker_errors(**kwargs):
+    import sentry_sdk
+
+    sentry_sdk.flush(timeout=2)
+
+
+@beat_init.connect
+def start_beat_telemetry(**kwargs):
+    from building_blocks.observability import otel, sentry
+
+    otel.setup("beat")
+    sentry.setup()

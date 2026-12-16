@@ -1,0 +1,20 @@
+{
+  "code": "ok",
+  "hasError": false,
+  "message": {
+    "general": []
+  },
+  "requestId": "<request-id>",
+  "response": {
+    "accessToken": "access-token-from-auth",
+    "data": {
+      "email": "signup-person@example.com",
+      "full_name": "Signup Person",
+      "id": "<uuid>",
+      "muid": "signupperson@mulearn",
+      "role": null
+    },
+    "refreshToken": "refresh-token-from-auth"
+  },
+  "statusCode": 200
+}

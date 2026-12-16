@@ -78,10 +78,11 @@ INSTALLED_APPS = [
     "drf_spectacular",
     # Modules (docs/architecture/04-module-rules.md), created with manage.py new_module.
     "modules.contributions",
+    "modules.integrations",
 ]
 
 # The schema comes from db-scripts, never from Django migrations (ADR-016): no module has any.
-MIGRATION_MODULES = {"contributions": None}
+MIGRATION_MODULES = {"contributions": None, "integrations": None}
 
 MIDDLEWARE = [
     # First, so every response carries X-Request-Id and every log line its request id.
@@ -275,6 +276,13 @@ _log_formatter = "json" if LOG_FORMAT == "json" else "verbose"
 SLOW_QUERY_MS = config.get("SLOW_QUERY_MS")
 # The per-request deadline (issue 0033, building_blocks/request_deadline.py).
 REQUEST_DEADLINES = config.get("REQUEST_DEADLINES")
+# Traces and metrics over OTLP, and error reports to Sentry, each off until set (issue 0043,
+# building_blocks/observability/otel.py and sentry.py).
+MULEARN_ENV = config.get("MULEARN_ENV")
+OTEL_ENABLED = config.get("OTEL_ENABLED")
+OTEL_EXPORTER_OTLP_ENDPOINT = config.get("OTEL_EXPORTER_OTLP_ENDPOINT")
+SENTRY_DSN = config.get("SENTRY_DSN")
+RELEASE = config.get("RELEASE")
 
 LOGGING = {
     "version": 1,

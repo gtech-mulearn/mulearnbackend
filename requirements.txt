@@ -5,7 +5,7 @@ daphne==4.0.0
 Django==4.2.7
 django-cors-headers==4.3.0
 django-debug-toolbar==4.2.0
-djangorestframework==3.14.0
+djangorestframework==3.17.2
 mysqlclient==2.1.1
 openpyxl==3.1.2
 pillow==10.1.0
@@ -15,6 +15,8 @@ python-decouple==3.8
 requests==2.31.0
 service-identity==23.1.0
 tzdata==2023.3
+# Legacy code imports pytz (utils/utils.py and three others). DRF 3.14 brought it in; DRF 3.15 dropped it (issue 0040).
+pytz==2026.6
 zope.interface==6.1
 qrcode==7.4.2
 pymysql==1.0.2
@@ -28,5 +30,17 @@ firebase-admin==7.1.0
 gunicorn==27.0.1
 # razorpay imports pkg_resources, which setuptools 81 removed. Keep setuptools below that until razorpay is upgraded.
 setuptools==65.5.1
+# Traces and metrics over OTLP/HTTP, and error reports (issue 0043, building_blocks/observability/otel.py
+# and sentry.py). The instrumentations' versions go with the SDK's: 0.67b1 is the release for 1.46.1.
+# The ASGI one lets the Django instrumentation trace a request served by daphne.
+opentelemetry-api==1.46.1
+opentelemetry-sdk==1.46.1
+opentelemetry-exporter-otlp-proto-http==1.46.1
+opentelemetry-instrumentation-asgi==0.67b1
+opentelemetry-instrumentation-celery==0.67b1
+opentelemetry-instrumentation-django==0.67b1
+opentelemetry-instrumentation-mysqlclient==0.67b1
+opentelemetry-instrumentation-redis==0.67b1
+sentry-sdk==3.1.0
 # building_blocks/persistence/command.py reads TOML; Python 3.11+ has tomllib built in.
 tomli==2.5.0; python_version < "3.11"

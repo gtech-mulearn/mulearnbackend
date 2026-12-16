@@ -135,3 +135,34 @@ Then set `CONN_MAX_AGE=60` in that environment's `.env` and restart the services
 change, `SHOW GLOBAL STATUS LIKE 'Connections'` should grow much more slowly than requests do,
 and `Threads_connected` should settle near the sum from step 2. To go back, set
 `CONN_MAX_AGE=0` and restart.
+
+## Traces, metrics and error reports (issue 0043)
+
+Each is off until its setting is in the environment's `.env`, and changes nothing until then. To
+turn them on, after the collector or the Sentry project exists:
+
+1. Tracing and metrics: set `OTEL_ENABLED=true` and `OTEL_EXPORTER_OTLP_ENDPOINT` to the
+   collector's OTLP/HTTP base URL (`http://collector:4318`, without `/v1/traces`). Restart the web,
+   the workers and beat. A span shows the route a request matched, never its path.
+2. Error reports: set `SENTRY_DSN` to the project's DSN, and `RELEASE` to the image tag being
+   deployed, then restart them. A test: a request that fails appears in Sentry within a minute,
+   with the request's method and no path, user, headers or body. Set `SENTRY_AGENT_HINTS=0` too:
+   sentry-sdk 3 otherwise prints a hint for coding agents to standard error each time it starts.
+
+Every worker must run the prefork pool (the default) or the solo pool to send traces: `-P threads`
+sends errors but no traces. Spans and metrics are sent in the background, never on a request's
+path. While the collector is down each process logs export errors, and a stopping process waits
+for its last export at most 5 seconds (a gunicorn worker, beat, the relay) or 1 second (a Celery
+pool process), plus up to 2 seconds for Sentry, then exits and drops what it hadn't sent. A
+gunicorn worker does that after its last request, and `graceful_timeout` (35 s) bounds the two
+together, so a request still running near the end leaves the export less time. A collector that
+can't be reached shows in the logs, never as Sentry events. Telemetry starts in each gunicorn
+worker because `preload_app` is off. If it is turned on, telemetry would start once, in the master,
+and each worker would depend on the SDK to restart its export threads after the fork: start it in a
+`post_fork` hook instead, as OpenTelemetry advises for servers that fork. Every request is traced:
+under heavy load a full export queue drops spans quietly (the logs say so), so size the collector
+for the web's peak.
+The outbox relay sends traces and errors too, with the role `relay`. The backend sets `OTEL_SEMCONV_STABILITY_OPT_IN` to include `http` itself, and
+replaces `http/dup` there (which would report the old conventions too). To turn either off, empty
+its setting and restart. The details are in
+[doc 11](../docs/architecture/11-reliability-and-observability.md#opentelemetry-and-sentry-issue-0043).

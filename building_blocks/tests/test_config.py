@@ -209,7 +209,7 @@ def test_every_declared_setting_is_read_by_settings():
 
     source_text = SETTINGS.read_text(encoding="utf-8")
     unread = [name for name in config.declared() if f'config.get("{name}")' not in source_text]
-    assert unread == ["MULEARN_ENV"]
+    assert unread == []
 
 
 def boot(**env):
