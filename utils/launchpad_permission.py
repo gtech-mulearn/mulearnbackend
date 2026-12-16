@@ -17,7 +17,7 @@ from rest_framework.permissions import BasePermission
 from mulearnbackend.settings import SECRET_KEY
 from utils.permission import (
     token_error_message,
-    _decoded_payload,
+    _signed_payload,
     _payload_cache_get,
     _payload_cache_set,
     check_token_family,
@@ -67,7 +67,7 @@ class LaunchpadJWTPermission(BasePermission):
 class LaunchpadJWTUtils:
     @staticmethod
     def fetch_user_type(request):
-        payload = _decoded_payload(request)
+        payload = _signed_payload(request)
         user_type = payload.get("user_type")
         if user_type is None:
             raise Exception(
@@ -77,7 +77,7 @@ class LaunchpadJWTUtils:
 
     @staticmethod
     def fetch_user_id(request):
-        payload = _decoded_payload(request)
+        payload = _signed_payload(request)
         user_id = payload.get("id")
         if user_id is None:
             raise Exception(
