@@ -1368,10 +1368,12 @@ class AdminAssignMentorAPI(APIView):
                 app.updated_at = now
                 app.save(update_fields=["status", "updated_by_id", "updated_at"])
 
-                # Release IG links this application held — but only the ones no
-                # OTHER still-APPROVED application (e.g. a COMPANY_MENTOR app
-                # that separately lists the same IG) is still relying on.
-                if app.mentor_tier == MentorApplication.MentorTier.IG_MENTOR and app.preferred_ig_ids:
+                # Release IG links this application held, whatever its tier
+                # (approval links a Company/Campus application's IGs too) —
+                # but only the ones no OTHER still-APPROVED application (e.g. a
+                # COMPANY_MENTOR app that separately lists the same IG) is
+                # still relying on.
+                if app.preferred_ig_ids:
                     from .dash_mentor_helper import release_mentor_ig_links
                     release_mentor_ig_links(
                         user, app.preferred_ig_ids,
