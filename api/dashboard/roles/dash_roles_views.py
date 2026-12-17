@@ -541,10 +541,11 @@ class UserRole(APIView):
                     app.updated_at = now
                     app.save(update_fields=["status", "updated_by_id", "updated_at"])
 
-                    if app.mentor_tier == MentorApplication.MentorTier.IG_MENTOR and app.preferred_ig_ids:
-                        # Only release IGs no OTHER still-APPROVED application
-                        # (e.g. a separate COMPANY_MENTOR app listing the same
-                        # IG) still relies on.
+                    if app.preferred_ig_ids:
+                        # Every tier, since approval links a Company/Campus
+                        # application's IGs too. Only release IGs no OTHER
+                        # still-APPROVED application (e.g. a separate
+                        # COMPANY_MENTOR app listing the same IG) still relies on.
                         from api.dashboard.mentor.dash_mentor_helper import release_mentor_ig_links
                         release_mentor_ig_links(
                             user, app.preferred_ig_ids,
