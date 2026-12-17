@@ -182,18 +182,18 @@ class UserRoleCreateSerializer(serializers.ModelSerializer):
             if not mentor_tier:
                 errors["mentor_tier"] = "mentor_tier is required when assigning the Mentor role."
             else:
-                if mentor_tier == MentorApplication.MentorTier.IG_MENTOR:
-                    if not ig_ids:
-                        errors["ig_ids"] = "ig_ids is required for IG_MENTOR tier."
-                    else:
-                        active = _active_ig_ids(ig_ids)
-                        invalid_igs = [ig_id for ig_id in ig_ids if ig_id.lower() not in active]
-                        if invalid_igs:
-                            errors["ig_ids"] = (
-                                f"The following IG IDs are invalid or not active: {', '.join(invalid_igs)}"
-                            )
+                # Only IG_MENTOR needs ig_ids, but create() saves them for every tier.
+                if ig_ids:
+                    active = _active_ig_ids(ig_ids)
+                    invalid_igs = [ig_id for ig_id in ig_ids if ig_id.lower() not in active]
+                    if invalid_igs:
+                        errors["ig_ids"] = (
+                            f"The following IG IDs are invalid or not active: {', '.join(invalid_igs)}"
+                        )
+                elif mentor_tier == MentorApplication.MentorTier.IG_MENTOR:
+                    errors["ig_ids"] = "ig_ids is required for IG_MENTOR tier."
 
-                elif mentor_tier in (
+                if mentor_tier in (
                     MentorApplication.MentorTier.CAMPUS_MENTOR,
                     MentorApplication.MentorTier.COMPANY_MENTOR,
                 ):
