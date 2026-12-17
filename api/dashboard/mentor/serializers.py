@@ -1941,22 +1941,21 @@ class AdminAssignMentorSerializer(serializers.Serializer):
                 else:
                     attrs["_org"] = org
 
-        if tier == MentorApplication.MentorTier.IG_MENTOR:
-            ig_ids = attrs.get("ig_ids") or []
-            if not ig_ids:
-                errors["ig_ids"] = "ig_ids (non-empty list) is required for IG_MENTOR."
-            else:
-                active = _active_ig_ids(ig_ids)
-                invalid_igs = [ig_id for ig_id in ig_ids if str(ig_id).lower() not in active]
-                if invalid_igs:
-                    errors["ig_ids"] = (
-                        f"The following IG IDs are invalid or not active: {', '.join(invalid_igs)}"
-                    )
+        # Only IG_MENTOR needs ig_ids, but create() saves them for every tier.
+        ig_ids = attrs.get("ig_ids") or []
+        if ig_ids:
+            active = _active_ig_ids(ig_ids)
+            invalid_igs = [ig_id for ig_id in ig_ids if str(ig_id).lower() not in active]
+            if invalid_igs:
+                errors["ig_ids"] = (
+                    f"The following IG IDs are invalid or not active: {', '.join(invalid_igs)}"
+                )
+        elif tier == MentorApplication.MentorTier.IG_MENTOR:
+            errors["ig_ids"] = "ig_ids (non-empty list) is required for IG_MENTOR."
 
         # Assigning ig_ids must not push any resolved user past the global
         # active-IG cap once unioned with whatever they already hold via
         # other APPROVED applications (see get_effective_ig_ids).
-        ig_ids = attrs.get("ig_ids") or []
         if ig_ids and not errors.get("ig_ids"):
             from .dash_mentor_helper import get_effective_ig_ids, MAX_PREFERRED_IGS
 

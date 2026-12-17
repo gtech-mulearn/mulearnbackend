@@ -152,9 +152,9 @@ def test_get_returns_the_pending_application_with_every_form_field(orm):
     assert data["rejection_reason"] is None
 
 
-def test_get_names_saved_igs_whatever_their_status(orm):
+def test_get_returns_the_status_of_saved_igs(orm):
     """The IG list only has active IGs, so the form needs the rest from here."""
-    old_ig = {"id": "ig-1", "name": "Old IG", "status": "inactive"}
+    old_ig = {"id": "ig-1", "status": "inactive"}
     orm["igs"].return_value.values.return_value = [old_ig]
     orm["set_rows"](app("a1", S.PENDING))
     data = get().data["response"]

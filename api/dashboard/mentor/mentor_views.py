@@ -28,10 +28,10 @@ EDITABLE_APPLICATION_STATUSES = (
 
 def _saved_igs(ig_ids):
     """
-    Name and status of saved IGs, whatever their status: the IG list the forms
+    Id and status of saved IGs, whatever their status: the IG list the forms
     load only has active ones. Deleted IGs are left out.
     """
-    return list(InterestGroup.objects.filter(id__in=ig_ids or []).values("id", "name", "status"))
+    return list(InterestGroup.objects.filter(id__in=ig_ids or []).values("id", "status"))
 
 
 def _own_application_data(application, user_id):
@@ -39,7 +39,7 @@ def _own_application_data(application, user_id):
     Everything the applicant's form needs for one of their own applications:
     the application fields, the profile fields (about/expertise/hours, from
     UserMentor), LinkedIn (from Socials), the organization name, the saved IGs
-    with their names, the review state and whether it can still be edited.
+    with their status, the review state and whether it can still be edited.
     """
     data = serializers.MentorRegisterSerializer(application).data
     socials = Socials.objects.filter(user_id=user_id).first()
@@ -914,12 +914,16 @@ class MentorChangeCompanyAPI(APIView):
                 general_message="Mentor profile not found. Cannot create application from template."
             ).get_failure_response(status_code=404)
 
+        # The mentor isn't choosing IGs here, so inactive ones are dropped, not refused.
+        saved_ig_ids = latest_approved_app.preferred_ig_ids or []
+        active_ig_ids = serializers._active_ig_ids(saved_ig_ids)
+
         new_mentor_app = MentorApplication.objects.create(
             user_id=user_id,
             org=new_org,
             mentor_tier=new_mentor_tier,
             status=MentorApplication.Status.PENDING,
-            preferred_ig_ids=latest_approved_app.preferred_ig_ids if latest_approved_app else None,
+            preferred_ig_ids=[i for i in saved_ig_ids if str(i).lower() in active_ig_ids] or None,
             reason=reason,
             nomination_expires_at=now + timedelta(days=NOMINATION_EXPIRY_DAYS),
             created_by_id=user_id,
