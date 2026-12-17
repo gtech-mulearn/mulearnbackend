@@ -1438,9 +1438,13 @@ def _parse_strict_int(val, field_name: str, minimum: int):
         return None, f"{field_name} must be an integer >= {minimum}."
     if isinstance(val, str):
         stripped = val.strip()
-        if not stripped or (stripped.lstrip("+-").isdigit() is False):
+        digits = stripped[1:] if stripped[:1] in "+-" else stripped
+        if not stripped or not digits.isdigit():
             return None, f"{field_name} must be an integer >= {minimum}."
-        parsed = int(stripped)
+        try:
+            parsed = int(stripped)
+        except ValueError:
+            return None, f"{field_name} must be an integer >= {minimum}."
     elif isinstance(val, int):
         parsed = val
     else:
@@ -1696,6 +1700,24 @@ class AdminTaskApprovalAPI(APIView):
             reason = raw_reason.strip()
 
         expected_updated_at = request.data.get("expected_updated_at")
+        expected_dt = None
+        if expected_updated_at is not None and expected_updated_at != "":
+            if not isinstance(expected_updated_at, str):
+                return CustomResponse(
+                    general_message="expected_updated_at must be a valid ISO-8601 datetime."
+                ).get_failure_response()
+            try:
+                expected_dt = parse_datetime(expected_updated_at.strip())
+            except ValueError:
+                expected_dt = None
+            if expected_dt is None:
+                return CustomResponse(
+                    general_message="expected_updated_at must be a valid ISO-8601 datetime."
+                ).get_failure_response()
+            if expected_dt.tzinfo is None:
+                expected_dt = expected_dt.replace(tzinfo=dt_timezone.utc)
+            else:
+                expected_dt = expected_dt.astimezone(dt_timezone.utc)
         reviewer_user = User.every.filter(id=user_id).first()
         now = tz.now()
 
@@ -1735,11 +1757,17 @@ class AdminTaskApprovalAPI(APIView):
                     message={"error_code": "INVALID_STATUS_TRANSITION"},
                 ).get_failure_response()
 
-            if expected_updated_at is not None and str(expected_updated_at) != task.updated_at.isoformat():
-                return CustomResponse(
-                    general_message="Task was modified after it was loaded for review. Please refresh and try again.",
-                    message={"error_code": "TASK_MODIFIED"},
-                ).get_failure_response(status_code=409, http_status_code=status.HTTP_409_CONFLICT)
+            if expected_dt is not None:
+                task_updated_utc = (
+                    task.updated_at.replace(tzinfo=dt_timezone.utc)
+                    if task.updated_at.tzinfo is None
+                    else task.updated_at.astimezone(dt_timezone.utc)
+                )
+                if expected_dt != task_updated_utc:
+                    return CustomResponse(
+                        general_message="Task was modified after it was loaded for review. Please refresh and try again.",
+                        message={"error_code": "TASK_MODIFIED"},
+                    ).get_failure_response(status_code=409, http_status_code=status.HTTP_409_CONFLICT)
 
             old_data = build_task_snapshot(task)
 
