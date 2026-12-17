@@ -9,7 +9,7 @@ from utils.utils import CommonUtils, DateTimeUtils
 from db.user import UserMentor, Socials, MentorApplication, MentorScopeGrant, UserSettings
 from db.mentor import MentorshipSession
 from db.organization import Organization
-from db.task import KarmaActivityLog
+from db.task import InterestGroup, KarmaActivityLog
 from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiTypes, inline_serializer
 from django.db import transaction
 from rest_framework import serializers as rest_serializers
@@ -26,12 +26,20 @@ EDITABLE_APPLICATION_STATUSES = (
 )
 
 
+def _saved_igs(ig_ids):
+    """
+    Name and status of saved IGs, whatever their status: the IG list the forms
+    load only has active ones. Deleted IGs are left out.
+    """
+    return list(InterestGroup.objects.filter(id__in=ig_ids or []).values("id", "name", "status"))
+
+
 def _own_application_data(application, user_id):
     """
     Everything the applicant's form needs for one of their own applications:
     the application fields, the profile fields (about/expertise/hours, from
-    UserMentor), LinkedIn (from Socials), the organization name, the review
-    state and whether it can still be edited.
+    UserMentor), LinkedIn (from Socials), the organization name, the saved IGs
+    with their names, the review state and whether it can still be edited.
     """
     data = serializers.MentorRegisterSerializer(application).data
     socials = Socials.objects.filter(user_id=user_id).first()
@@ -41,6 +49,7 @@ def _own_application_data(application, user_id):
         "editable": application.status in EDITABLE_APPLICATION_STATUSES,
         "rejection_reason": application.verification_note if rejected else None,
         "company": application.org.title if application.org_id and application.org else None,
+        "preferred_igs": _saved_igs(application.preferred_ig_ids),
         "linkedin": socials.linkedin if socials else None,
         "created_at": application.created_at,
         "updated_at": application.updated_at,
@@ -374,6 +383,9 @@ class MentorProfileAPI(APIView):
         socials = Socials.objects.filter(user_id=user_id).first()
         linkedin_url = socials.linkedin if socials else None
         response_data['linkedin'] = linkedin_url
+        response_data['preferred_igs'] = _saved_igs({
+            ig_id for app in response_data['applications'] for ig_id in app['preferred_ig_ids'] or []
+        })
 
         return CustomResponse(
             general_message="Successfully retrieved mentor profile.",

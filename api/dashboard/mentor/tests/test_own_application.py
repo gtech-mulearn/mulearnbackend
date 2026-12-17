@@ -107,10 +107,13 @@ def orm():
     with mock.patch.object(mentor_views.JWTUtils, "fetch_user_id", return_value=ME), \
             mock.patch.object(mentor_views.MentorApplication, "objects") as objects, \
             mock.patch.object(mentor_views, "Socials") as socials_model, \
+            mock.patch.object(mentor_views, "InterestGroup") as ig_model, \
             mock.patch.object(mentor_serializers, "get_user_mentor_profile", return_value=profile), \
             mock.patch.object(mentor_views.transaction, "atomic", contextlib.nullcontext), \
             mock.patch("rest_framework.validators.UniqueValidator.__call__", return_value=None):
         socials_model.objects.filter.return_value.first.return_value = socials
+        ig_model.objects.filter.return_value.values.return_value = []
+        state["igs"] = ig_model.objects.filter
 
         def set_rows(*rows):
             qs = FakeQS(rows, state["calls"])
@@ -147,6 +150,24 @@ def test_get_returns_the_pending_application_with_every_form_field(orm):
     assert data["hours"] == "2-5"
     assert data["linkedin"] == "https://www.linkedin.com/in/me"
     assert data["rejection_reason"] is None
+
+
+def test_get_names_saved_igs_whatever_their_status(orm):
+    """The IG list only has active IGs, so the form needs the rest from here."""
+    old_ig = {"id": "ig-1", "name": "Old IG", "status": "inactive"}
+    orm["igs"].return_value.values.return_value = [old_ig]
+    orm["set_rows"](app("a1", S.PENDING))
+    data = get().data["response"]
+    assert data["preferred_igs"] == [old_ig]
+    assert data["preferred_ig_ids"] == ["ig-1"]
+    orm["igs"].assert_called_once_with(id__in=["ig-1"])
+
+
+def test_get_leaves_out_deleted_igs(orm):
+    orm["set_rows"](app("a1", S.PENDING))
+    data = get().data["response"]
+    assert data["preferred_igs"] == []
+    assert data["preferred_ig_ids"] == ["ig-1"]
 
 
 def test_get_prefers_pending_over_a_newer_rejection(orm):
@@ -357,7 +378,7 @@ def test_rejected_ig_change_request_can_be_resubmitted(orm, saved):
         app("ok", S.APPROVED, days=1),
         app("change", S.REJECTED, days=2, note="pick fewer IGs"),
     )
-    with mock.patch.object(mentor_serializers, "_existing_ig_ids", return_value={"ig-2"}):
+    with mock.patch.object(mentor_serializers, "_active_ig_ids", return_value={"ig-2"}):
         response = patch({"id": "change", "preferred_ig_ids": ["ig-2"]})
     assert status_of(response) == 200, response.data
     assert saved.call_args.kwargs["status"] == S.PENDING
