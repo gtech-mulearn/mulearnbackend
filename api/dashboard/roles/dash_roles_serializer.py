@@ -157,7 +157,7 @@ class UserRoleCreateSerializer(serializers.ModelSerializer):
                   "company_name", "company_description"]
 
     def validate(self, data):
-        from db.task import InterestGroup
+        from api.dashboard.mentor.serializers import _active_ig_ids
         from db.organization import Organization
         from utils.types import OrganizationType
 
@@ -186,12 +186,12 @@ class UserRoleCreateSerializer(serializers.ModelSerializer):
                     if not ig_ids:
                         errors["ig_ids"] = "ig_ids is required for IG_MENTOR tier."
                     else:
-                        invalid_igs = [
-                            ig_id for ig_id in ig_ids
-                            if not InterestGroup.objects.filter(id=ig_id).exists()
-                        ]
+                        active = _active_ig_ids(ig_ids)
+                        invalid_igs = [ig_id for ig_id in ig_ids if ig_id.lower() not in active]
                         if invalid_igs:
-                            errors["ig_ids"] = f"Invalid IG IDs: {', '.join(invalid_igs)}"
+                            errors["ig_ids"] = (
+                                f"The following IG IDs are invalid or not active: {', '.join(invalid_igs)}"
+                            )
 
                 elif mentor_tier in (
                     MentorApplication.MentorTier.CAMPUS_MENTOR,

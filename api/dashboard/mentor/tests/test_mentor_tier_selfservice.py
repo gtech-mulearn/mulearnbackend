@@ -11,12 +11,15 @@ from unittest import mock
 
 import pytest
 from django.http import QueryDict
+from rest_framework.exceptions import ValidationError
 
 from api.dashboard.mentor import mentor_views
 from api.dashboard.mentor import serializers as mentor_serializers
 from api.dashboard.mentor.serializers import (
     CAMPUS_MENTOR_SELF_SERVICE_ERROR,
+    IG_UNAVAILABLE_ERROR,
     AdminAssignMentorSerializer,
+    MentorIgPreferenceSerializer,
     MentorRegisterSerializer,
     MentorUpdateSerializer,
     is_nominated_application,
@@ -47,9 +50,27 @@ def test_register_serializer_keeps_ig_and_company(tier):
 
 
 def test_register_serializer_ig_application_is_valid():
-    with mock.patch.object(mentor_serializers, "_existing_ig_ids", return_value={"ig-1"}):
+    with mock.patch.object(mentor_serializers, "_active_ig_ids", return_value={"ig-1"}):
         serializer = MentorRegisterSerializer(data={"mentor_tier": IG, "preferred_ig_ids": ["ig-1"]})
         assert serializer.is_valid(), serializer.errors
+
+
+@pytest.mark.parametrize(
+    "serializer_class", [MentorRegisterSerializer, MentorUpdateSerializer, MentorIgPreferenceSerializer]
+)
+def test_unavailable_ig_is_refused(serializer_class):
+    """Inactive and unknown IGs both miss the active lookup."""
+    with mock.patch.object(mentor_serializers, "_active_ig_ids", return_value={"ig-1"}):
+        with pytest.raises(ValidationError) as error:
+            serializer_class().validate_preferred_ig_ids(["ig-1", "ig-old"])
+    assert error.value.detail == [IG_UNAVAILABLE_ERROR]
+
+
+def test_ig_lookup_only_counts_active_igs():
+    with mock.patch.object(mentor_serializers, "InterestGroup") as ig_model:
+        ig_model.objects.filter.return_value.values_list.return_value = ["IG-1"]
+        assert mentor_serializers._active_ig_ids(["ig-1", "ig-old"]) == {"ig-1"}
+    ig_model.objects.filter.assert_called_once_with(id__in=["ig-1", "ig-old"], status="active")
 
 
 # ── MentorUpdateSerializer (PATCH /mentor/register/) ────────────────────────
