@@ -1,16 +1,19 @@
-"""Approving a mentor application releases the IG links of the one it replaces.
+"""A revoked mentor application releases its IG links, whatever its tier.
 
-Approval revokes the mentor's other APPROVED application of the same tier.
-That application's MENTOR UserIgLink rows must be released for every tier,
-not only IG_MENTOR: Company and Campus applications save IGs and get links for
-them too. Before this fix, a Company/Campus application approved with no IGs
-(an affiliation change whose IGs were all inactive, #3595) left the old links
-active, so those IGs stayed in the mentor's task picker (Greptile on #3601).
+Approval links every tier's preferred_ig_ids as MENTOR UserIgLink rows, not
+only IG_MENTOR ones. The paths that revoke an application released those
+links only for IG_MENTOR, so a Company or Campus application's IGs stayed in
+the mentor's task picker after it was revoked. Greptile found the approval
+case on #3601: a Company/Campus application approved with no IGs (an
+affiliation change whose IGs were all inactive, #3595) left the old links
+active. Admin revoke and Mentor role removal had the same tier check.
 
 No database: ORM calls are mocked. Covers:
-  * the revoked application's IGs are released for every tier
-  * IGs the approved application keeps are not released (no remove/re-add)
+  * approval releases the replaced application's IGs for every tier, except
+    the IGs the approved application keeps (no remove/re-add)
   * a revoked application without IGs releases nothing
+  * admin revoke (DELETE /mentor/admin/assign/<muid>/) and Mentor role
+    removal (DELETE /roles/user-role/) release every tier's IGs
   * release_mentor_ig_links keeps IGs another approved application claims
 """
 import contextlib
@@ -19,8 +22,11 @@ from unittest import mock
 import pytest
 
 from api.dashboard.mentor import dash_mentor_helper as helper
+from api.dashboard.mentor import mentor_views
 from api.dashboard.mentor import serializers as mentor_serializers
-from db.user import MentorApplication, User
+from api.dashboard.roles import dash_roles_views
+from db.user import MentorApplication, MentorScopeGrant, Role, User, UserRoleLink
+from utils.types import RoleType
 
 IG = MentorApplication.MentorTier.IG_MENTOR.value
 COMPANY = MentorApplication.MentorTier.COMPANY_MENTOR.value
@@ -108,6 +114,74 @@ def test_every_superseded_application_is_released():
         mock.call(first.user, {"ig-1"}, exclude_application_id="app-old-1", actor_user_id=ADMIN),
         mock.call(second.user, {"ig-2"}, exclude_application_id="app-old-2", actor_user_id=ADMIN),
     ]
+
+
+# ── Admin revoke and Mentor role removal ───────────────────────────────────
+
+def _approved_queryset(apps):
+    """Stands in for MentorApplication.objects.filter(...): iterable, chainable."""
+    qs = mock.MagicMock()
+    qs.__iter__.side_effect = lambda: iter(apps)
+    qs.filter.return_value = qs
+    qs.exists.return_value = True
+    return qs
+
+
+def _admin_revoke(apps):
+    user = mock.Mock()
+    request = mock.Mock(query_params={})
+    with mock.patch.object(mentor_views.JWTUtils, "fetch_user_id", return_value=ADMIN), \
+            mock.patch.object(User, "objects") as users, \
+            mock.patch.object(mentor_views, "UserMentor"), \
+            mock.patch.object(mentor_views.MentorApplication, "objects") as applications, \
+            mock.patch.object(MentorScopeGrant, "objects"), \
+            mock.patch.object(Role, "objects"), \
+            mock.patch.object(UserRoleLink, "objects"), \
+            mock.patch("django.db.transaction.atomic", contextlib.nullcontext), \
+            mock.patch.object(helper, "release_mentor_ig_links") as release:
+        users.filter.return_value.first.return_value = user
+        applications.filter.return_value = _approved_queryset(apps)
+        response = mentor_views.AdminAssignMentorAPI.delete.__wrapped__(
+            mentor_views.AdminAssignMentorAPI(), request, "muid-1"
+        )
+    assert response.status_code == 200
+    return user, release
+
+
+def _remove_mentor_role(apps):
+    user = mock.Mock(id="mentor-1")
+    link = mock.Mock(id="link-1", user=user, role=mock.Mock(title=RoleType.MENTOR.value))
+    request = mock.Mock(data={"user_id": "mentor-1", "role_id": "role-mentor"})
+    with mock.patch.object(dash_roles_views.UserRoleLink, "objects") as role_links, \
+            mock.patch.object(dash_roles_views, "includes_caller", return_value=False), \
+            mock.patch.object(dash_roles_views.JWTUtils, "fetch_user_id", return_value=ADMIN), \
+            mock.patch.object(dash_roles_views.transaction, "atomic", contextlib.nullcontext), \
+            mock.patch.object(MentorApplication, "objects") as applications, \
+            mock.patch.object(MentorScopeGrant, "objects"), \
+            mock.patch.object(dash_roles_views, "invalidate_verified_roles"), \
+            mock.patch.object(dash_roles_views, "DiscordWebhooks"), \
+            mock.patch.object(helper, "release_mentor_ig_links") as release:
+        role_links.select_related.return_value.get.return_value = link
+        applications.filter.return_value = apps
+        response = dash_roles_views.UserRole.delete.__wrapped__(dash_roles_views.UserRole(), request)
+    assert response.status_code == 200
+    return user, release
+
+
+@pytest.mark.parametrize("revoke", [_admin_revoke, _remove_mentor_role], ids=["admin-revoke", "role-removal"])
+@pytest.mark.parametrize("tier", [IG, COMPANY, CAMPUS])
+def test_revoking_releases_igs_for_every_tier(revoke, tier):
+    app = _application("app-1", tier, ["ig-1", "ig-2"])
+    user, release = revoke([app])
+    release.assert_called_once_with(
+        user, ["ig-1", "ig-2"], exclude_application_id="app-1", actor_user_id=ADMIN
+    )
+
+
+@pytest.mark.parametrize("revoke", [_admin_revoke, _remove_mentor_role], ids=["admin-revoke", "role-removal"])
+def test_revoking_an_application_without_igs_releases_nothing(revoke):
+    _, release = revoke([_application("app-1", CAMPUS, None)])
+    release.assert_not_called()
 
 
 # ── release_mentor_ig_links: IGs another approved application claims stay ──
