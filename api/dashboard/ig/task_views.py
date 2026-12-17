@@ -2,7 +2,7 @@ from datetime import datetime, time, timezone
 import json
 import uuid
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.http import QueryDict
 from django.utils.dateparse import parse_date, parse_datetime
 from drf_spectacular.openapi import OpenApiTypes
@@ -27,6 +27,7 @@ from utils.task_verification import (
     log_task_action,
     notify_cluster_leads_for_task,
 )
+from utils.types import InterestGroupStatus
 from utils.utils import CommonUtils, DateTimeUtils
 
 from .task_serializers import (
@@ -37,6 +38,62 @@ from .task_serializers import (
 )
 
 VALID_APPROVAL_STATUSES = {choice[0] for choice in TaskList.APPROVAL_STATUS_CHOICES}
+
+LOCKED_IG_TASK_FIELDS = {
+    "usage_count",
+    "variable_karma",
+    "bonus_karma",
+    "bonus_time",
+    "active",
+    "approval_status",
+    "rejection_reason",
+    "reviewed_by_admin",
+    "reviewed_by_admin_id",
+    "reviewed_at",
+    "requested_by",
+    "requested_by_id",
+    "requested_at",
+    "created_by",
+    "created_by_id",
+    "updated_by",
+    "updated_by_id",
+    "is_deleted",
+    "deleted_by",
+    "deleted_at",
+    "submitted_by_company",
+    "submitted_by_company_id",
+    "org",
+    "org_id",
+    "event",
+    "event_fk",
+}
+
+
+def _reject_locked_fields(payload: dict):
+    """Explicitly reject Admin-only and server-managed fields supplied by IG Leads."""
+    present = sorted(LOCKED_IG_TASK_FIELDS.intersection(payload.keys()))
+    if not present:
+        return None
+    errors = {field: ["This field cannot be set by IG Leads."] for field in present}
+    return CustomResponse(message=errors).get_failure_response()
+
+
+def _is_ig_lead_editable_task(task: TaskList, user_id: str) -> bool:
+    """True when `task` originated from IG Lead submission (or was submitted by caller), never Company/Platform tasks."""
+    if task.submitted_by_company_id is not None or task.requested_by_id is None:
+        return False
+    if str(task.requested_by_id) == str(user_id):
+        return True
+    return SystemActionLog.objects.filter(
+        entity_name="task_list",
+        entity_id=str(task.id),
+        action_type__in=[
+            SystemActionLog.ActionType.TASK_CREATE.value,
+            SystemActionLog.ActionType.TASK_UPDATE.value,
+            SystemActionLog.ActionType.TASK_RESUBMIT.value,
+        ],
+        new_data__submission_source="ig_lead",
+    ).exists()
 
 
 def _sync_task_skills(task_id: str, skill_ids: list[str], user_id: str):
@@ -79,10 +136,13 @@ def _normalize_task_payload(request_data):
 def _parse_filter_dt(value: str, is_end: bool = False):
     """Parse an ISO-8601 datetime or date string into a timezone-aware UTC datetime."""
     cleaned = value.strip()
-    d = parse_date(cleaned)
-    if d is not None:
-        return datetime.combine(d, time.max if is_end else time.min, tzinfo=timezone.utc)
-    dt = parse_datetime(cleaned)
+    try:
+        d = parse_date(cleaned)
+        if d is not None:
+            return datetime.combine(d, time.max if is_end else time.min, tzinfo=timezone.utc)
+        dt = parse_datetime(cleaned)
+    except ValueError:
+        return None
     if dt is not None:
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
@@ -237,7 +297,9 @@ class IGTaskListCreateAPI(APIView):
             )
 
         mutable_data, has_skill_ids, skill_ids = _normalize_task_payload(request.data)
-        if has_skill_ids and skill_ids is not None:
+        if error := _reject_locked_fields(mutable_data):
+            return error
+        if has_skill_ids:
             mutable_data["skill_ids"] = skill_ids
 
         # Authorize against the requested IG before serializer validation errors leak/run.
@@ -262,33 +324,38 @@ class IGTaskListCreateAPI(APIView):
         validated_skill_ids = serializer.validated_data.pop("skill_ids", [])
         now = DateTimeUtils.get_current_utc_time()
 
-        with transaction.atomic():
-            task = serializer.save(
-                id=str(uuid.uuid4()),
-                active=False,
-                approval_status="pending",
-                usage_count=1,
-                variable_karma=False,
-                bonus_karma=0,
-                bonus_time=None,
-                requested_by=actor_user,
-                requested_at=now,
-                created_by=actor_user,
-                updated_by=actor_user,
-            )
-            if validated_skill_ids:
-                _sync_task_skills(task.id, validated_skill_ids, user_id)
+        try:
+            with transaction.atomic():
+                task = serializer.save(
+                    id=str(uuid.uuid4()),
+                    active=False,
+                    approval_status="pending",
+                    usage_count=1,
+                    variable_karma=False,
+                    bonus_karma=0,
+                    bonus_time=None,
+                    requested_by=actor_user,
+                    requested_at=now,
+                    created_by=actor_user,
+                    updated_by=actor_user,
+                )
+                if validated_skill_ids:
+                    _sync_task_skills(task.id, validated_skill_ids, user_id)
 
-            task = _base_ig_task_queryset().get(id=task.id)
-            log_task_action(
-                action_type=SystemActionLog.ActionType.TASK_CREATE.value,
-                task=task,
-                actor_user=actor_user,
-                subject_user=actor_user,
-                old_data=None,
-                new_data=build_task_snapshot(task, submission_source="ig_lead"),
-                remarks="Task submitted for verification",
-            )
+                task = _base_ig_task_queryset().get(id=task.id)
+                log_task_action(
+                    action_type=SystemActionLog.ActionType.TASK_CREATE.value,
+                    task=task,
+                    actor_user=actor_user,
+                    subject_user=actor_user,
+                    old_data=None,
+                    new_data=build_task_snapshot(task, submission_source="ig_lead"),
+                    remarks="Task submitted for verification",
+                )
+        except IntegrityError:
+            return CustomResponse(
+                message={"hashtag": ["A task with this hashtag already exists."]}
+            ).get_failure_response()
 
         notify_cluster_leads_for_task(task, actor_user, is_resubmission=False)
 
@@ -321,13 +388,23 @@ class IGTaskDetailAPI(APIView):
 
     authentication_classes = [CustomizePermission]
 
-    def _get_authorized_task(self, user_id: str, task_id: str, action_label: str):
+    def _get_authorized_task(
+        self,
+        user_id: str,
+        task_id: str,
+        action_label: str,
+        for_write: bool = False,
+        lock: bool = False,
+    ):
         if not get_user_ig_lead_codes(user_id):
             return None, CustomResponse(
                 general_message=f"You do not have permission to {action_label} this task."
             ).get_unauthorized_response()
 
-        task = _base_ig_task_queryset().filter(id=task_id, is_deleted=False).first()
+        qs = _base_ig_task_queryset()
+        if lock:
+            qs = qs.select_for_update()
+        task = qs.filter(id=task_id, is_deleted=False).first()
         if not task:
             return None, CustomResponse(general_message="Task not found.").get_failure_response(
                 status_code=404, http_status_code=status.HTTP_404_NOT_FOUND
@@ -336,13 +413,18 @@ class IGTaskDetailAPI(APIView):
             return None, CustomResponse(
                 general_message=f"You do not have permission to {action_label} this task."
             ).get_unauthorized_response()
+        if for_write and not _is_ig_lead_editable_task(task, user_id):
+            return None, CustomResponse(
+                general_message=f"You do not have permission to {action_label} this task."
+            ).get_unauthorized_response()
         return task, None
 
     def _update_task(self, request, task_id: str, partial: bool):
         user_id = JWTUtils.fetch_user_id(request)
-        task, error = self._get_authorized_task(user_id, task_id, "edit")
-        if error:
-            return error
+        if not get_user_ig_lead_codes(user_id):
+            return CustomResponse(
+                general_message="You do not have permission to edit this task."
+            ).get_unauthorized_response()
 
         actor_user = User.every.filter(id=user_id).first()
         if not actor_user:
@@ -351,7 +433,9 @@ class IGTaskDetailAPI(APIView):
             )
 
         mutable_data, has_skill_ids, skill_ids = _normalize_task_payload(request.data)
-        if has_skill_ids and skill_ids is not None:
+        if error := _reject_locked_fields(mutable_data):
+            return error
+        if has_skill_ids:
             mutable_data["skill_ids"] = skill_ids
 
         target_ig_id = mutable_data.get("ig")
@@ -362,56 +446,73 @@ class IGTaskDetailAPI(APIView):
                     general_message="You do not have permission to edit this task."
                 ).get_unauthorized_response()
 
-        serializer_cls = IGTaskUpdateSerializer if partial else IGTaskCreateSerializer
-        serializer = serializer_cls(task, data=mutable_data, partial=partial)
-        if not serializer.is_valid():
-            return CustomResponse(message=serializer.errors).get_failure_response()
-
-        new_ig = serializer.validated_data.get("ig")
-        if new_ig and not is_ig_lead_for_ig(user_id, new_ig):
-            return CustomResponse(
-                general_message="You do not have permission to edit this task."
-            ).get_unauthorized_response()
-
-        validated_skill_ids = serializer.validated_data.pop("skill_ids", None)
-        old_data = build_task_snapshot(task)
-        was_feedback_state = task.approval_status in ("rejected", "changes_requested")
         now = DateTimeUtils.get_current_utc_time()
+        try:
+            with transaction.atomic():
+                task, error = self._get_authorized_task(
+                    user_id, task_id, "edit", for_write=True, lock=True
+                )
+                if error:
+                    return error
 
-        with transaction.atomic():
-            serializer.save(
-                approval_status="pending",
-                active=False,
-                rejection_reason=None,
-                reviewed_by_admin=None,
-                reviewed_at=None,
-                requested_by=actor_user,
-                requested_at=now,
-                updated_by=actor_user,
-            )
-            if has_skill_ids and validated_skill_ids is not None:
-                _sync_task_skills(task.id, validated_skill_ids, user_id)
+                serializer_cls = IGTaskUpdateSerializer if partial else IGTaskCreateSerializer
+                serializer = serializer_cls(task, data=mutable_data, partial=partial)
+                if not serializer.is_valid():
+                    return CustomResponse(message=serializer.errors).get_failure_response()
 
-            task = _base_ig_task_queryset().get(id=task.id)
-            action_type = (
-                SystemActionLog.ActionType.TASK_RESUBMIT.value
-                if was_feedback_state
-                else SystemActionLog.ActionType.TASK_UPDATE.value
-            )
-            remarks = (
-                "Task resubmitted for verification"
-                if was_feedback_state
-                else "Task updated and submitted for verification"
-            )
-            log_task_action(
-                action_type=action_type,
-                task=task,
-                actor_user=actor_user,
-                subject_user=actor_user,
-                old_data=old_data,
-                new_data=build_task_snapshot(task, submission_source="ig_lead"),
-                remarks=remarks,
-            )
+                new_ig = serializer.validated_data.get("ig")
+                if new_ig and not is_ig_lead_for_ig(user_id, new_ig):
+                    return CustomResponse(
+                        general_message="You do not have permission to edit this task."
+                    ).get_unauthorized_response()
+
+                effective_ig = new_ig or task.ig
+                if not effective_ig or effective_ig.status != InterestGroupStatus.ACTIVE.value:
+                    return CustomResponse(
+                        message={"ig": ["Selected Interest Group is not active."]}
+                    ).get_failure_response()
+
+                validated_skill_ids = serializer.validated_data.pop("skill_ids", None)
+                old_data = build_task_snapshot(task)
+                was_feedback_state = task.approval_status in ("rejected", "changes_requested")
+
+                serializer.save(
+                    approval_status="pending",
+                    active=False,
+                    rejection_reason=None,
+                    reviewed_by_admin=None,
+                    reviewed_at=None,
+                    requested_by=actor_user,
+                    requested_at=now,
+                    updated_by=actor_user,
+                )
+                if has_skill_ids and validated_skill_ids is not None:
+                    _sync_task_skills(task.id, validated_skill_ids, user_id)
+
+                task = _base_ig_task_queryset().get(id=task.id)
+                action_type = (
+                    SystemActionLog.ActionType.TASK_RESUBMIT.value
+                    if was_feedback_state
+                    else SystemActionLog.ActionType.TASK_UPDATE.value
+                )
+                remarks = (
+                    "Task resubmitted for verification"
+                    if was_feedback_state
+                    else "Task updated and submitted for verification"
+                )
+                log_task_action(
+                    action_type=action_type,
+                    task=task,
+                    actor_user=actor_user,
+                    subject_user=actor_user,
+                    old_data=old_data,
+                    new_data=build_task_snapshot(task, submission_source="ig_lead"),
+                    remarks=remarks,
+                )
+        except IntegrityError:
+            return CustomResponse(
+                message={"hashtag": ["A task with this hashtag already exists."]}
+            ).get_failure_response()
 
         notify_cluster_leads_for_task(task, actor_user, is_resubmission=True)
 
@@ -435,7 +536,7 @@ class IGTaskDetailAPI(APIView):
     @extend_schema(
         tags=["Dashboard - Ig"],
         description="Replace and resubmit an IG task for verification.",
-        request=IGTaskUpdateSerializer,
+        request=IGTaskCreateSerializer,
         responses={200: IGTaskSerializer},
     )
     def put(self, request, task_id):
@@ -466,14 +567,10 @@ class IGTaskDetailAPI(APIView):
     )
     def delete(self, request, task_id):
         user_id = JWTUtils.fetch_user_id(request)
-        task, error = self._get_authorized_task(user_id, task_id, "delete")
-        if error:
-            return error
-
-        if task.approval_status == "approved":
+        if not get_user_ig_lead_codes(user_id):
             return CustomResponse(
-                general_message="Cannot delete an approved task."
-            ).get_failure_response()
+                general_message="You do not have permission to delete this task."
+            ).get_unauthorized_response()
 
         actor_user = User.every.filter(id=user_id).first()
         if not actor_user:
@@ -481,10 +578,21 @@ class IGTaskDetailAPI(APIView):
                 status_code=404, http_status_code=status.HTTP_404_NOT_FOUND
             )
 
-        old_data = build_task_snapshot(task)
         now = DateTimeUtils.get_current_utc_time()
 
         with transaction.atomic():
+            task, error = self._get_authorized_task(
+                user_id, task_id, "delete", for_write=True, lock=True
+            )
+            if error:
+                return error
+
+            if task.approval_status == "approved":
+                return CustomResponse(
+                    general_message="Cannot delete an approved task."
+                ).get_failure_response()
+
+            old_data = build_task_snapshot(task)
             task.is_deleted = True
             task.active = False
             task.deleted_at = now

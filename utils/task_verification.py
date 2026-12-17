@@ -6,6 +6,7 @@ import logging
 
 from api.notification.notifications_utils import NotificationUtils
 from db.mentor import SystemActionLog
+from db.skill import TaskSkillLink
 from db.task import InterestGroup, TaskList
 from db.user import User, UserRoleLink
 from utils.types import InterestGroupStatus, RoleType
@@ -96,6 +97,14 @@ def is_admin_user(user_id: str, jwt_roles=None) -> bool:
 
 def build_task_snapshot(task: TaskList, submission_source: str = None) -> dict:
     """Build a JSON-serializable state snapshot of a TaskList row for audit history."""
+    cache = getattr(task, "_prefetched_objects_cache", {})
+    if "skill_links" in cache:
+        skill_ids = sorted(str(link.skill_id) for link in task.skill_links.all() if link.skill_id)
+    else:
+        skill_ids = sorted(
+            str(sid) for sid in TaskSkillLink.objects.filter(task_id=task.id).values_list("skill_id", flat=True)
+        )
+
     snapshot = {
         "id": str(task.id),
         "title": task.title,
@@ -109,6 +118,7 @@ def build_task_snapshot(task: TaskList, submission_source: str = None) -> dict:
         "level_id": str(task.level_id) if task.level_id else None,
         "channel_id": str(task.channel_id) if task.channel_id else None,
         "discord_link": task.discord_link,
+        "skill_ids": skill_ids,
         "active": bool(task.active),
         "approval_status": task.approval_status,
         "rejection_reason": task.rejection_reason,
@@ -158,31 +168,35 @@ def notify_cluster_leads_for_task(task: TaskList, actor_user: User, is_resubmiss
         return
 
     cluster = (task.ig.category or "").strip().lower()
-    recipient_links = UserRoleLink.objects.filter(
-        role__title__iexact=RoleType.IG_CLUSTER_LEAD_ROLE(cluster),
-        is_active=True,
-        verified=True,
-        revoked_at__isnull=True,
-    ).select_related("user")
-
-    recipients = [
-        link.user
-        for link in recipient_links
-        if link.user_id and str(link.user_id) != str(actor_user.id)
-    ]
-
-    if not recipients:
-        admin_links = UserRoleLink.objects.filter(
-            role__title=RoleType.ADMIN.value,
+    try:
+        recipient_links = UserRoleLink.objects.filter(
+            role__title__iexact=RoleType.IG_CLUSTER_LEAD_ROLE(cluster),
             is_active=True,
             verified=True,
             revoked_at__isnull=True,
         ).select_related("user")
+
         recipients = [
             link.user
-            for link in admin_links
+            for link in recipient_links
             if link.user_id and str(link.user_id) != str(actor_user.id)
         ]
+
+        if not recipients:
+            admin_links = UserRoleLink.objects.filter(
+                role__title=RoleType.ADMIN.value,
+                is_active=True,
+                verified=True,
+                revoked_at__isnull=True,
+            ).select_related("user")
+            recipients = [
+                link.user
+                for link in admin_links
+                if link.user_id and str(link.user_id) != str(actor_user.id)
+            ]
+    except Exception:
+        logger.exception("Failed to resolve reviewer recipients for task %s", task.id)
+        return
 
     action_label = "resubmitted" if is_resubmission else "submitted"
     title = ("IG Task Resubmitted" if is_resubmission else "New IG Task Pending")[:50]

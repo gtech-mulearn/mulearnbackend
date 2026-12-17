@@ -282,33 +282,36 @@ class MentorTaskDetailAPI(APIView):
     def delete(self, request, task_id):
         user_id = JWTUtils.fetch_user_id(request)
 
-        task = TaskList.objects.select_related("ig", "requested_by").filter(
-            id=task_id, requested_by_id=user_id, is_deleted=False
-        ).first()
-
-        if not task:
-            return CustomResponse(
-                general_message="Task not found."
-            ).get_failure_response(status_code=404)
-
-        if task.approval_status != "pending":
-            return CustomResponse(
-                general_message=(
-                    f"Cannot delete a task with status '{task.approval_status}'. "
-                    "Only pending tasks can be deleted."
-                )
-            ).get_failure_response()
-
         from django.db import transaction
         from db.mentor import SystemActionLog
         from db.user import User
         from utils.task_verification import build_task_snapshot, log_task_action
 
         actor_user = User.every.filter(id=user_id).first()
-        old_data = build_task_snapshot(task)
         now = DateTimeUtils.get_current_utc_time()
 
         with transaction.atomic():
+            task = (
+                TaskList.objects
+                .select_for_update()
+                .select_related("ig", "requested_by")
+                .filter(id=task_id, requested_by_id=user_id, is_deleted=False)
+                .first()
+            )
+            if not task:
+                return CustomResponse(
+                    general_message="Task not found."
+                ).get_failure_response(status_code=404)
+
+            if task.approval_status != "pending":
+                return CustomResponse(
+                    general_message=(
+                        f"Cannot delete a task with status '{task.approval_status}'. "
+                        "Only pending tasks can be deleted."
+                    )
+                ).get_failure_response()
+
+            old_data = build_task_snapshot(task)
             task.is_deleted = True
             task.active = False
             task.deleted_at = now

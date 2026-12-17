@@ -45,8 +45,9 @@ def extend_system_action_log_enum():
     """
     result = execute(query)
     if not result:
-        print("[alter-1.65] Table/column system_action_log.action_type not found. Skipping.")
-        return
+        raise RuntimeError(
+            "[alter-1.65] Table/column system_action_log.action_type not found; aborting migration."
+        )
 
     col_type = result[0][0]
     if not col_type.lower().startswith("enum("):

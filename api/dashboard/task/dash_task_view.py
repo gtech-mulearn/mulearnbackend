@@ -146,10 +146,41 @@ def _ig_lead_submission_exists():
             entity_id=OuterRef("id"),
             action_type__in=[
                 SystemActionLog.ActionType.TASK_CREATE.value,
+                SystemActionLog.ActionType.TASK_UPDATE.value,
                 SystemActionLog.ActionType.TASK_RESUBMIT.value,
             ],
             new_data__submission_source="ig_lead",
         )
+    )
+
+
+def _ig_lead_source_q():
+    """Correlated Exists filter for IG Lead tasks without M2M role join multiplication."""
+    from db.user import UserRoleLink
+
+    has_ig_lead_role = Exists(
+        UserRoleLink.objects.filter(
+            user_id=OuterRef("requested_by_id"),
+            role__title__endswith=RoleType.IG_LEAD_ROLE(""),
+            is_active=True,
+            verified=True,
+            revoked_at__isnull=True,
+        )
+    )
+    has_mentor_role = Exists(
+        UserRoleLink.objects.filter(
+            user_id=OuterRef("requested_by_id"),
+            role__title=RoleType.MENTOR.value,
+        )
+    )
+    return _ig_lead_submission_exists() | (
+        Q(
+            ig__isnull=False,
+            submitted_by_company__isnull=True,
+            requested_by__isnull=False,
+        )
+        & has_ig_lead_role
+        & ~has_mentor_role
     )
 
 
@@ -184,21 +215,7 @@ def _apply_task_source_filter(task_queryset, task_source):
             requested_by_id__in=campus_mentor_user_ids,
         ).exclude(ig_lead_log_exists).distinct()
     elif task_source == "ig_lead":
-        task_queryset = task_queryset.filter(
-            ig_lead_log_exists
-            | (
-                Q(
-                    ig__isnull=False,
-                    submitted_by_company__isnull=True,
-                    requested_by__isnull=False,
-                    requested_by__user_role_link_user__role__title__endswith=RoleType.IG_LEAD_ROLE(""),
-                    requested_by__user_role_link_user__is_active=True,
-                    requested_by__user_role_link_user__verified=True,
-                    requested_by__user_role_link_user__revoked_at__isnull=True,
-                )
-                & ~Q(requested_by__user_role_link_user__role__title=RoleType.MENTOR.value)
-            )
-        ).distinct()
+        task_queryset = task_queryset.filter(_ig_lead_source_q())
     elif task_source == "platform":
         task_queryset = task_queryset.filter(requested_by__isnull=True)
     return task_queryset
@@ -1412,17 +1429,34 @@ class TaskTypeCrudAPI(APIView):
 # Admin & IG Cluster Lead: Task Approval Workflow
 # ---------------------------------------------------------------------------
 
+_MYSQL_INT32_MAX = 2147483647
+
+
+def _parse_strict_int(val, field_name: str, minimum: int):
+    """Parse an integer (or base-10 integer string), rejecting booleans, floats, and out-of-range ints."""
+    if isinstance(val, bool) or isinstance(val, float):
+        return None, f"{field_name} must be an integer >= {minimum}."
+    if isinstance(val, str):
+        stripped = val.strip()
+        if not stripped or (stripped.lstrip("+-").isdigit() is False):
+            return None, f"{field_name} must be an integer >= {minimum}."
+        parsed = int(stripped)
+    elif isinstance(val, int):
+        parsed = val
+    else:
+        return None, f"{field_name} must be an integer >= {minimum}."
+    if parsed < minimum or parsed > _MYSQL_INT32_MAX:
+        return None, f"{field_name} must be between {minimum} and {_MYSQL_INT32_MAX}."
+    return parsed, None
+
+
 def _parse_admin_approval_overrides(data):
     """Validate optional Admin-only configuration fields passed during approval."""
     overrides = {}
     if "usage_count" in data:
-        val = data.get("usage_count")
-        try:
-            parsed = int(val)
-        except (TypeError, ValueError):
-            return None, "usage_count must be an integer >= 1."
-        if parsed < 1:
-            return None, "usage_count must be >= 1."
+        parsed, err = _parse_strict_int(data.get("usage_count"), "usage_count", 1)
+        if err:
+            return None, err
         overrides["usage_count"] = parsed
 
     if "variable_karma" in data:
@@ -1439,12 +1473,9 @@ def _parse_admin_approval_overrides(data):
         if val is None:
             overrides["bonus_karma"] = 0
         else:
-            try:
-                parsed = int(val)
-            except (TypeError, ValueError):
-                return None, "bonus_karma must be an integer >= 0."
-            if parsed < 0:
-                return None, "bonus_karma must be >= 0."
+            parsed, err = _parse_strict_int(val, "bonus_karma", 0)
+            if err:
+                return None, err
             overrides["bonus_karma"] = parsed
 
     if "bonus_time" in data:
@@ -1452,7 +1483,10 @@ def _parse_admin_approval_overrides(data):
         if val is None or val == "":
             overrides["bonus_time"] = None
         else:
-            parsed_dt = parse_datetime(str(val))
+            try:
+                parsed_dt = parse_datetime(str(val))
+            except ValueError:
+                parsed_dt = None
             if parsed_dt is None:
                 return None, "bonus_time must be a valid ISO-8601 datetime."
             if parsed_dt.tzinfo is None:
@@ -1538,21 +1572,7 @@ class AdminTaskApprovalAPI(APIView):
                 requested_by__user_role_link_user__role__title=RoleType.COMPANY.value,
             )
         elif source == "ig_lead":
-            queryset = queryset.filter(
-                ig_lead_log_exists
-                | (
-                    Q(
-                        ig__isnull=False,
-                        submitted_by_company__isnull=True,
-                        requested_by__isnull=False,
-                        requested_by__user_role_link_user__role__title__endswith=RoleType.IG_LEAD_ROLE(""),
-                        requested_by__user_role_link_user__is_active=True,
-                        requested_by__user_role_link_user__verified=True,
-                        requested_by__user_role_link_user__revoked_at__isnull=True,
-                    )
-                    & ~Q(requested_by__user_role_link_user__role__title=RoleType.MENTOR.value)
-                )
-            )
+            queryset = queryset.filter(_ig_lead_source_q())
         elif source == "admin":
             queryset = queryset.filter(requested_by__isnull=True)
 
@@ -1636,41 +1656,11 @@ class AdminTaskApprovalAPI(APIView):
         admin_access = is_admin_user(user_id, jwt_roles)
         cluster_categories = get_user_cluster_lead_categories(user_id)
 
-        task = (
-            TaskList.objects
-            .select_related("ig", "requested_by", "created_by", "updated_by")
-            .filter(id=task_id, is_deleted=False)
-            .first()
-        )
-        if not task:
-            return CustomResponse(
-                general_message="Task not found.",
-                message={"error_code": "TASK_NOT_FOUND"},
-            ).get_failure_response(status_code=404, http_status_code=status.HTTP_404_NOT_FOUND)
-
-        ig_category = (task.ig.category or "").strip().lower() if task.ig else None
-        cluster_access = bool(ig_category and ig_category in cluster_categories)
-        if not (admin_access or cluster_access):
-            return CustomResponse(
-                general_message="You do not have permission to review tasks for this Interest Group cluster."
-            ).get_unauthorized_response()
-
-        if task.requested_by_id and str(task.requested_by_id) == str(user_id):
-            return CustomResponse(
-                general_message="You cannot review your own submitted task."
-            ).get_unauthorized_response()
-
         action = request.data.get("action")
         if action not in ("approve", "reject", "request_changes"):
             return CustomResponse(
                 general_message="Invalid action. Must be 'approve', 'reject', or 'request_changes'.",
                 message={"error_code": "INVALID_ACTION"},
-            ).get_failure_response()
-
-        if task.approval_status != "pending":
-            return CustomResponse(
-                general_message=f"Only pending tasks can be reviewed. Current status: '{task.approval_status}'.",
-                message={"error_code": "INVALID_STATUS_TRANSITION"},
             ).get_failure_response()
 
         admin_only_keys = {"usage_count", "variable_karma", "bonus_karma", "bonus_time"}
@@ -1690,24 +1680,27 @@ class AdminTaskApprovalAPI(APIView):
             if override_error:
                 return CustomResponse(general_message=override_error).get_failure_response()
 
-        reason = (request.data.get("reason") or "").strip()
-        if action in ("reject", "request_changes") and not reason:
-            err_msg = (
-                "A rejection reason is required."
-                if action == "reject"
-                else "A reason describing the requested changes is required."
-            )
-            return CustomResponse(
-                general_message=err_msg,
-                message={"error_code": "REASON_REQUIRED"},
-            ).get_failure_response()
+        reason = ""
+        if action in ("reject", "request_changes"):
+            raw_reason = request.data.get("reason")
+            if raw_reason is None or not isinstance(raw_reason, str) or not raw_reason.strip():
+                err_msg = (
+                    "A rejection reason is required."
+                    if action == "reject"
+                    else "A reason describing the requested changes is required."
+                )
+                return CustomResponse(
+                    general_message=err_msg,
+                    message={"error_code": "REASON_REQUIRED"},
+                ).get_failure_response()
+            reason = raw_reason.strip()
 
+        expected_updated_at = request.data.get("expected_updated_at")
         reviewer_user = User.every.filter(id=user_id).first()
         now = tz.now()
-        old_data = build_task_snapshot(task)
 
-        # select_for_update + atomic: prevent two concurrent PATCHes on the
-        # same pending task from both passing the pending check before writing.
+        # select_for_update + atomic: prevent concurrent edits/deletes/reviews
+        # from bypassing authorization, status, or revision checks.
         with transaction.atomic():
             task = (
                 TaskList.objects
@@ -1722,11 +1715,33 @@ class AdminTaskApprovalAPI(APIView):
                     message={"error_code": "TASK_NOT_FOUND"},
                 ).get_failure_response(status_code=404, http_status_code=status.HTTP_404_NOT_FOUND)
 
+            ig_category = (task.ig.category or "").strip().lower() if task.ig else None
+            cluster_access = bool(ig_category and ig_category in cluster_categories)
+            if not (admin_access or cluster_access):
+                return CustomResponse(
+                    general_message="You do not have permission to review tasks for this Interest Group cluster."
+                ).get_unauthorized_response()
+
+            if (task.requested_by_id and str(task.requested_by_id) == str(user_id)) or (
+                task.created_by_id and str(task.created_by_id) == str(user_id)
+            ):
+                return CustomResponse(
+                    general_message="You cannot review your own submitted task."
+                ).get_unauthorized_response()
+
             if task.approval_status != "pending":
                 return CustomResponse(
                     general_message=f"Only pending tasks can be reviewed. Current status: '{task.approval_status}'.",
                     message={"error_code": "INVALID_STATUS_TRANSITION"},
                 ).get_failure_response()
+
+            if expected_updated_at is not None and str(expected_updated_at) != task.updated_at.isoformat():
+                return CustomResponse(
+                    general_message="Task was modified after it was loaded for review. Please refresh and try again.",
+                    message={"error_code": "TASK_MODIFIED"},
+                ).get_failure_response(status_code=409, http_status_code=status.HTTP_409_CONFLICT)
+
+            old_data = build_task_snapshot(task)
 
             if action == "approve":
                 task.approval_status = "approved"
