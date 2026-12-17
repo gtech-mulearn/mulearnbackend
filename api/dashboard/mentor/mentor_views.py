@@ -9,7 +9,7 @@ from utils.utils import CommonUtils, DateTimeUtils
 from db.user import UserMentor, Socials, MentorApplication, MentorScopeGrant, UserSettings
 from db.mentor import MentorshipSession
 from db.organization import Organization
-from db.task import KarmaActivityLog
+from db.task import InterestGroup, KarmaActivityLog
 from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiTypes, inline_serializer
 from django.db import transaction
 from rest_framework import serializers as rest_serializers
@@ -26,12 +26,20 @@ EDITABLE_APPLICATION_STATUSES = (
 )
 
 
+def _saved_igs(ig_ids):
+    """
+    Id and status of saved IGs, whatever their status: the IG list the forms
+    load only has active ones. Deleted IGs are left out.
+    """
+    return list(InterestGroup.objects.filter(id__in=ig_ids or []).values("id", "status"))
+
+
 def _own_application_data(application, user_id):
     """
     Everything the applicant's form needs for one of their own applications:
     the application fields, the profile fields (about/expertise/hours, from
-    UserMentor), LinkedIn (from Socials), the organization name, the review
-    state and whether it can still be edited.
+    UserMentor), LinkedIn (from Socials), the organization name, the saved IGs
+    with their status, the review state and whether it can still be edited.
     """
     data = serializers.MentorRegisterSerializer(application).data
     socials = Socials.objects.filter(user_id=user_id).first()
@@ -41,6 +49,7 @@ def _own_application_data(application, user_id):
         "editable": application.status in EDITABLE_APPLICATION_STATUSES,
         "rejection_reason": application.verification_note if rejected else None,
         "company": application.org.title if application.org_id and application.org else None,
+        "preferred_igs": _saved_igs(application.preferred_ig_ids),
         "linkedin": socials.linkedin if socials else None,
         "created_at": application.created_at,
         "updated_at": application.updated_at,
@@ -374,6 +383,9 @@ class MentorProfileAPI(APIView):
         socials = Socials.objects.filter(user_id=user_id).first()
         linkedin_url = socials.linkedin if socials else None
         response_data['linkedin'] = linkedin_url
+        response_data['preferred_igs'] = _saved_igs({
+            ig_id for app in response_data['applications'] for ig_id in app['preferred_ig_ids'] or []
+        })
 
         return CustomResponse(
             general_message="Successfully retrieved mentor profile.",
@@ -902,12 +914,26 @@ class MentorChangeCompanyAPI(APIView):
                 general_message="Mentor profile not found. Cannot create application from template."
             ).get_failure_response(status_code=404)
 
+        # The mentor isn't choosing IGs here, so inactive ones are dropped, not refused.
+        saved_ig_ids = latest_approved_app.preferred_ig_ids or []
+        active_ig_ids = serializers._active_ig_ids(saved_ig_ids)
+        carried_ig_ids = [i for i in saved_ig_ids if str(i).lower() in active_ig_ids]
+
+        # Approving an IG mentor with no IGs would revoke their old grants and add none.
+        if new_mentor_tier == MentorApplication.MentorTier.IG_MENTOR and not carried_ig_ids:
+            return CustomResponse(
+                general_message=(
+                    "None of your Interest Groups are active. Update your Interest Groups "
+                    "before changing your affiliation."
+                )
+            ).get_failure_response()
+
         new_mentor_app = MentorApplication.objects.create(
             user_id=user_id,
             org=new_org,
             mentor_tier=new_mentor_tier,
             status=MentorApplication.Status.PENDING,
-            preferred_ig_ids=latest_approved_app.preferred_ig_ids if latest_approved_app else None,
+            preferred_ig_ids=carried_ig_ids or None,
             reason=reason,
             nomination_expires_at=now + timedelta(days=NOMINATION_EXPIRY_DAYS),
             created_by_id=user_id,
