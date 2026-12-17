@@ -917,13 +917,23 @@ class MentorChangeCompanyAPI(APIView):
         # The mentor isn't choosing IGs here, so inactive ones are dropped, not refused.
         saved_ig_ids = latest_approved_app.preferred_ig_ids or []
         active_ig_ids = serializers._active_ig_ids(saved_ig_ids)
+        carried_ig_ids = [i for i in saved_ig_ids if str(i).lower() in active_ig_ids]
+
+        # Approving an IG mentor with no IGs would revoke their old grants and add none.
+        if new_mentor_tier == MentorApplication.MentorTier.IG_MENTOR and not carried_ig_ids:
+            return CustomResponse(
+                general_message=(
+                    "None of your Interest Groups are active. Update your Interest Groups "
+                    "before changing your affiliation."
+                )
+            ).get_failure_response()
 
         new_mentor_app = MentorApplication.objects.create(
             user_id=user_id,
             org=new_org,
             mentor_tier=new_mentor_tier,
             status=MentorApplication.Status.PENDING,
-            preferred_ig_ids=[i for i in saved_ig_ids if str(i).lower() in active_ig_ids] or None,
+            preferred_ig_ids=carried_ig_ids or None,
             reason=reason,
             nomination_expires_at=now + timedelta(days=NOMINATION_EXPIRY_DAYS),
             created_by_id=user_id,
