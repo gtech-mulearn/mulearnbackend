@@ -4,19 +4,38 @@ from datetime import timedelta
 from decouple import config as decouple_config
 from django.contrib.auth.hashers import make_password
 from django.core.files.storage import FileSystemStorage
-from django.db.models import Q
+from PIL import Image
+from django.db import transaction
+from django.db.models import Prefetch, Q
 from rest_framework.views import APIView
 
 from db.organization import UserOrganizationLink
+from db.task import UserIgLink
 from db.user import ForgotPassword, User, UserRoleLink
-from utils.permission import CustomizePermission, JWTUtils, role_required
+from utils.intern_permissions import deactivate_members, record_lead_removed
+from utils.permission import (
+    CustomizePermission,
+    JWTUtils,
+    includes_caller,
+    invalidate_verified_roles,
+    refuse_own_role_change,
+    role_required,
+    verified_role_required,
+)
 from utils.response import CustomResponse
-from utils.types import OrganizationType, RoleType, WebHookActions, WebHookCategory
+from utils.exception import hidden_error
+from utils.types import InternActorRole, OrganizationType, RoleType, WebHookActions, WebHookCategory
 from utils.utils import CommonUtils, DateTimeUtils, DiscordWebhooks, send_template_mail
 from . import dash_user_serializer
-from django.core.cache import cache
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiResponse
 from rest_framework import serializers as s
+from utils.public_endpoint import public_endpoint
+from utils.password_reset import (
+    MAX_RESET_IDENTIFIER_LENGTH,
+    RESET_SENT_MESSAGE,
+    allow_reset_email,
+    queue_reset_email,
+)
 
 BE_DOMAIN_NAME = decouple_config("BE_DOMAIN_NAME")
 
@@ -31,26 +50,18 @@ class UserInfoAPI(APIView):
     )
     def get(self, request):
         user_muid = JWTUtils.fetch_muid(request)
-        user_id = JWTUtils.fetch_user_id(request)
         user = (
-            User.objects.prefetch_related(
-                "user_domains", "user_endgoals", "user_role_link_user"
+            User.objects.select_related("user_settings_user")
+            .prefetch_related(
+                "user_domains", "user_endgoals", "user_role_link_user__role"
             )
             .filter(muid=user_muid)
             .first()
         )
-        if user is not None:
-            cache.set(f"db_user_{user_id}", user, timeout=60)
         if user is None:
             return CustomResponse(
                 general_message="No user data available"
             ).get_failure_response()
-
-        try:
-            cache.set(f"db_user_{user_muid}", user, timeout=60)
-        except Exception:
-            # Cache is an optimization; user info should still return when Redis is unavailable.
-            pass
 
         response = dash_user_serializer.UserSerializer(user, many=False).data
 
@@ -91,14 +102,14 @@ class UserGetPatchDeleteAPI(APIView):
             return CustomResponse(
                 general_message="User deleted successfully"
             ).get_success_response()
-        except User.DoesNotExist as e:
-            return CustomResponse(general_message=str(e)).get_failure_response()
+        except User.DoesNotExist:
+            return CustomResponse(general_message="User not found.").get_failure_response()
         except (ProtectedError, IntegrityError) as e:
             return CustomResponse(
                 general_message="Cannot delete user as they are linked to other data."
             ).get_failure_response()
-        except Exception as e:
-            return CustomResponse(general_message=str(e)).get_failure_response()
+        except Exception:
+            return CustomResponse(general_message=hidden_error("user_delete")).get_failure_response()
 
     @role_required([RoleType.ADMIN.value])
     @extend_schema(
@@ -116,9 +127,6 @@ class UserGetPatchDeleteAPI(APIView):
         )
         if serializer.is_valid():
             serializer.save()
-            cache.delete(f"db_user_{user_id}")
-
-            cache.delete(f"db_user_{user.muid}")
 
             DiscordWebhooks.general_updates(
                 WebHookCategory.USER.value, WebHookActions.UPDATE.value, user_id
@@ -253,7 +261,7 @@ class UserManagementCSV(APIView):
 class UserVerificationAPI(APIView):
     authentication_classes = [CustomizePermission]
 
-    @role_required([RoleType.ADMIN.value])
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(
         tags=['Dashboard - User'],
         description="Retrieve User Verification.",
@@ -272,11 +280,21 @@ class UserVerificationAPI(APIView):
             "user__user_organization_link_user__org__district",
             "user__user_organization_link_user__department",
             "user__user_ig_link_user__ig",
-            "user__user_mentor_user",
+            "user__mentor_profile",
             "user__company_profile",
         ).filter(
             verified=False
         )
+
+        # The unified page lists one role per tab (e.g. ?role=Enabler);
+        # Mentor and Company requests are approved through their own flows.
+        role = request.query_params.get("role")
+        if role:
+            user_queryset = user_queryset.filter(role__title=role)
+
+        # Newest request first unless the client sorts; pk breaks ties so
+        # offset pagination stays stable.
+        user_queryset = user_queryset.order_by("-created_at", "pk")
 
         queryset = CommonUtils.get_paginated_queryset(
             user_queryset,
@@ -294,6 +312,7 @@ class UserVerificationAPI(APIView):
                 "muid": "user__muid",
                 "email": "user__email",
                 "mobile": "user__mobile",
+                "created_at": "created_at",
             },
         )
         serializer = dash_user_serializer.UserVerificationSerializer(
@@ -304,7 +323,7 @@ class UserVerificationAPI(APIView):
             data=serializer.data, pagination=queryset.get("pagination")
         )
 
-    @role_required([RoleType.ADMIN.value])
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(
         tags=['Dashboard - User'],
         description="Partially update User Verification.",
@@ -312,6 +331,8 @@ class UserVerificationAPI(APIView):
     )
     def patch(self, request, link_id):
         user = UserRoleLink.objects.get(id=link_id)
+        if includes_caller(request, [user.user_id]):
+            return refuse_own_role_change()
 
         user_serializer = dash_user_serializer.UserVerificationSerializer(
             user, data=request.data, partial=True
@@ -323,6 +344,7 @@ class UserVerificationAPI(APIView):
             ).get_failure_response()
 
         user_serializer.save()
+        invalidate_verified_roles(user.user_id)
         user_data = user_serializer.data
 
         DiscordWebhooks.general_updates(
@@ -341,14 +363,28 @@ class UserVerificationAPI(APIView):
             response={"user_role_link": user_data}
         ).get_success_response()
 
-    @role_required([RoleType.ADMIN.value])
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(tags=['Dashboard - User'], description="Delete User Verification.",
         responses={200: dash_user_serializer.UserVerificationSerializer},
     )
     def delete(self, request, link_id):
-        link = UserRoleLink.objects.get(id=link_id)
-        link.delete()
+        link = UserRoleLink.objects.select_related("role").get(id=link_id)
+        if includes_caller(request, [link.user_id]):
+            return refuse_own_role_change()
+        title = link.role.title
+        with transaction.atomic():
+            link.delete()
+            # An intern role taken away here must move the team membership too.
+            if title == RoleType.INTERN.value:
+                deactivate_members(
+                    [link.user_id], JWTUtils.fetch_user_id(request), role=InternActorRole.ADMIN.value
+                )
+            elif title == RoleType.INTERN_LEAD.value:
+                record_lead_removed(
+                    [link.user_id], JWTUtils.fetch_user_id(request), role=InternActorRole.ADMIN.value
+                )
 
+        invalidate_verified_roles(link.user_id)
         return CustomResponse(
             general_message="Link deleted successfully"
         ).get_success_response()
@@ -357,7 +393,7 @@ class UserVerificationAPI(APIView):
 class UserVerificationCSV(APIView):
     authentication_classes = [CustomizePermission]
 
-    @role_required([RoleType.ADMIN.value])
+    @verified_role_required([RoleType.ADMIN.value])
     @extend_schema(
         tags=['Dashboard - User'],
         description="Retrieve User Verification C S V.",
@@ -376,11 +412,15 @@ class UserVerificationCSV(APIView):
             "user__user_organization_link_user__org__district",
             "user__user_organization_link_user__department",
             "user__user_ig_link_user__ig",
-            "user__user_mentor_user",
+            "user__mentor_profile",
             "user__company_profile",
         ).filter(
             verified=False
         )
+
+        role = request.query_params.get("role")
+        if role:
+            user_queryset = user_queryset.filter(role__title=role)
 
         serializer = dash_user_serializer.UserVerificationSerializer(
             user_queryset, many=True
@@ -388,47 +428,59 @@ class UserVerificationCSV(APIView):
         return CommonUtils.generate_csv(serializer.data, "User")
 
 
+@public_endpoint(
+    reason="Password reset request: the user is logged out",
+    review="H4: no per-IP throttle yet (P1.5)",
+)
 class ForgotPasswordAPI(APIView):
+    """Start a password reset.
+
+    The answer is the same for every outcome (account found, not found,
+    suspended, capped, mail queue down), so it cannot be used to find out
+    who has an account (audit H4, P1.6). The mail goes through Celery after
+    the commit, so a real account is not slower to answer either.
+    """
+
     @extend_schema(tags=['Dashboard - User'], description="Create Forgot Password.",
-        responses={200: OpenApiResponse(description="Forgot-password email sent")},
+        responses={200: OpenApiResponse(description="Same answer whether or not the account exists")},
     )
     def post(self, request):
         email_muid = request.data.get("emailOrMuid")
-
-        if not (
-            user := User.objects.filter(
-                Q(muid=email_muid) | Q(email=email_muid)
-            ).first()
+        if isinstance(email_muid, str):
+            email_muid = email_muid.strip()
+        if (
+            not isinstance(email_muid, str)
+            or not email_muid
+            or len(email_muid) > MAX_RESET_IDENTIFIER_LENGTH
         ):
             return CustomResponse(
-                general_message="User not exist"
+                general_message="emailOrMuid is required"
             ).get_failure_response()
 
-        created_at = DateTimeUtils.get_current_utc_time()
-        expiry = created_at + timedelta(seconds=900)  # 15 minutes
+        user = User.objects.filter(
+            Q(muid=email_muid) | Q(email=email_muid)
+        ).first()
 
-        forget_user = ForgotPassword.objects.create(
-            id=uuid.uuid4(), user=user, expiry=expiry, created_at=created_at
-        )
-
-        receiver_mail = user.email
-        html_address = ["forgot_password.html"]
-        context = {
-            "email": receiver_mail,
-            "token": forget_user.id,
-        }
-
-        send_template_mail(
-            context=context,
-            subject="Password Reset Requested",
-            address=html_address,
-        )
+        if user and user.email and allow_reset_email("main", user.id):
+            created_at = DateTimeUtils.get_current_utc_time()
+            expiry = created_at + timedelta(seconds=900)  # 15 minutes
+            forget_user = ForgotPassword.objects.create(
+                id=uuid.uuid4(), user=user, expiry=expiry, created_at=created_at
+            )
+            queue_reset_email(
+                {"email": user.email, "token": forget_user.id},
+                "Password Reset Requested",
+                ["forgot_password.html"],
+                kind="main",
+                account_id=user.id,
+            )
 
         return CustomResponse(
-            general_message="Forgot Password Email Send Successfully"
+            general_message=RESET_SENT_MESSAGE
         ).get_success_response()
 
 
+@public_endpoint(reason="Password reset: check the emailed token")
 class ResetPasswordVerifyTokenAPI(APIView):
     @extend_schema(tags=['Dashboard - User'], description="Create Reset Password Verify Token.",
         responses={200: inline_serializer(
@@ -454,6 +506,10 @@ class ResetPasswordVerifyTokenAPI(APIView):
             ).get_failure_response()
 
 
+@public_endpoint(
+    reason="Password reset: set the password with the emailed token",
+    review="M15: reset token stored in plain text, older tokens stay valid",
+)
 class ResetPasswordConfirmAPI(APIView):
     @extend_schema(tags=['Dashboard - User'], description="Create Reset Password Confirm.",
         responses={200: OpenApiResponse(description="Password reset confirmation")},
@@ -485,7 +541,21 @@ class ResetPasswordConfirmAPI(APIView):
         ).get_success_response()
 
 
+def _is_image(upload) -> bool:
+    """True when Pillow can read the upload as an image. Leaves the file at 0."""
+    try:
+        with Image.open(upload) as img:
+            img.verify()
+        return True
+    except Exception:
+        return False
+    finally:
+        upload.seek(0)
+
+
 class UserProfilePictureView(APIView):
+    permission_classes = [CustomizePermission]
+
     # def get(self, request, user_id):
     #     user = User.objects.filter(id=user_id).first()
 
@@ -519,7 +589,10 @@ class UserProfilePictureView(APIView):
         responses={200: dash_user_serializer.UserSerializer},
     )
     def post(self, request):
-        user_id = request.data.get("user_id")
+        # Security audit (H10): the user always comes from the token. A
+        # `user_id` in the body is ignored, so nobody can replace another
+        # user's picture.
+        user_id = JWTUtils.fetch_user_id(request)
         user = User.objects.filter(id=user_id).first()
 
         if user is None:
@@ -534,7 +607,8 @@ class UserProfilePictureView(APIView):
                 general_message="No profile picture"
             ).get_failure_response()
 
-        if not pic.content_type.startswith("image/"):
+        # The client sets content_type, so also check the bytes are an image.
+        if not pic.content_type.startswith("image/") or not _is_image(pic):
             return CustomResponse(
                 general_message="Expected an image"
             ).get_failure_response()
@@ -577,12 +651,6 @@ class UserAddOrgAPI(APIView):
                     general_message="organisation linked successfully"
                 ).get_success_response()
 
-            try:
-                cache.delete(f"db_user_{user_id}")
-                cache.delete(f"db_user_{user.muid}")
-            except Exception:
-                pass
-
             return CustomResponse(
                 general_message="organisation linked successfully",
                 response={
@@ -614,6 +682,10 @@ class UserAddOrgAPI(APIView):
         return CustomResponse(response=serializer.data).get_success_response()
 
 
+@public_endpoint(
+    reason="User search used by public pages",
+    review="M11: anyone can list every user (id, name, muid, karma, orgs, IGs)",
+)
 class UserSearchAPI(APIView):
     @extend_schema(
         tags=['Dashboard - User'],
@@ -628,7 +700,21 @@ class UserSearchAPI(APIView):
         queryset = (
             User.objects.all()
             .select_related("wallet_user")
-            .prefetch_related("user_settings_user")
+            .prefetch_related(
+                "user_settings_user",
+                Prefetch(
+                    "user_ig_link_user",
+                    queryset=UserIgLink.objects.select_related("ig").only(
+                        "user_id", "ig__id", "ig__name"
+                    ),
+                ),
+                Prefetch(
+                    "user_organization_link_user",
+                    queryset=UserOrganizationLink.objects.select_related("org").only(
+                        "user_id", "org__id", "org__title", "org__code", "org__org_type"
+                    ),
+                ),
+            )
             .order_by("-wallet_user__karma")
         )
         if role:
@@ -637,14 +723,10 @@ class UserSearchAPI(APIView):
                 user_role_link_user__verified=True,
             )
         if ig_id:
-            queryset = queryset.prefetch_related("user_ig_link_user").filter(
-                user_ig_link_user__ig_id=ig_id
-            )
+            queryset = queryset.filter(user_ig_link_user__ig_id=ig_id)
 
         if org_id:
-            queryset = queryset.prefetch_related("user_organization_link_user").filter(
-                user_organization_link_user__org_id=org_id
-            )
+            queryset = queryset.filter(user_organization_link_user__org_id=org_id)
 
         queryset = CommonUtils.get_paginated_queryset(
             queryset,
@@ -697,4 +779,181 @@ class UserPreferencesAPI(APIView):
 
         return CustomResponse(
             general_message="Preferences updated successfully"
+        ).get_success_response()
+
+
+class UnverifiedOrgLinkUsersAPI(APIView):
+    """List users with unverified org links and update their verification status.
+
+    GET /api/v1/dashboard/user/unverified-org-links/
+    PATCH /api/v1/dashboard/user/unverified-org-links/<link_id>/
+
+    Access rules:
+    - Admins:        see and update all unverified links platform-wide.
+    - Campus Leads:  see and update only unverified links for their verified campus.
+
+    Query params for GET (all optional):
+        search    – matches full_name, muid, email, mobile, org title
+        sortBy    – full_name | muid | email | org_title | created_at
+        sortOrder – asc | desc
+        page / perPage – pagination
+    """
+
+    authentication_classes = [CustomizePermission]
+
+    @role_required([RoleType.ADMIN.value, RoleType.CAMPUS_LEAD.value])
+    @extend_schema(
+        tags=["Dashboard - User"],
+        description=(
+            "Returns a paginated list of users whose UserOrganizationLink is not yet "
+            "verified. Admins see all records; Campus Leads see only their own campus."
+        ),
+        responses={
+            200: inline_serializer(
+                name="UnverifiedOrgLinkUsersPaginatedResponse",
+                fields={
+                    "hasError": s.BooleanField(),
+                    "statusCode": s.IntegerField(),
+                    "message": s.DictField(),
+                    "response": inline_serializer(
+                        name="UnverifiedOrgLinkUsersPaginatedData",
+                        fields={
+                            "data": dash_user_serializer.UnverifiedOrgLinkUsersSerializer(many=True),
+                            "pagination": inline_serializer(
+                                name="UnverifiedOrgLinkPaginationInfo",
+                                fields={
+                                    "count": s.IntegerField(),
+                                    "totalPages": s.IntegerField(),
+                                    "isNext": s.BooleanField(),
+                                    "isPrev": s.BooleanField(),
+                                    "nextPage": s.IntegerField(allow_null=True),
+                                },
+                            ),
+                        },
+                    ),
+                },
+            )
+        },
+    )
+    def get(self, request):
+        from api.dashboard.campus.dash_campus_helper import get_user_college_link
+
+        user_id = JWTUtils.fetch_user_id(request)
+        roles = JWTUtils.fetch_role(request)
+
+        base_qs = (
+            UserOrganizationLink.objects.select_related(
+                "user",
+                "org",
+            )
+            .filter(verified=False)
+            .only(
+                "id", "graduation_year", "is_alumni", "created_at", "verified",
+                "user__id", "user__full_name", "user__muid",
+                "user__email", "user__mobile", "user__created_at",
+                "org__id", "org__title", "org__org_type",
+            )
+        )
+
+        if RoleType.ADMIN.value in roles:
+            # Admins see everything
+            queryset = base_qs
+        else:
+            # Campus Lead — resolve caller's verified campus
+            user_org_link = get_user_college_link(user_id)
+            if not user_org_link or not user_org_link.verified or user_org_link.org is None:
+                return CustomResponse(
+                    general_message="You do not have a verified campus organization."
+                ).get_failure_response()
+            queryset = base_qs.filter(org_id=user_org_link.org_id)
+
+        paginated = CommonUtils.get_paginated_queryset(
+            queryset,
+            request,
+            search_fields=[
+                "user__full_name",
+                "user__muid",
+                "user__email",
+                "user__mobile",
+                "org__title",
+            ],
+            sort_fields={
+                "full_name": "user__full_name",
+                "muid": "user__muid",
+                "email": "user__email",
+                "org_title": "org__title",
+                "created_at": "created_at",
+            },
+        )
+
+        serializer = dash_user_serializer.UnverifiedOrgLinkUsersSerializer(
+            paginated.get("queryset"), many=True
+        )
+
+        return CustomResponse().paginated_response(
+            data=serializer.data, pagination=paginated.get("pagination")
+        )
+
+    @role_required([RoleType.ADMIN.value, RoleType.CAMPUS_LEAD.value])
+    @extend_schema(
+        tags=["Dashboard - User"],
+        description=(
+            "Update the verified field of a UserOrganizationLink. "
+            "Admins can update any link; Campus Leads can only update links "
+            "that belong to their own campus."
+        ),
+        request=inline_serializer(
+            name="UnverifiedOrgLinkVerificationRequest",
+            fields={"verified": s.BooleanField(required=True)},
+        ),
+        responses={
+            200: dash_user_serializer.UnverifiedOrgLinkUsersSerializer,
+        },
+    )
+    def patch(self, request, link_id):
+        from api.dashboard.campus.dash_campus_helper import get_user_college_link
+
+        link = UserOrganizationLink.objects.select_related(
+            "user", "org"
+        ).only(
+            "id", "verified", "graduation_year", "is_alumni", "created_at", "org_id",
+            "user__id", "user__full_name", "user__muid",
+            "user__email", "user__mobile", "user__created_at",
+            "org__id", "org__title", "org__org_type",
+        ).filter(id=link_id).first()
+
+        if link is None:
+            return CustomResponse(
+                general_message="Organization link not found."
+            ).get_failure_response()
+
+        roles = JWTUtils.fetch_role(request)
+
+        if RoleType.ADMIN.value not in roles:
+            # Campus Lead — resolve caller's verified campus
+            user_id = JWTUtils.fetch_user_id(request)
+            user_org_link = get_user_college_link(user_id)
+            if not user_org_link or not user_org_link.verified or user_org_link.org is None:
+                return CustomResponse(
+                    general_message="You do not have a verified campus organization."
+                ).get_failure_response()
+            if link.org_id != user_org_link.org_id:
+                return CustomResponse(
+                    general_message="You can only manage links for your own campus."
+                ).get_failure_response()
+
+        verified = request.data.get("verified")
+        if verified is None or not isinstance(verified, bool):
+            return CustomResponse(
+                general_message="Please provide a valid boolean 'verified' value in the request body."
+            ).get_failure_response()
+
+        # Update the verified flag idempotently
+        link.verified = verified
+        link.save(update_fields=["verified"])
+
+        serializer = dash_user_serializer.UnverifiedOrgLinkUsersSerializer(link)
+        return CustomResponse(
+            general_message=f"Verification status set to {link.verified}.",
+            response=serializer.data,
         ).get_success_response()

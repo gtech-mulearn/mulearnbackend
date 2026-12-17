@@ -7,6 +7,7 @@ from db.mentor import MentorshipSession
 from api.dashboard.mentor import serializers as mentor_serializers
 from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiTypes
 from .dash_campus_helper import get_user_college_link, is_approved_campus_mentor
+from utils.meeting_links import meeting_link_context
 
 # sessions are Interest-Group-scoped
 # only, and campus mentors do not create sessions. (The list endpoint remains for
@@ -37,7 +38,7 @@ class CampusSessionListAPI(APIView):
             entity_id=user_org_link.org_id, 
             session_type=MentorshipSession.SessionType.CAMPUS_SESSION,
             is_deleted=False
-        )
+        ).select_related("created_by")
 
         roles = JWTUtils.fetch_role(request)
         is_elevated = any(
@@ -65,7 +66,14 @@ class CampusSessionListAPI(APIView):
             sort_fields={"created_at": "created_at", "starts_at": "starts_at"}
         )
         
-        serializer = mentor_serializers.SessionListSerializer(paginated_queryset.get("queryset"), many=True)
+        page = list(paginated_queryset.get("queryset"))
+        ig_map, org_map = mentor_serializers.SessionListSerializer.build_entity_maps(page)
+        context = {"ig_map": ig_map, "org_map": org_map}
+        if not is_elevated:
+            # Students see every scheduled campus session, but the meeting
+            # link only for the ones they have joined.
+            context.update(meeting_link_context(request, page))
+        serializer = mentor_serializers.SessionListSerializer(page, many=True, context=context)
         return CustomResponse(
             response={
                 "data": serializer.data,

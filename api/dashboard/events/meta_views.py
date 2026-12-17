@@ -12,8 +12,34 @@ from utils.types import RoleType
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiResponse, OpenApiParameter
 from drf_spectacular.openapi import OpenApiTypes
 from rest_framework import serializers as s
+from utils.public_endpoint import public_endpoint
 
 
+# Fields loaded for an IG organiser/collaborator option.
+_IG_OPTION_FIELDS = ('id', 'name', 'code')
+
+
+def _ig_options(queryset, limit=None):
+    """
+    IG dropdown entries with resolved image URLs, not raw storage keys.
+    cover_image/icon_image are the model properties, which also cover images
+    uploaded before the R2 migration. Images are loaded for all IGs at once.
+    """
+    qs = queryset.only(*_IG_OPTION_FIELDS)
+    igs = InterestGroup.prefetch_images(list(qs[:limit] if limit else qs))
+    return [
+        {
+            'id': ig.id,
+            'name': ig.name,
+            'code': ig.code,
+            'cover_image': ig.cover_image,
+            'icon_image': ig.icon_image,
+        }
+        for ig in igs
+    ]
+
+
+@public_endpoint(reason="Event option lists for public event pages")
 class LinkableEventsAPI(APIView):
     """
     GET /events/meta/linkable-events/
@@ -50,15 +76,12 @@ class LinkableEventsAPI(APIView):
     )
     def get(self, request):
         from api.dashboard.events.public_views import _get_viewer_id, _build_scope_filter
-        from api.dashboard.events.serializers import get_live_events
+        from api.dashboard.events.serializers import get_active_events
 
         viewer_id = _get_viewer_id(request)
         scope_filter = _build_scope_filter(viewer_id)
 
-        events = get_live_events().filter(
-            scope_filter,
-            status__in=[Event.Status.PUBLISHED, Event.Status.ONGOING],
-        )
+        events = get_active_events().filter(scope_filter)
 
         search = request.query_params.get("search")
         if search:
@@ -71,6 +94,7 @@ class LinkableEventsAPI(APIView):
         return CustomResponse(response=list(events)).get_success_response()
 
 
+@public_endpoint(reason="Event option lists for public event pages")
 class EventCategoriesAPI(APIView):
     """
     GET /events/meta/categories/
@@ -143,21 +167,19 @@ class OrganizerOptionsAPI(APIView):
             for r in roles if r.endswith(' IGLead')
         ]
         if ig_lead_codes:
-            igs = InterestGroup.objects.filter(code__in=ig_lead_codes).values(
-                'id', 'name', 'icon', 'code'
+            options['can_create_as_ig'] = _ig_options(
+                InterestGroup.objects.filter(code__in=ig_lead_codes)
             )
-            options['can_create_as_ig'] = list(igs)
 
-        # Campus IG leads: roles like "WEBDEV CampusLead"
+        # Campus IG leads: roles like "WEBDEV CampusIGLead"
         ci_lead_codes = [
-            r.replace(' CampusLead', '')
-            for r in roles if r.endswith(' CampusLead')
+            r.replace(' CampusIGLead', '')
+            for r in roles if r.endswith(' CampusIGLead')
         ]
         if ci_lead_codes:
-            igs = InterestGroup.objects.filter(code__in=ci_lead_codes).values(
-                'id', 'name', 'icon', 'code'
+            options['can_create_as_campus_ig'] = _ig_options(
+                InterestGroup.objects.filter(code__in=ci_lead_codes)
             )
-            options['can_create_as_campus_ig'] = list(igs)
 
         # Campus Lead or Zonal/District leads can create campus events
         campus_lead_roles = {
@@ -222,9 +244,9 @@ class OrganizerOptionsAPI(APIView):
                     ).values_list('ig_id', flat=True)
                 )
                 if mentored_ig_ids:
-                    mentored_igs = InterestGroup.objects.filter(
-                        id__in=mentored_ig_ids
-                    ).values('id', 'name', 'icon', 'code')
+                    mentored_igs = _ig_options(
+                        InterestGroup.objects.filter(id__in=mentored_ig_ids)
+                    )
                     # Merge with existing ig options (avoid duplicates)
                     existing_ig_ids = {ig['id'] for ig in options['can_create_as_ig']}
                     for ig in mentored_igs:
@@ -236,10 +258,12 @@ class OrganizerOptionsAPI(APIView):
             if campus_org_ids:
                 # Only IGs with an active chapter at one of the mentor's
                 # campuses qualify as campus_ig organiser options.
-                campus_igs = InterestGroup.objects.filter(
-                    campus_ig_chapter_ig__org_id__in=campus_org_ids,
-                    campus_ig_chapter_ig__is_active=True,
-                ).distinct().values('id', 'name', 'icon', 'code')
+                campus_igs = _ig_options(
+                    InterestGroup.objects.filter(
+                        campus_ig_chapter_ig__org_id__in=campus_org_ids,
+                        campus_ig_chapter_ig__is_active=True,
+                    ).distinct()
+                )
                 existing_ci_ids = {ig['id'] for ig in options['can_create_as_campus_ig']}
                 for ig in campus_igs:
                     if ig['id'] not in existing_ci_ids:
@@ -309,7 +333,7 @@ class CollaborationTargetsAPI(APIView):
             if search:
                 qs = qs.filter(name__icontains=search)
             if not filter_type or filter_type == 'ig':
-                results['ig'] = list(qs.values('id', 'name', 'icon', 'code')[:20])
+                results['ig'] = _ig_options(qs, limit=20)
             if not filter_type or filter_type == 'campus_ig':
                 # campus_ig entries are identified by their IG; return as campus_ig key.
                 # When a campus context is given, only IGs with an active chapter
@@ -320,7 +344,7 @@ class CollaborationTargetsAPI(APIView):
                         campus_ig_chapter_ig__org_id=campus_id,
                         campus_ig_chapter_ig__is_active=True,
                     ).distinct()
-                results['campus_ig'] = list(ci_qs.values('id', 'name', 'icon', 'code')[:20])
+                results['campus_ig'] = _ig_options(ci_qs, limit=20)
 
         if not filter_type or filter_type == 'campus':
             qs = Organization.objects.filter(org_type='College')
@@ -340,6 +364,7 @@ class CollaborationTargetsAPI(APIView):
         ).get_success_response()
 
 
+@public_endpoint(reason="Event option lists for public event pages")
 class EventTypesScopesAPI(APIView):
     """
     GET /events/meta/event-type-scope/

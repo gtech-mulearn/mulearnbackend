@@ -1,15 +1,15 @@
 import re
 from datetime import timedelta
 from rest_framework.views import APIView
-from django.db.models import Q, Case, When
+from django.db.models import Q, Case, When, Exists, OuterRef
 from utils.permission import CustomizePermission, JWTUtils, role_required
 from utils.response import CustomResponse
 from utils.types import RoleType, OrganizationType
 from utils.utils import CommonUtils, DateTimeUtils
-from db.user import UserMentor, Socials, MentorApplication, MentorScopeGrant
+from db.user import UserMentor, Socials, MentorApplication, MentorScopeGrant, UserSettings
 from db.mentor import MentorshipSession
 from db.organization import Organization
-from db.task import KarmaActivityLog
+from db.task import InterestGroup, KarmaActivityLog
 from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiTypes, inline_serializer
 from django.db import transaction
 from rest_framework import serializers as rest_serializers
@@ -18,9 +18,47 @@ from .dash_mentor_helper import get_mentor_overview, get_mentor_scopes, is_mento
 
 NOMINATION_EXPIRY_DAYS = 14
 
+# The applicant may edit an application only while it waits for review
+# (PENDING) or after it was sent back (REJECTED; editing resubmits it).
+EDITABLE_APPLICATION_STATUSES = (
+    MentorApplication.Status.PENDING,
+    MentorApplication.Status.REJECTED,
+)
+
+
+def _saved_igs(ig_ids):
+    """
+    Id and status of saved IGs, whatever their status: the IG list the forms
+    load only has active ones. Deleted IGs are left out.
+    """
+    return list(InterestGroup.objects.filter(id__in=ig_ids or []).values("id", "status"))
+
+
+def _own_application_data(application, user_id):
+    """
+    Everything the applicant's form needs for one of their own applications:
+    the application fields, the profile fields (about/expertise/hours, from
+    UserMentor), LinkedIn (from Socials), the organization name, the saved IGs
+    with their status, the review state and whether it can still be edited.
+    """
+    data = serializers.MentorRegisterSerializer(application).data
+    socials = Socials.objects.filter(user_id=user_id).first()
+    rejected = application.status == MentorApplication.Status.REJECTED
+    data.update({
+        "status": application.status,
+        "editable": application.status in EDITABLE_APPLICATION_STATUSES,
+        "rejection_reason": application.verification_note if rejected else None,
+        "company": application.org.title if application.org_id and application.org else None,
+        "preferred_igs": _saved_igs(application.preferred_ig_ids),
+        "linkedin": socials.linkedin if socials else None,
+        "created_at": application.created_at,
+        "updated_at": application.updated_at,
+    })
+    return data
+
 
 class MentorRegistrationAPI(APIView):
-    permission_classes = [CustomizePermission]
+    authentication_classes = [CustomizePermission]
 
     @extend_schema(
         tags=['Dashboard - Mentor'],
@@ -31,18 +69,37 @@ class MentorRegistrationAPI(APIView):
     def post(self, request):
         user_id = JWTUtils.fetch_user_id(request)
 
-        mentor_tier = request.data.get('mentor_tier')
-        org_id = request.data.get('org')
+        # Copy: a form/multipart body is an immutable QueryDict.
+        data = request.data.copy()
 
-        # Prevent duplicate PENDING or APPROVED applications.
+        # No tier sent (missing, null or ""): use the mentor type the user
+        # picked at signup. An explicitly sent tier always wins and the stored
+        # preference is left as it is.
+        if not data.get('mentor_tier'):
+            preferred = (
+                UserSettings.objects.filter(user_id=user_id)
+                .values_list('preferred_mentor_tier', flat=True)
+                .first()
+            )
+            if preferred in (
+                MentorApplication.MentorTier.IG_MENTOR.value,
+                MentorApplication.MentorTier.COMPANY_MENTOR.value,
+            ):
+                data['mentor_tier'] = preferred
+
+        mentor_tier = data.get('mentor_tier')
+        org_id = data.get('org')
+
+        # Prevent duplicate PENDING or APPROVED applications. CAMPUS_MENTOR is
+        # not checked here: the serializer refuses it (Campus Lead nominates).
         if mentor_tier == MentorApplication.MentorTier.IG_MENTOR.value:
             # A user can only have one active/pending IG_MENTOR application, regardless of org.
             if MentorApplication.objects.filter(user_id=user_id, mentor_tier=mentor_tier, status__in=[MentorApplication.Status.PENDING, MentorApplication.Status.APPROVED]).exists():
                 return CustomResponse(
                     general_message="You already have an active or pending IG mentor application."
                 ).get_failure_response()
-        elif mentor_tier in [MentorApplication.MentorTier.COMPANY_MENTOR.value, MentorApplication.MentorTier.CAMPUS_MENTOR.value]:
-            # For Company/Campus mentors, the org is part of the unique scope.
+        elif mentor_tier == MentorApplication.MentorTier.COMPANY_MENTOR.value:
+            # For Company mentors, the org is part of the unique scope.
             if not org_id:
                 # This will be caught by the serializer, but good to have a check here too.
                 return CustomResponse(general_message="Organization is required for this mentor tier.").get_failure_response()
@@ -54,7 +111,7 @@ class MentorRegistrationAPI(APIView):
                 ).get_failure_response()
 
         serializer = serializers.MentorRegisterSerializer(
-            data=request.data, context={"user_id": user_id}
+            data=data, context={"user_id": user_id}
         )
 
         if serializer.is_valid():
@@ -67,6 +124,48 @@ class MentorRegistrationAPI(APIView):
             ).get_success_response()
             
         return CustomResponse(message=serializer.errors).get_failure_response()
+
+    @extend_schema(
+        tags=['Dashboard - Mentor'],
+        description=(
+            "The caller's own mentor application, with every form field, so it "
+            "can be shown and edited while it waits for review or after a "
+            "rejection. Without ?id: the newest PENDING application, else the "
+            "newest application if it is REJECTED, else 404. With ?id: that "
+            "application, if it is the caller's (any status). Needs no Mentor "
+            "role: it only ever returns the caller's own data."
+        ),
+        parameters=[OpenApiParameter("id", OpenApiTypes.STR, OpenApiParameter.QUERY, required=False)],
+        responses={200: serializers.MentorRegisterSerializer},
+    )
+    def get(self, request):
+        user_id = JWTUtils.fetch_user_id(request)
+        applications = MentorApplication.objects.filter(user_id=user_id).select_related('org')
+
+        application_id = request.query_params.get('id')
+        if application_id:
+            application = applications.filter(id=application_id).first()
+        else:
+            # Waiting for review comes first. Otherwise only the newest
+            # application counts: an old rejection that was followed by a
+            # newer (e.g. approved) application is not shown.
+            application = (
+                applications.filter(status=MentorApplication.Status.PENDING)
+                .order_by('-created_at', '-id').first()
+            )
+            if application is None:
+                newest = applications.order_by('-created_at', '-id').first()
+                if newest is not None and newest.status == MentorApplication.Status.REJECTED:
+                    application = newest
+
+        if application is None:
+            return CustomResponse(
+                general_message="No mentor application found for your account."
+            ).get_failure_response(status_code=404)
+
+        return CustomResponse(
+            response=_own_application_data(application, user_id)
+        ).get_success_response()
 
     @extend_schema(
         tags=['Dashboard - Mentor'],
@@ -83,23 +182,40 @@ class MentorRegistrationAPI(APIView):
                 general_message="Mentor application ID ('id') is required for an update."
             ).get_failure_response()
 
-        application = MentorApplication.objects.filter(id=mentor_id, user_id=user_id).first()
+        # Lock the row for the whole edit: an admin decision landing between
+        # reading and saving would otherwise be overwritten (the save writes
+        # the whole row, status included), e.g. an approval turned back into
+        # PENDING. The status is checked under the lock.
+        with transaction.atomic():
+            application = (
+                MentorApplication.objects.select_for_update()
+                .filter(id=mentor_id, user_id=user_id).first()
+            )
 
-        if not application:
-            return CustomResponse(
-                general_message="No mentor registration request found for your account with the given ID."
-            ).get_failure_response(status_code=404)
+            if not application:
+                return CustomResponse(
+                    general_message="No mentor registration request found for your account with the given ID."
+                ).get_failure_response(status_code=404)
 
-        if application.status == MentorApplication.Status.APPROVED:
-            return CustomResponse(
-                general_message="Your mentor application is already approved. Please use the profile endpoint to update your details."
-            ).get_failure_response()
+            if application.status == MentorApplication.Status.APPROVED:
+                return CustomResponse(
+                    general_message="Your mentor application is already approved. Please use the profile endpoint to update your details."
+                ).get_failure_response()
 
-        serializer = serializers.MentorUpdateSerializer(
-            application, data=request.data, partial=True, context={"user_id": user_id}
-        )
+            # Only an application waiting for review (PENDING) or sent back
+            # (REJECTED) can be edited. A revoked grant is closed: apply again.
+            if application.status not in EDITABLE_APPLICATION_STATUSES:
+                return CustomResponse(
+                    general_message="This mentor application can no longer be edited. Please submit a new application."
+                ).get_failure_response()
 
-        if serializer.is_valid():
+            serializer = serializers.MentorUpdateSerializer(
+                application, data=request.data, partial=True, context={"user_id": user_id}
+            )
+
+            if not serializer.is_valid():
+                return CustomResponse(message=serializer.errors).get_failure_response()
+
             if 'linkedin' in serializer.validated_data:
                 linkedin_url = serializer.validated_data.get('linkedin')
                 socials, created = Socials.objects.get_or_create(user_id=user_id)
@@ -107,25 +223,27 @@ class MentorRegistrationAPI(APIView):
                 socials.save(update_fields=['linkedin'])
 
             if application.status == MentorApplication.Status.REJECTED:
-                serializer.save(status=MentorApplication.Status.PENDING, verification_note=None)
+                extra = {"status": MentorApplication.Status.PENDING, "verification_note": None}
+                # A resubmitted nomination that had expired would be
+                # auto-rejected again on the next expiry run: restart its clock.
+                if application.nomination_expires_at is not None:
+                    extra["nomination_expires_at"] = (
+                        DateTimeUtils.get_current_utc_time() + timedelta(days=NOMINATION_EXPIRY_DAYS)
+                    )
+                serializer.save(**extra)
                 msg = "Mentor registration updated and resubmitted successfully."
             else:
                 serializer.save()
                 msg = "Mentor application updated successfully."
 
-            response_data = serializer.data
-            socials = Socials.objects.filter(user_id=user_id).first()
-            response_data['linkedin'] = socials.linkedin if socials else None
-
-            return CustomResponse(
-                general_message=msg,
-                response=response_data
-            ).get_success_response()
-            
-        return CustomResponse(message=serializer.errors).get_failure_response()
+        response_data = _own_application_data(serializer.instance, user_id)
+        return CustomResponse(
+            general_message=msg,
+            response=response_data
+        ).get_success_response()
 
 class MentorStatusAPI(APIView):
-    permission_classes = [CustomizePermission]
+    authentication_classes = [CustomizePermission]
 
     @extend_schema(
         tags=['Dashboard - Mentor'],
@@ -169,7 +287,7 @@ class MentorStatusAPI(APIView):
         ).get_success_response()
 
 class MentorActivityListAPI(APIView):
-    permission_classes = [CustomizePermission]
+    authentication_classes = [CustomizePermission]
 
     @extend_schema(
         tags=['Dashboard - Mentor'],
@@ -242,7 +360,7 @@ class MentorActivityListAPI(APIView):
         ).get_success_response()
 
 class MentorProfileAPI(APIView):
-    permission_classes = [CustomizePermission]
+    authentication_classes = [CustomizePermission]
 
     @extend_schema(
         tags=['Dashboard - Mentor'],
@@ -265,6 +383,9 @@ class MentorProfileAPI(APIView):
         socials = Socials.objects.filter(user_id=user_id).first()
         linkedin_url = socials.linkedin if socials else None
         response_data['linkedin'] = linkedin_url
+        response_data['preferred_igs'] = _saved_igs({
+            ig_id for app in response_data['applications'] for ig_id in app['preferred_ig_ids'] or []
+        })
 
         return CustomResponse(
             general_message="Successfully retrieved mentor profile.",
@@ -322,6 +443,22 @@ class MentorProfileAPI(APIView):
 
         return CustomResponse(message=serializer.errors).get_failure_response()
 
+def _has_approved_same_tier():
+    """
+    True for an application whose user also holds an APPROVED application of
+    the same tier. A PENDING application that matches is a change request.
+    One correlated EXISTS on the user_id index, instead of loading every
+    approved and pending application into Python.
+    """
+    return Exists(
+        MentorApplication.objects.filter(
+            user_id=OuterRef("user_id"),
+            mentor_tier=OuterRef("mentor_tier"),
+            status=MentorApplication.Status.APPROVED,
+        )
+    )
+
+
 class MentorListAPI(APIView):
     """
     Admin review queue over MentorApplication rows — pending applications by
@@ -329,7 +466,7 @@ class MentorListAPI(APIView):
     roster of currently-active mentors (see MentorRosterAPI), since a tier's
     membership is no longer stored on a single reviewable row.
     """
-    permission_classes = [CustomizePermission]
+    authentication_classes = [CustomizePermission]
 
     @extend_schema(
         tags=['Dashboard - Mentor'],
@@ -349,20 +486,9 @@ class MentorListAPI(APIView):
         # application for a *different* tier (e.g. an approved IG mentor
         # newly applying for CAMPUS_MENTOR) is a genuinely new application
         # and must still show up in the main review queue.
-        approved_user_tier_pairs = set(
-            MentorApplication.objects.filter(
-                status=MentorApplication.Status.APPROVED
-            ).values_list('user_id', 'mentor_tier')
+        applications = MentorApplication.objects.select_related('user', 'org').exclude(
+            Q(status=MentorApplication.Status.PENDING) & _has_approved_same_tier()
         )
-
-        applications = MentorApplication.objects.select_related('user')
-        if approved_user_tier_pairs:
-            change_request_ids = [
-                app.id for app in applications.filter(status=MentorApplication.Status.PENDING)
-                if (app.user_id, app.mentor_tier) in approved_user_tier_pairs
-            ]
-            if change_request_ids:
-                applications = applications.exclude(id__in=change_request_ids)
 
         status = request.query_params.get("status")
         mentor_tier = request.query_params.get("mentor_tier")
@@ -371,6 +497,10 @@ class MentorListAPI(APIView):
             applications = applications.filter(status=status)
         if mentor_tier:
             applications = applications.filter(mentor_tier=mentor_tier)
+
+        # Newest first unless the client sorts; pk breaks created_at ties so
+        # offset pagination stays stable.
+        applications = applications.order_by("-created_at", "pk")
 
         paginated_queryset = CommonUtils.get_paginated_queryset(
             applications, request,
@@ -416,7 +546,11 @@ class MentorRosterAPI(APIView):
             mentor_user_ids = mentor_user_ids.filter(scope_type=mentor_tier)
         mentor_user_ids = mentor_user_ids.values_list('application__user_id', flat=True).distinct()
 
-        mentors = UserMentor.objects.filter(user_id__in=mentor_user_ids, is_active=True)
+        mentors = (
+            UserMentor.objects.filter(user_id__in=mentor_user_ids, is_active=True)
+            .select_related("user")
+            .prefetch_related(serializers.MentorDetailSerializer.list_prefetches())
+        )
 
         if low_rating:
             from django.db.models import Avg, Count
@@ -443,7 +577,11 @@ class MentorRosterAPI(APIView):
             sort_fields={"created_at": "created_at", "user_full_name": "user__full_name"}
         )
 
-        serializer = serializers.MentorDetailSerializer(paginated_queryset.get("queryset"), many=True)
+        page = list(paginated_queryset.get("queryset"))
+        serializer = serializers.MentorDetailSerializer(
+            page, many=True,
+            context={"rating_map": serializers.MentorDetailSerializer.build_rating_map(page)},
+        )
         return CustomResponse(
             response={
                 "data": serializer.data,
@@ -452,7 +590,7 @@ class MentorRosterAPI(APIView):
         ).get_success_response()
 
 class MentorDetailAPI(APIView):
-    permission_classes = [CustomizePermission]
+    authentication_classes = [CustomizePermission]
 
     @extend_schema(
         tags=['Dashboard - Mentor'],
@@ -483,20 +621,9 @@ class MentorChangeRequestListAPI(APIView):
         # A change request is a PENDING application whose user already holds
         # an APPROVED application of the *same* tier (see MentorListAPI for
         # the matching exclusion logic this must stay consistent with).
-        approved_user_tier_pairs = set(
-            MentorApplication.objects.filter(
-                status=MentorApplication.Status.APPROVED
-            ).values_list('user_id', 'mentor_tier')
-        )
-
-        pending_applications = MentorApplication.objects.select_related('user').filter(
-            status=MentorApplication.Status.PENDING
-        )
-        change_request_ids = [
-            app.id for app in pending_applications
-            if (app.user_id, app.mentor_tier) in approved_user_tier_pairs
-        ]
-        change_requests = pending_applications.filter(id__in=change_request_ids)
+        change_requests = MentorApplication.objects.select_related('user', 'org').filter(
+            _has_approved_same_tier(), status=MentorApplication.Status.PENDING,
+        ).order_by("-created_at", "pk")
 
         paginated_queryset = CommonUtils.get_paginated_queryset(
             change_requests, request, 
@@ -542,9 +669,10 @@ def _is_company_owner_of(actor_id, mentor):
 
 def _is_ig_lead_of(actor_id, application):
     """
-    True if `actor_id` holds the IGLead role for at least one of `application`'s
-    preferred IGs. Lets an IG's own lead verify an IG_MENTOR application for
-    that IG, alongside (not instead of) platform admins.
+    True if `actor_id` holds the IGLead role for EVERY one of `application`'s
+    preferred IGs. Approval grants mentor access to all of those IGs, so leading
+    only one of them is not enough - otherwise IG A's lead could approve a
+    mentor for IG B. Works alongside (not instead of) platform admins.
     """
     if application.mentor_tier != MentorApplication.MentorTier.IG_MENTOR:
         return False
@@ -555,18 +683,50 @@ def _is_ig_lead_of(actor_id, application):
 
     from db.task import InterestGroup
     from db.user import UserRoleLink
-    lead_role_titles = InterestGroup.objects.filter(id__in=ig_ids).values_list('code', flat=True)
-    lead_role_titles = [RoleType.IG_LEAD_ROLE(code) for code in lead_role_titles]
-    if not lead_role_titles:
+    ig_ids = set(ig_ids)
+    ig_codes = list(InterestGroup.objects.filter(id__in=ig_ids).values_list('code', flat=True))
+    if len(ig_codes) != len(ig_ids):
+        # Unknown IG ids in the application - leave it to a platform admin.
         return False
+    lead_role_titles = {RoleType.IG_LEAD_ROLE(code) for code in ig_codes}
 
-    return UserRoleLink.objects.filter(
+    # MySQL matches titles case-insensitively, so compare the same way here.
+    held = {t.lower() for t in UserRoleLink.objects.filter(
         user_id=actor_id, role__title__in=lead_role_titles,
-    ).exists()
+    ).values_list('role__title', flat=True)}
+    return held == {t.lower() for t in lead_role_titles}
+
+
+def _can_verify(actor_id, application, is_admin):
+    """
+    True if `actor_id` may approve or reject `application`. Call it on the
+    row locked for the decision, so the tier, company and IGs checked here
+    are the ones the approval grants.
+    """
+    tier = application.mentor_tier
+    if tier == MentorApplication.MentorTier.COMPANY_MENTOR:
+        # The company owner (or delegate) is normally the sole verifier. If
+        # the company has no verified owner to act (deactivated, rejected or
+        # never existed), the application would be unverifiable, so a
+        # platform admin may step in.
+        if _is_company_owner_of(actor_id, application):
+            return True
+        if not is_admin:
+            return False
+        from db.company import Company
+        has_verified_company = bool(
+            application.org_id
+            and Company.objects.filter(org_id=application.org_id, status="verified").exists()
+        )
+        return not has_verified_company
+    if tier == MentorApplication.MentorTier.IG_MENTOR:
+        # The lead of every one of its IGs, or a platform admin.
+        return is_admin or _is_ig_lead_of(actor_id, application)
+    return is_admin
 
 
 class MentorVerifyAPI(APIView):
-    permission_classes = [CustomizePermission]
+    authentication_classes = [CustomizePermission]
 
     @extend_schema(
         tags=['Dashboard - Mentor'],
@@ -581,57 +741,34 @@ class MentorVerifyAPI(APIView):
     )
     def patch(self, request, mentor_id):
         user_id = JWTUtils.fetch_user_id(request)
-        application = MentorApplication.objects.select_related('verified_by', 'updated_by', 'org').filter(id=mentor_id).first()
+        is_admin = RoleType.ADMIN.value in JWTUtils.fetch_role(request)
 
-        if not application:
-            return CustomResponse(
-                general_message="Mentor application not found."
-            ).get_failure_response(status_code=404)
-
-        if application.user_id == user_id:
-            return CustomResponse(
-                general_message="You cannot verify your own mentor application."
-            ).get_failure_response(status_code=403)
-
-        roles = JWTUtils.fetch_role(request)
-        is_admin = RoleType.ADMIN.value in roles
-        is_owner = _is_company_owner_of(user_id, application)
-        is_ig_lead = _is_ig_lead_of(user_id, application)
-
-        # Authorization check
-        can_verify = False
-        if application.mentor_tier == MentorApplication.MentorTier.COMPANY_MENTOR:
-            # For company mentors, the company owner is normally the sole
-            # verifier. But if the target company has no verified owner to
-            # act (deactivated, rejected, or never existed), the application
-            # would otherwise be permanently unverifiable — fall back to
-            # platform admin authority in that case.
-            if is_owner:
-                can_verify = True
-            elif is_admin:
-                from db.company import Company
-                has_verified_company = bool(
-                    application.org_id and Company.objects.filter(org_id=application.org_id, status="verified").exists()
-                )
-                can_verify = not has_verified_company
-        elif application.mentor_tier == MentorApplication.MentorTier.IG_MENTOR:
-            # Either the IG's own lead, or a platform admin, can verify.
-            can_verify = is_admin or is_ig_lead
-        else:
-            can_verify = is_admin
-
-        if not can_verify:
-            return CustomResponse(
-                general_message="You are not authorized to verify this mentor application."
-            ).get_failure_response(status_code=403)
-
-        # Lock the row and re-check status under the lock so two concurrent
-        # verifiers (e.g. an admin and an IG lead) can't both approve/reject
-        # the same application.
+        # Every check runs on the locked row. The applicant can edit a pending
+        # application (tier, company, IGs) through PATCH /mentor/register/,
+        # which takes the same lock. Checking who may verify before the lock
+        # would let an edit commit in between, and the approval would then
+        # grant the new company or IGs, which this verifier was never checked
+        # against. The lock also stops two verifiers (e.g. an admin and an IG
+        # lead) from both deciding the same application.
         with transaction.atomic():
             application = MentorApplication.objects.select_for_update().select_related(
                 'verified_by', 'updated_by', 'org'
-            ).get(id=mentor_id)
+            ).filter(id=mentor_id).first()
+
+            if not application:
+                return CustomResponse(
+                    general_message="Mentor application not found."
+                ).get_failure_response(status_code=404)
+
+            if application.user_id == user_id:
+                return CustomResponse(
+                    general_message="You cannot verify your own mentor application."
+                ).get_failure_response(status_code=403)
+
+            if not _can_verify(user_id, application, is_admin):
+                return CustomResponse(
+                    general_message="You are not authorized to verify this mentor application."
+                ).get_failure_response(status_code=403)
 
             if application.status in [MentorApplication.Status.APPROVED, MentorApplication.Status.REJECTED]:
                 actor = application.verified_by or application.updated_by
@@ -656,17 +793,49 @@ class MentorVerifyAPI(APIView):
             updated_status = serializer.validated_data.get('status')
             serializer.save()
 
+        # Company-mentor self-apply outcome — tell the applicant. Nomination
+        # (the other path onto this tier) already notifies via
+        # MENTOR_NOMINATED in api/dashboard/company/company_views.py; this is
+        # the missing mirror for the self-apply-and-wait path specifically.
+        if application.mentor_tier == MentorApplication.MentorTier.COMPANY_MENTOR:
+            from api.notification.service import NotificationService
+            from api.notification.types import NotificationType
+            from api.notification.audience import Audience
+            from db.company import Company
+
+            company = Company.objects.filter(org_id=application.org_id).first()
+            company_name = company.name if company else (application.org.title if application.org else "the company")
+
+            if updated_status == MentorApplication.Status.APPROVED:
+                NotificationService.dispatch(
+                    notif_type = NotificationType.COMPANY_MENTOR_APPLICATION_APPROVED,
+                    audience   = Audience.user(str(application.user_id)),
+                    context    = {"company_name": company_name},
+                    entity_id  = str(application.id),
+                    occurrence = "1",
+                    actor_id   = user_id,
+                )
+            elif updated_status == MentorApplication.Status.REJECTED:
+                NotificationService.dispatch(
+                    notif_type = NotificationType.COMPANY_MENTOR_APPLICATION_REJECTED,
+                    audience   = Audience.user(str(application.user_id)),
+                    context    = {"company_name": company_name},
+                    entity_id  = str(application.id),
+                    occurrence = "1",
+                    actor_id   = user_id,
+                )
+
         return CustomResponse(
             general_message=f"Mentor status updated to {updated_status} successfully."
         ).get_success_response()
 
 class MentorPublicProfileAPI(APIView):
-    permission_classes = [CustomizePermission]
+    authentication_classes = [CustomizePermission]
 
     @extend_schema(
         tags=['Dashboard - Mentor Public'],
         description="View a mentor's profile publicly.",
-        responses={200: serializers.MentorDetailSerializer},
+        responses={200: serializers.MentorPublicDetailSerializer},
     )
     def get(self, request, mentor_id):
         # The public profile is identified by the UserMentor profile ID
@@ -681,7 +850,7 @@ class MentorPublicProfileAPI(APIView):
         if not MentorApplication.objects.filter(user=mentor.user, status=MentorApplication.Status.APPROVED).exists():
             return CustomResponse(general_message="This user is not an approved mentor.").get_failure_response(status_code=403)
             
-        serializer = serializers.MentorDetailSerializer(mentor, context={'request': request})
+        serializer = serializers.MentorPublicDetailSerializer(mentor, context={'request': request})
         return CustomResponse(response=serializer.data).get_success_response()
 
 class MentorChangeCompanyAPI(APIView):
@@ -745,12 +914,26 @@ class MentorChangeCompanyAPI(APIView):
                 general_message="Mentor profile not found. Cannot create application from template."
             ).get_failure_response(status_code=404)
 
+        # The mentor isn't choosing IGs here, so inactive ones are dropped, not refused.
+        saved_ig_ids = latest_approved_app.preferred_ig_ids or []
+        active_ig_ids = serializers._active_ig_ids(saved_ig_ids)
+        carried_ig_ids = [i for i in saved_ig_ids if str(i).lower() in active_ig_ids]
+
+        # Approving an IG mentor with no IGs would revoke their old grants and add none.
+        if new_mentor_tier == MentorApplication.MentorTier.IG_MENTOR and not carried_ig_ids:
+            return CustomResponse(
+                general_message=(
+                    "None of your Interest Groups are active. Update your Interest Groups "
+                    "before changing your affiliation."
+                )
+            ).get_failure_response()
+
         new_mentor_app = MentorApplication.objects.create(
             user_id=user_id,
             org=new_org,
             mentor_tier=new_mentor_tier,
             status=MentorApplication.Status.PENDING,
-            preferred_ig_ids=latest_approved_app.preferred_ig_ids if latest_approved_app else None,
+            preferred_ig_ids=carried_ig_ids or None,
             reason=reason,
             nomination_expires_at=now + timedelta(days=NOMINATION_EXPIRY_DAYS),
             created_by_id=user_id,
@@ -839,8 +1022,175 @@ class MentorChangeCompanyAPI(APIView):
             response=serializer.data
         ).get_success_response()
 
-class MentorOverviewAPI(APIView):
+class MentorPreferredIgAPI(APIView):
+    """
+    GET/PATCH /mentor/<mentor_id>/preferred-igs/ — self-service request to
+    add/remove the Interest Groups a mentor mentors under one of their own
+    APPROVED applications. Registration (MentorRegistrationAPI) only accepts
+    preferred_ig_ids while PENDING/REJECTED; MentorRegistrationAPI.patch
+    explicitly refuses to touch an APPROVED application at all. This is the
+    endpoint that fills that gap — but rather than mutating the approved
+    application's IGs in place, PATCH creates a new PENDING "change request"
+    application (mirroring MentorChangeCompanyAPI) so the change goes
+    through the same verifier who'd review it normally: an IG lead/admin for
+    IG_MENTOR, the company owner for COMPANY_MENTOR, admins for CAMPUS_MENTOR.
+    The mentor's current IG access is untouched until that's approved.
+    """
     permission_classes = [CustomizePermission]
+
+    @extend_schema(
+        tags=['Dashboard - Mentor'],
+        description="Get the preferred Interest Groups for one of the caller's approved mentor applications.",
+        responses={200: serializers.MentorApplicationProfileSerializer},
+    )
+    @role_required([RoleType.MENTOR.value])
+    def get(self, request, mentor_id):
+        user_id = JWTUtils.fetch_user_id(request)
+        application = MentorApplication.objects.filter(
+            id=mentor_id, user_id=user_id, status=MentorApplication.Status.APPROVED
+        ).first()
+
+        if not application:
+            return CustomResponse(
+                general_message="No approved mentor application found with this ID for your account."
+            ).get_failure_response(status_code=404)
+
+        serializer = serializers.MentorApplicationProfileSerializer(application)
+        return CustomResponse(response=serializer.data).get_success_response()
+
+    @extend_schema(
+        tags=['Dashboard - Mentor'],
+        description=(
+            "Request a change to the preferred Interest Groups for one of the caller's "
+            "approved mentor applications. Creates a new PENDING application (preserving "
+            "the tier and org) for review by the appropriate verifier — the mentor's "
+            "current IG access is unaffected until it's approved."
+        ),
+        request=serializers.MentorIgPreferenceSerializer,
+        responses={200: serializers.MentorRegisterSerializer},
+    )
+    @role_required([RoleType.MENTOR.value])
+    def patch(self, request, mentor_id):
+        user_id = JWTUtils.fetch_user_id(request)
+        application = MentorApplication.objects.filter(
+            id=mentor_id, user_id=user_id, status=MentorApplication.Status.APPROVED
+        ).first()
+
+        if not application:
+            return CustomResponse(
+                general_message="No approved mentor application found with this ID for your account."
+            ).get_failure_response(status_code=404)
+
+        serializer = serializers.MentorIgPreferenceSerializer(data=request.data)
+        if not serializer.is_valid():
+            return CustomResponse(message=serializer.errors).get_failure_response()
+
+        new_ig_ids = serializer.validated_data["preferred_ig_ids"]
+
+        if set(new_ig_ids) == set(application.preferred_ig_ids or []):
+            return CustomResponse(
+                general_message="No change — these are already the active Interest Groups for this application."
+            ).get_failure_response()
+
+        if MentorApplication.objects.filter(
+            user_id=user_id, mentor_tier=application.mentor_tier,
+            status=MentorApplication.Status.PENDING,
+        ).exists():
+            return CustomResponse(
+                general_message="You already have a pending change request for this mentor tier."
+            ).get_failure_response()
+
+        from .dash_mentor_helper import get_effective_ig_ids, MAX_PREFERRED_IGS
+        effective = get_effective_ig_ids(
+            application.user, new_ig_ids, exclude_application_id=application.id
+        )
+        if len(effective) > MAX_PREFERRED_IGS:
+            return CustomResponse(
+                general_message=(
+                    f"This change would give you {len(effective)} active Interest Groups, "
+                    f"exceeding the maximum of {MAX_PREFERRED_IGS}."
+                )
+            ).get_failure_response()
+
+        now = DateTimeUtils.get_current_utc_time()
+        new_application = MentorApplication.objects.create(
+            user_id=user_id,
+            org=application.org,
+            mentor_tier=application.mentor_tier,
+            status=MentorApplication.Status.PENDING,
+            preferred_ig_ids=new_ig_ids,
+            reason=f"Interest Group preference change requested (supersedes application {application.id}).",
+            nomination_expires_at=now + timedelta(days=NOMINATION_EXPIRY_DAYS),
+            created_by_id=user_id,
+            updated_by_id=user_id,
+            created_at=now,
+            updated_at=now,
+        )
+
+        # Notify whoever verifies this tier — same routing as initial registration.
+        try:
+            from api.notification.notifications_utils import NotificationUtils
+            from db.user import User, UserRoleLink
+            from django.conf import settings
+
+            requester = User.every.filter(id=user_id).first()
+
+            if application.mentor_tier == MentorApplication.MentorTier.COMPANY_MENTOR:
+                from db.company import Company
+                try:
+                    company = Company.objects.get(org=application.org, status="verified")
+                    NotificationUtils.insert_notification(
+                        user=company.company_user,
+                        title="Mentor Interest Group Change Request",
+                        description=f"{requester.full_name} has requested to change their Interest Groups as a mentor for your company.",
+                        button="View Application",
+                        url=f"{settings.FR_DOMAIN_NAME}/dashboard/company/mentor/list/",
+                        created_by=requester,
+                    )
+                except Company.DoesNotExist:
+                    pass
+            elif application.mentor_tier == MentorApplication.MentorTier.IG_MENTOR:
+                from db.task import InterestGroup
+                from .dash_mentor_helper import notify_ig_leads
+                for ig in InterestGroup.objects.filter(id__in=new_ig_ids):
+                    notify_ig_leads(ig, requester, new_application)
+
+                admin_roles = UserRoleLink.objects.filter(role__title=RoleType.ADMIN.value, is_active=True).select_related('user')
+                for admin_link in admin_roles:
+                    NotificationUtils.insert_notification(
+                        user=admin_link.user,
+                        title="IG Mentor Preference Change Request",
+                        description=f"{requester.full_name} has requested to change their Interest Groups.",
+                        button="View Application",
+                        url=f"{settings.FR_DOMAIN_NAME}/dashboard/mentor/list/",
+                        created_by=requester,
+                    )
+            else:  # CAMPUS_MENTOR — admin-reviewed, same as initial registration
+                admin_roles = UserRoleLink.objects.filter(role__title=RoleType.ADMIN.value, is_active=True).select_related('user')
+                for admin_link in admin_roles:
+                    NotificationUtils.insert_notification(
+                        user=admin_link.user,
+                        title="Mentor Interest Group Change Request",
+                        description=f"{requester.full_name} has requested to change their Interest Groups.",
+                        button="View Application",
+                        url=f"{settings.FR_DOMAIN_NAME}/dashboard/mentor/list/",
+                        created_by=requester,
+                    )
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception(
+                "Failed to notify verifier for IG preference change application %s", new_application.id
+            )
+
+        response_serializer = serializers.MentorRegisterSerializer(new_application)
+        return CustomResponse(
+            general_message="Interest Group change request submitted successfully. It is pending approval.",
+            response=response_serializer.data
+        ).get_success_response()
+
+
+class MentorOverviewAPI(APIView):
+    authentication_classes = [CustomizePermission]
 
     @extend_schema(
         tags=['Dashboard - Mentor'],
@@ -928,7 +1278,7 @@ class AdminAssignMentorAPI(APIView):
         Revokes mentor assignment for the given user.
         Optional query param ?mentor_tier=<tier> scopes revocation to a single tier.
     """
-    permission_classes = [CustomizePermission]
+    authentication_classes = [CustomizePermission]
 
     @role_required([RoleType.ADMIN.value])
     @extend_schema(
@@ -974,7 +1324,6 @@ class AdminAssignMentorAPI(APIView):
     )
     def delete(self, request, user_muid):
         from db.user import User, UserRoleLink, Role
-        from db.task import UserIgLink
         from db.user import MentorScopeGrant
         from utils.types import RoleType as _RoleType
         from django.db import transaction
@@ -1019,14 +1368,17 @@ class AdminAssignMentorAPI(APIView):
                 app.updated_at = now
                 app.save(update_fields=["status", "updated_by_id", "updated_at"])
 
-                # Deactivate IG links for IG_MENTOR
-                if app.mentor_tier == MentorApplication.MentorTier.IG_MENTOR:
-                    if app.preferred_ig_ids:
-                        UserIgLink.objects.filter(
-                            user=user,
-                            ig_id__in=app.preferred_ig_ids,
-                            assignment_type=UserIgLink.AssignmentType.MENTOR,
-                        ).update(is_active=False)
+                # Release IG links this application held, whatever its tier
+                # (approval links a Company/Campus application's IGs too) —
+                # but only the ones no OTHER still-APPROVED application (e.g. a
+                # COMPANY_MENTOR app that separately lists the same IG) is
+                # still relying on.
+                if app.preferred_ig_ids:
+                    from .dash_mentor_helper import release_mentor_ig_links
+                    release_mentor_ig_links(
+                        user, app.preferred_ig_ids,
+                        exclude_application_id=app.id, actor_user_id=admin_id,
+                    )
 
                 # Deactivate matching scope grants. NOTE: revoking mentor
                 MentorScopeGrant.objects.filter(
@@ -1057,7 +1409,7 @@ class MentorScopeGrantListAPI(APIView):
     Admins see any mentor; a Company owner sees only their own employees'
     grants.
     """
-    permission_classes = [CustomizePermission]
+    authentication_classes = [CustomizePermission]
 
     @extend_schema(
         tags=['Dashboard - Mentor'],
@@ -1095,7 +1447,7 @@ class MentorScopeGrantRevokeAPI(APIView):
     application is all-or-nothing, not per-grant. The mentor's
     UserOrganizationLink employment record is left untouched.
     """
-    permission_classes = [CustomizePermission]
+    authentication_classes = [CustomizePermission]
 
     @extend_schema(
         tags=['Dashboard - Mentor'],
@@ -1151,13 +1503,13 @@ class MentorScopeGrantRevokeAPI(APIView):
             ).values_list('scope_id', flat=True)
 
             if ig_scope_ids_to_deactivate:
-                from db.task import UserIgLink
-                UserIgLink.objects.filter(
-                    user=application.user, 
-                    ig_id__in=list(ig_scope_ids_to_deactivate), 
-                    assignment_type=UserIgLink.AssignmentType.MENTOR,
-                    is_active=True
-                ).update(is_active=False)
+                # Only release IGs no OTHER still-APPROVED application (e.g. a
+                # separate COMPANY_MENTOR app listing the same IG) still relies on.
+                from .dash_mentor_helper import release_mentor_ig_links
+                release_mentor_ig_links(
+                    application.user, list(ig_scope_ids_to_deactivate),
+                    exclude_application_id=application.id, actor_user_id=actor_id,
+                )
 
             # 4. Deactivate all grants for this application.
             all_active_grants.update(is_active=False, revoked_by_id=actor_id, revoked_at=now)

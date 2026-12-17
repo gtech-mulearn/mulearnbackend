@@ -1,7 +1,8 @@
 import uuid
-from datetime import timedelta
+from datetime import datetime, time, timedelta, timezone
 
-from django.db.models import Sum
+from django.db.models import Count, F, Q, Sum
+from django.db.models.functions import TruncDate
 from django.db import transaction
 from rest_framework import serializers
 
@@ -12,9 +13,83 @@ from db.user import User, UserRoleLink
 from utils.types import OrganizationType
 from utils.types import RoleType, SocialPlatformType
 from utils.utils import DateTimeUtils
-from .dash_campus_helper import validate_campus_member, assign_ig_campus_lead
+from .dash_campus_helper import validate_campus_member, assign_ig_campus_lead, ensure_ig_execom_catalog_entries
 from db.events import Event
 from db.learning_circle import LearningCircle, UserCircleLink
+from utils.media_serializers import IgImagesListSerializer, ig_images_list_serializer
+
+def get_college_karma_rank(org):
+    """
+    Position of a college when all colleges are ordered by total member karma.
+
+    This used to pull one (org, user, karma) row for every verified college
+    membership on the platform into Python and sum and sort them there, on every
+    request. It now reads organization.cached_total_karma / cached_member_count,
+    which mu_celery.org_aggregates_cron refreshes every 15 minutes, and counts
+    the colleges that sort ahead (an index range scan on
+    idx_organization_org_type_karma). The rank can therefore lag karma changes
+    by up to 15 minutes. Ties keep the old order: the older college ranks first.
+
+    Returns None for a college with no verified members, as before.
+    """
+    if org.org_type != OrganizationType.COLLEGE.value or not org.cached_member_count:
+        return None
+    ahead = Organization.objects.filter(
+        org_type=OrganizationType.COLLEGE.value,
+        cached_member_count__gt=0,
+    ).filter(
+        Q(cached_total_karma__gt=org.cached_total_karma)
+        | Q(cached_total_karma=org.cached_total_karma, created_at__lt=org.created_at)
+    )
+    return ahead.count() + 1
+
+
+def get_karma_by_cluster(org):
+    """
+    Total karma and member count per IG category for a college's verified
+    members. Each member counts once, under their primary category: the
+    category of their earliest active LEARNER IG membership. Members with no
+    such membership go under "unclustered".
+
+    This used to stream one row per member into Python and add them up there.
+    It is now one grouped query; wallet is one row per user, so the join does
+    not multiply rows.
+    """
+    from django.db.models import OuterRef, Subquery
+    from django.db.models.functions import Coalesce
+
+    primary_category_sq = (
+        UserIgLink.objects.filter(
+            user_id=OuterRef("pk"),
+            is_active=True,
+            assignment_type=UserIgLink.AssignmentType.LEARNER,
+        )
+        .order_by("created_at")
+        .values("ig__category")[:1]
+    )
+    member_ids = UserOrganizationLink.objects.filter(
+        org=org,
+        org__org_type=OrganizationType.COLLEGE.value,
+        verified=True,
+    ).values("user_id")
+    rows = (
+        User.objects.filter(id__in=member_ids)
+        .annotate(primary_category=Subquery(primary_category_sq))
+        .values("primary_category")
+        .annotate(
+            total_karma=Coalesce(Sum("wallet_user__karma"), 0),
+            member_count=Count("id"),
+        )
+        .order_by()
+    )
+    return {
+        row["primary_category"] or "unclustered": {
+            "total_karma": row["total_karma"],
+            "member_count": row["member_count"],
+        }
+        for row in rows
+    }
+
 
 class CampusDetailsPublicSerializer(serializers.ModelSerializer):
     org_id = serializers.ReadOnlyField(source="id")
@@ -69,32 +144,7 @@ class CampusDetailsPublicSerializer(serializers.ModelSerializer):
         ).aggregate(total_karma=Sum("karma"))["total_karma"] or 0
 
     def get_rank(self, obj):
-        # (org, user, karma) collapsed via .distinct() so a user with more than
-        # one org-link row to the same college can't inflate that college's
-        # karma total relative to every other college in this ranking.
-        rows = (
-            UserOrganizationLink.objects.filter(
-                org__org_type=OrganizationType.COLLEGE.value,
-                verified=True,
-            )
-            .values("org", "user", "user__wallet_user__karma")
-            .distinct()
-            .order_by("org__created_at")
-        )
-
-        rank_dict = {}
-        for row in rows:
-            org_id = row["org"]
-            rank_dict[org_id] = rank_dict.get(org_id, 0) + (row["user__wallet_user__karma"] or 0)
-
-        sorted_rank_dict = dict(
-            sorted(rank_dict.items(), key=lambda x: x[1], reverse=True)
-        )
-
-        if obj.id in sorted_rank_dict:
-            keys_list = list(sorted_rank_dict.keys())
-            position = keys_list.index(obj.id)
-            return position + 1
+        return get_college_karma_rank(obj)
 
     def get_social_links(self, obj):
         links = CampusSocialLink.objects.filter(org=obj)
@@ -154,22 +204,29 @@ class CampusDetailsPublicSerializer(serializers.ModelSerializer):
         ]
 
     def get_active_ig_chapters(self, obj):
-        chapters = CampusIGChapter.objects.filter(
-            org=obj, is_active=True
-        ).select_related("ig", "lead")
+        chapters = list(
+            CampusIGChapter.objects.filter(
+                org=obj, is_active=True
+            ).select_related("ig", "lead")
+        )
 
-        result = []
-        for chapter in chapters:
-            member_count = UserIgLink.objects.filter(
-                ig=chapter.ig,
+        # Member counts for every chapter in one grouped query (this was one
+        # COUNT(DISTINCT) query per chapter).
+        member_counts = dict(
+            UserIgLink.objects.filter(
+                ig_id__in=[chapter.ig_id for chapter in chapters],
                 is_active=True,
                 assignment_type=UserIgLink.AssignmentType.LEARNER,
                 user__user_organization_link_user__org=obj,
                 user__user_organization_link_user__org__org_type=OrganizationType.COLLEGE.value,
                 user__user_organization_link_user__verified=True,
-            ).values("user").distinct().count()
+            )
+            .values_list("ig_id")
+            .annotate(member_count=Count("user", distinct=True))
+        ) if chapters else {}
 
-            result.append({
+        return [
+            {
                 "ig_chapter_id": chapter.id,
                 "ig_name": chapter.ig.name,
                 "ig_code": chapter.ig.code,
@@ -178,63 +235,13 @@ class CampusDetailsPublicSerializer(serializers.ModelSerializer):
                     "full_name": chapter.lead.full_name,
                     "muid": chapter.lead.muid,
                 } if chapter.lead else None,
-                "member_count": member_count,
-            })
-
-        return result
+                "member_count": member_counts.get(chapter.ig_id, 0),
+            }
+            for chapter in chapters
+        ]
 
     def get_karma_by_cluster(self, obj):
-        from django.db.models import OuterRef, Subquery
-        from collections import defaultdict
-        from db.task import Wallet
-
-        wallet_karma_sq = Wallet.objects.filter(
-            user=OuterRef("pk")
-        ).values("karma")[:1]
-
-        primary_category_sq = (
-            UserIgLink.objects.filter(
-                user_id=OuterRef("pk"),
-                is_active=True,
-                assignment_type=UserIgLink.AssignmentType.LEARNER,
-            )
-            .order_by("created_at")
-            .values("ig__category")[:1]
-        )
-
-        all_rows = (
-            User.objects.filter(
-                user_organization_link_user__org=obj,
-                user_organization_link_user__org__org_type=OrganizationType.COLLEGE.value,
-                user_organization_link_user__verified=True,
-            )
-            .annotate(
-                user_karma=Subquery(wallet_karma_sq),
-                primary_category=Subquery(primary_category_sq),
-            )
-            .values("id", "primary_category", "user_karma")
-            .distinct()
-        )
-
-        category_map = defaultdict(lambda: {"total_karma": 0, "member_count": 0, "seen_users": set()})
-
-        for row in all_rows:
-            category = row["primary_category"] or "unclustered"
-            user_id = row["id"]
-            karma = row["user_karma"] or 0
-
-            if user_id not in category_map[category]["seen_users"]:
-                category_map[category]["seen_users"].add(user_id)
-                category_map[category]["total_karma"] += karma
-                category_map[category]["member_count"] += 1
-
-        return {
-            category: {
-                "total_karma": data["total_karma"],
-                "member_count": data["member_count"],
-            }
-            for category, data in category_map.items()
-        }
+        return get_karma_by_cluster(obj)
 
 
 class CampusListSerializer(serializers.ModelSerializer):
@@ -279,27 +286,60 @@ class CampusDetailsSerializer(serializers.ModelSerializer):
             "social_links",
         ]
 
+    # total_karma + active_members share one wallet aggregate, and the 7- and
+    # 30-day karma share one karma-log aggregate; each pair used to be two
+    # separate queries. The results are kept per org for this serializer.
+    def _member_ids(self, obj):
+        return obj.org.user_organization_link_org.filter(
+            verified=True
+        ).values_list("user_id", flat=True).distinct()
+
+    def _wallet_stats(self, obj):
+        from db.task import Wallet
+
+        cache = self.__dict__.setdefault("_wallet_stats_cache", {})
+        if obj.org_id not in cache:
+            six_months_ago = DateTimeUtils.get_current_utc_time() - timedelta(weeks=26)
+            cache[obj.org_id] = Wallet.objects.filter(
+                user_id__in=self._member_ids(obj)
+            ).aggregate(
+                total_karma=Sum("karma"),
+                active_members=Count("id", filter=Q(karma_last_updated_at__gte=six_months_ago)),
+            )
+        return cache[obj.org_id]
+
+    def _recent_karma(self, obj):
+        cache = self.__dict__.setdefault("_recent_karma_cache", {})
+        if obj.org_id not in cache:
+            now = DateTimeUtils.get_current_utc_time()
+            seven_days_ago = now - timedelta(days=7)
+            cache[obj.org_id] = KarmaActivityLog.objects.filter(
+                user_id__in=self._member_ids(obj),
+                created_at__gte=now - timedelta(days=30),
+                appraiser_approved=True,
+            ).aggregate(
+                last_30=Sum("karma"),
+                last_7=Sum("karma", filter=Q(created_at__gte=seven_days_ago)),
+            )
+        return cache[obj.org_id]
+
     def get_lead(self, obj):
-
-        campus_lead = User.objects.filter(
+        # One query for both roles. For each role the first user by id wins,
+        # the same user the two separate .first() lookups returned.
+        titles = [RoleType.CAMPUS_LEAD.value, RoleType.LEAD_ENABLER.value]
+        rows = User.objects.filter(
             user_organization_link_user__org=obj.org,
             user_organization_link_user__org__org_type=OrganizationType.COLLEGE.value,
             user_organization_link_user__verified=True,
-            user_role_link_user__role__title=RoleType.CAMPUS_LEAD.value,
-        ).first()
-        if campus_lead:
-            campus_lead = campus_lead.full_name
-
-        enabler = User.objects.filter(
-            user_organization_link_user__org=obj.org,
-            user_organization_link_user__org__org_type=OrganizationType.COLLEGE.value,
-            user_organization_link_user__verified=True,
-            user_role_link_user__role__title=RoleType.LEAD_ENABLER.value,
-        ).first()
-        if enabler:
-            enabler = enabler.full_name
-
-        return {"campus_lead": campus_lead, "enabler": enabler}
+            user_role_link_user__role__title__in=titles,
+        ).order_by("pk").values_list("user_role_link_user__role__title", "full_name")
+        names = {}
+        for title, full_name in rows:
+            names.setdefault(title, full_name)
+        return {
+            "campus_lead": names.get(RoleType.CAMPUS_LEAD.value),
+            "enabler": names.get(RoleType.LEAD_ENABLER.value),
+        }
 
     def get_campus_level(self, obj):
         campus = College.objects.filter(org=obj.org).first()
@@ -308,82 +348,24 @@ class CampusDetailsSerializer(serializers.ModelSerializer):
 
         return None
 
-   
-
     def get_total_members(self, obj):
         return obj.org.user_organization_link_org.filter(verified=True).values('user').distinct().count()
 
     def get_active_members(self, obj):
-        from db.task import Wallet
-
-        last_month = DateTimeUtils.get_current_utc_time() - timedelta(
-            weeks=26
-        )  # 6months
-        member_user_ids = obj.org.user_organization_link_org.filter(verified=True).values_list("user_id", flat=True).distinct()
-        return Wallet.objects.filter(
-            user_id__in=member_user_ids,
-            karma_last_updated_at__gte=last_month,
-        ).count()
+        return self._wallet_stats(obj)["active_members"]
 
     def get_total_karma(self, obj):
-        from db.task import Wallet
-
-        member_user_ids = obj.org.user_organization_link_org.filter(
-            org__org_type=OrganizationType.COLLEGE.value,
-            verified=True,
-        ).values_list("user_id", flat=True).distinct()
-        return Wallet.objects.filter(
-            user_id__in=member_user_ids
-        ).aggregate(total_karma=Sum("karma"))["total_karma"] or 0
+        return self._wallet_stats(obj)["total_karma"] or 0
 
     def get_rank(self, obj):
-        # (org, user, karma) collapsed via .distinct() so a user with more than
-        # one org-link row to the same college can't inflate that college's
-        # karma total relative to every other college in this ranking.
-        rows = (
-            UserOrganizationLink.objects.filter(
-                org__org_type=OrganizationType.COLLEGE.value,
-                verified=True,
-            )
-            .values("org", "user", "user__wallet_user__karma")
-            .distinct()
-            .order_by("org__created_at")
-        )
+        return get_college_karma_rank(obj.org)
 
-        rank_dict = {}
-        for row in rows:
-            org_id = row["org"]
-            rank_dict[org_id] = rank_dict.get(org_id, 0) + (row["user__wallet_user__karma"] or 0)
-
-        sorted_rank_dict = dict(
-            sorted(rank_dict.items(), key=lambda x: x[1], reverse=True)
-        )
-
-        if obj.org.id in sorted_rank_dict:
-            keys_list = list(sorted_rank_dict.keys())
-            position = keys_list.index(obj.org.id)
-            return position + 1
     def get_karma_last_7_days(self, obj):
-        seven_days_ago = DateTimeUtils.get_current_utc_time() - timedelta(days=7)
-        member_user_ids = obj.org.user_organization_link_org.filter(verified=True).values_list("user_id", flat=True).distinct()
-        return (
-            KarmaActivityLog.objects.filter(
-                user_id__in=member_user_ids,
-                created_at__gte=seven_days_ago,
-                appraiser_approved=True,
-            ).aggregate(total_karma=Sum("karma"))["total_karma"] or 0
-        )
+        return self._recent_karma(obj)["last_7"] or 0
 
     def get_karma_last_30_days(self, obj):
-        thirty_days_ago = DateTimeUtils.get_current_utc_time() - timedelta(days=30)
-        member_user_ids = obj.org.user_organization_link_org.filter(verified=True).values_list("user_id", flat=True).distinct()
-        return (
-            KarmaActivityLog.objects.filter(
-                user_id__in=member_user_ids,
-                created_at__gte=thirty_days_ago,
-                appraiser_approved=True,
-            ).aggregate(total_karma=Sum("karma"))["total_karma"] or 0
-        )
+        return self._recent_karma(obj)["last_30"] or 0
+
     def get_active_ig_count(self, obj):
         return CampusIGChapter.objects.filter(
             org=obj.org,
@@ -396,7 +378,6 @@ class CampusDetailsSerializer(serializers.ModelSerializer):
 
 
 class CampusStudentDetailsSerializer(serializers.Serializer):
-    user_id = serializers.CharField()
     full_name = serializers.SerializerMethodField()
     muid = serializers.CharField()
     karma = serializers.IntegerField()
@@ -405,8 +386,6 @@ class CampusStudentDetailsSerializer(serializers.Serializer):
     # is_active = serializers.CharField()
     join_date = serializers.CharField()
     last_karma_gained = serializers.CharField()
-    email = serializers.CharField()
-    mobile = serializers.CharField()
     graduation_year = serializers.CharField()
     department = serializers.CharField()
     is_alumni = serializers.BooleanField()
@@ -415,9 +394,6 @@ class CampusStudentDetailsSerializer(serializers.Serializer):
 
     class Meta:
         fields = (
-            "user_id",
-            "email",
-            "mobile",
             "full_name",
             "karma",
             "muid",
@@ -455,15 +431,25 @@ class WeeklyKarmaSerializer(serializers.ModelSerializer):
 
         member_user_ids = instance.user_organization_link_org.filter(verified=True).values_list("user_id", flat=True).distinct()
 
-        for date in date_range:
-            karma_logs = KarmaActivityLog.objects.filter(
+        # One grouped query for the whole week instead of one aggregate per day.
+        # The window is expressed as a datetime range (UTC, same as the
+        # created_at__date lookups it replaces) so an index on created_at is usable.
+        window_start = datetime.combine(date_range[-1], time.min, tzinfo=timezone.utc)
+        window_end = datetime.combine(today + timedelta(days=1), time.min, tzinfo=timezone.utc)
+        karma_by_day = dict(
+            KarmaActivityLog.objects.filter(
                 user_id__in=member_user_ids,
-                created_at__date=date,
+                created_at__gte=window_start,
+                created_at__lt=window_end,
                 appraiser_approved=True,
-            ).aggregate(
-                karma=Sum("karma"),
             )
-            response[str(date)] = karma_logs["karma"] or 0
+            .annotate(day=TruncDate("created_at", tzinfo=timezone.utc))
+            .values_list("day")
+            .annotate(karma=Sum("karma"))
+        )
+
+        for date in date_range:
+            response[str(date)] = karma_by_day.get(date) or 0
 
         return response
 
@@ -506,12 +492,20 @@ class UserRoleLinkSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         user_id = self.context.get("user_id")
-        validated_data["created_by_id"] = user_id
-        validated_data["id"] = uuid.uuid4()
-        validated_data["verified"] = True
 
-        user_role_link = UserRoleLink.objects.create(**validated_data)
-        return user_role_link
+        link, created = UserRoleLink.objects.get_or_create(
+            user=validated_data["user"],
+            role=validated_data["role"],
+            defaults={
+                "id": str(uuid.uuid4()),
+                "created_by_id": user_id,
+                "verified": True,
+            }
+        )
+        if not created:
+            from rest_framework.exceptions import ValidationError
+            raise ValidationError("User already has this role.")
+        return link
 
 
 class CampusEventListSerializer(serializers.ModelSerializer):
@@ -560,13 +554,11 @@ class ExecomMemberSerializer(serializers.ModelSerializer):
 
     def get_ig_name(self, obj):
         title = obj.role.title
-        # IG campus lead roles use canonical format: "{ig_code} CampusLead"
-        if title not in (
-            RoleType.CAMPUS_LEAD.value,
-            RoleType.LEAD_ENABLER.value,
-        ) and title.endswith("CampusLead"):
-            ig_name = title.replace("CampusLead", "").strip()
-            return ig_name or None
+        # IG campus lead/co-lead roles use canonical format: "{ig_code} CampusIGLead" / "{ig_code} CampusIGCoLead"
+        for suffix in ("CampusIGLead", "CampusIGCoLead"):
+            if title.endswith(suffix):
+                ig_name = title[: -len(suffix)].strip()
+                return ig_name or None
         return None
 
         
@@ -620,25 +612,32 @@ class CampusIGChapterListSerializer(serializers.ModelSerializer):
     ig_id = serializers.ReadOnlyField(source="ig.id")
     ig_name = serializers.ReadOnlyField(source="ig.name")
     ig_code = serializers.ReadOnlyField(source="ig.code")
-    ig_icon = serializers.ReadOnlyField(source="ig.icon")
-    ig_cover_image = serializers.ReadOnlyField(source="ig.cover_image")
+    ig_cover_media_id = serializers.ReadOnlyField(source="ig.cover_media_id")
+    ig_icon_media_id = serializers.ReadOnlyField(source="ig.icon_media_id")
+    ig_cover_image =serializers.ReadOnlyField(source="ig.cover_image")
     ig_icon_image = serializers.ReadOnlyField(source="ig.icon_image")
     lead_id = serializers.ReadOnlyField(source="lead.id")
     lead_name = serializers.SerializerMethodField()
+    co_lead_id = serializers.ReadOnlyField(source="co_lead.id")
+    co_lead_name = serializers.SerializerMethodField()
     campus_ig_member_count = serializers.SerializerMethodField()
 
     class Meta:
         model = CampusIGChapter
+        list_serializer_class = ig_images_list_serializer("ig")  # one image query per page
         fields = [
             "id",
             "ig_id",
             "ig_name",
             "ig_code",
-            "ig_icon",
+            "ig_cover_media_id",
+            "ig_icon_media_id",
             "ig_cover_image",
             "ig_icon_image",
             "lead_id",
             "lead_name",
+            "co_lead_id",
+            "co_lead_name",
             "description",
             "icon_link",
             "is_active",
@@ -650,14 +649,35 @@ class CampusIGChapterListSerializer(serializers.ModelSerializer):
             return obj.lead.full_name
         return None
 
+    def get_co_lead_name(self, obj):
+        if obj.co_lead:
+            return obj.co_lead.full_name
+        return None
+
+    def _member_counts(self):
+        """{(org_id, ig_id): learners} for every chapter being serialized, built once."""
+        if getattr(self, "_counts", None) is None:
+            instance = self.root.instance
+            chapters = (
+                [instance] if isinstance(instance, CampusIGChapter) else list(instance or [])
+            )
+            rows = UserIgLink.objects.filter(
+                ig_id__in={chapter.ig_id for chapter in chapters},
+                is_active=True,
+                assignment_type=UserIgLink.AssignmentType.LEARNER,
+                user__user_organization_link_user__org_id__in={
+                    chapter.org_id for chapter in chapters
+                },
+                user__user_organization_link_user__verified=True,
+            ).values_list(
+                "user__user_organization_link_user__org_id", "ig_id"
+            ).annotate(member_count=Count("user", distinct=True)) if chapters else []
+            self._counts = {(org_id, ig_id): count for org_id, ig_id, count in rows}
+        return self._counts
+
     def get_campus_ig_member_count(self, obj):
-        return UserIgLink.objects.filter(
-            ig=obj.ig,
-            is_active=True,
-            assignment_type=UserIgLink.AssignmentType.LEARNER,
-            user__user_organization_link_user__org=obj.org,
-            user__user_organization_link_user__verified=True,
-        ).values('user').distinct().count()
+        # One grouped query for the page instead of one COUNT per chapter.
+        return self._member_counts().get((obj.org_id, obj.ig_id), 0)
 
 
 class CampusIGChapterCreateSerializer(serializers.ModelSerializer):
@@ -698,14 +718,18 @@ class CampusIGChapterCreateSerializer(serializers.ModelSerializer):
         with transaction.atomic():
             chapter = CampusIGChapter.objects.create(**validated_data)
 
+            ig_name = chapter.ig.name
+            ig_code = chapter.ig.code
+
+            # Populate the global role directory with this IG's assignable titles
+            # immediately on chapter creation, regardless of whether a lead is set yet.
+            ensure_ig_execom_catalog_entries(ig_code, ig_name, user_id)
+
             if chapter.lead:
                 # assign_ig_campus_lead handles bootstrapping the roles internally
                 assign_ig_campus_lead(chapter, chapter.lead, user_id)
             else:
                 # Ensure IG roles exist in the database
-                ig_name = chapter.ig.name
-                ig_code = chapter.ig.code
-
                 roles_to_ensure = [
                     {
                         "title": ig_name,
@@ -714,6 +738,10 @@ class CampusIGChapterCreateSerializer(serializers.ModelSerializer):
                     {
                         "title": RoleType.IG_CAMPUS_LEAD_ROLE(ig_code),
                         "description": f"{ig_name} Interest Group Campus Lead",
+                    },
+                    {
+                        "title": RoleType.IG_CAMPUS_COLEAD_ROLE(ig_code),
+                        "description": f"{ig_name} Interest Group Campus Co-Lead",
                     },
                     {
                         "title": RoleType.IG_LEAD_ROLE(ig_code),
@@ -847,7 +875,7 @@ class CampusLCMemberSerializer(serializers.ModelSerializer):
         return getattr(obj.user.wallet_user, 'karma', 0) if hasattr(obj.user, 'wallet_user') else 0
         
     def get_level(self, obj):
-        level_link = obj.user.user_lvl_link_user.first()
+        level_link = getattr(obj.user, "user_lvl_link_user", None)
         return level_link.level.name if level_link else None
 
 class CampusIGListSerializer(serializers.ModelSerializer):
@@ -857,6 +885,7 @@ class CampusIGListSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = InterestGroup
+        list_serializer_class = IgImagesListSerializer  # one image query per page, not per IG
         fields = ["id", "name", "code", "campus_member_count", "cover_image", "icon_image"]
 
 class CampusIGMemberSerializer(serializers.ModelSerializer):
@@ -874,7 +903,7 @@ class CampusIGMemberSerializer(serializers.ModelSerializer):
         return getattr(obj.user.wallet_user, 'karma', 0) if hasattr(obj.user, 'wallet_user') else 0
         
     def get_level(self, obj):
-        level_link = obj.user.user_lvl_link_user.first()
+        level_link = getattr(obj.user, "user_lvl_link_user", None)
         return level_link.level.name if level_link else None
 
 

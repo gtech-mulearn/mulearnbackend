@@ -126,6 +126,9 @@ class TaskModifySerializer(serializers.ModelSerializer):
             "bonus_time",
             "event_id",
         )
+        extra_kwargs = {
+            "channel": {"required": False, "allow_null": True},
+        }
 
     def validate_event_id(self, value):
         if not value:
@@ -137,6 +140,27 @@ class TaskModifySerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Invalid event id.")
 
         return value
+
+    def validate(self, attrs):
+        # `event` is a legacy free-text field, separate from the real event
+        # link (`event_id` -> event_fk). Every "tasks for this event" query
+        # reads only event_fk, so a real event's id typed into `event` by
+        # mistake (instead of `event_id`) silently links to nothing. If that
+        # happens, redirect it to the real field instead of failing the
+        # request or leaving the task unlinked.
+        event_text = attrs.get("event")
+        if event_text and not attrs.get("event_fk_id"):
+            try:
+                uuid.UUID(str(event_text))
+            except (ValueError, TypeError):
+                pass
+            else:
+                from db.events import Event
+                if Event.objects.filter(id=event_text).exists():
+                    attrs["event_fk_id"] = event_text
+                    attrs["event"] = None
+
+        return attrs
 
 
 class TaskImportSerializer(serializers.ModelSerializer):
@@ -231,3 +255,59 @@ class TaskTypeCreateUpdateSerializer(serializers.ModelSerializer):
         instance.updated_at = DateTimeUtils.get_current_utc_time()
         instance.save()
         return instance
+
+
+class TaskAdminApprovalSerializer(serializers.ModelSerializer):
+    """Mirrors the response shape AdminTaskApprovalAPI.get returns, including
+    IG cluster metadata, review feedback, and actor audit fields."""
+    id = serializers.CharField()
+    ig = serializers.SerializerMethodField()
+    type = serializers.SerializerMethodField()
+    company_name = serializers.SerializerMethodField()
+    requested_by = serializers.SerializerMethodField()
+    reviewed_by = serializers.SerializerMethodField()
+    created_by = serializers.SerializerMethodField()
+    updated_by = serializers.SerializerMethodField()
+
+    class Meta:
+        model = TaskList
+        fields = [
+            "id", "title", "hashtag", "description", "karma",
+            "approval_status", "rejection_reason",
+            "ig", "type", "company_name",
+            "requested_by", "requested_at",
+            "reviewed_by", "reviewed_at",
+            "created_by", "created_at",
+            "updated_by", "updated_at",
+        ]
+
+    def get_ig(self, obj):
+        if not obj.ig:
+            return None
+        return {
+            "id": str(obj.ig.id),
+            "name": obj.ig.name,
+            "code": obj.ig.code,
+            "category": obj.ig.category,
+        }
+
+    def get_type(self, obj):
+        return {"id": str(obj.type.id), "title": obj.type.title} if obj.type else None
+
+    def get_company_name(self, obj):
+        company_profile = getattr(obj.requested_by, "company_profile", None) if obj.requested_by else None
+        return company_profile.name if company_profile else None
+
+    def get_requested_by(self, obj):
+        if not obj.requested_by:
+            return None
+        return {"id": str(obj.requested_by.id), "full_name": obj.requested_by.full_name}
+
+    def get_reviewed_by(self, obj):
+        return obj.reviewed_by_admin.full_name if obj.reviewed_by_admin_id and obj.reviewed_by_admin else None
+
+    def get_created_by(self, obj):
+        return obj.created_by.full_name if obj.created_by_id and obj.created_by else None
+
+    def get_updated_by(self, obj):
+        return obj.updated_by.full_name if obj.updated_by_id and obj.updated_by else None

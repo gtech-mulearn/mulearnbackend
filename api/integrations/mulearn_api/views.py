@@ -5,6 +5,8 @@ from db.user import User
 from db.task import TaskList, KarmaActivityLog
 from utils.response import CustomResponse
 
+# Not routed since 2026-12-16 (audit H4/M5, P1.6): see urls.py. Without a
+# @public_endpoint label this view needs a login if it is ever routed again.
 class ExternalTaskVerificationAPI(APIView):
     def get(self, request):
         muid = request.query_params.get('muid')

@@ -6,7 +6,7 @@ from db.task import InterestGroup
 from db.user import User, Socials
 
 
-def _resolve_muid_list(muid_list):
+def _resolve_muid_list(muid_list, user_map=None, socials_map=None):
     """
     Given a list like [{"muid": "foo@mulearn"}, ...], fetch each user's
     details (including socials) from the DB and return an enriched list:
@@ -34,17 +34,19 @@ def _resolve_muid_list(muid_list):
     if not muids:
         return muid_list
 
-    # Batch-fetch users
-    user_objs = User.objects.filter(muid__in=muids)
-    user_map = {u.muid: u for u in user_objs}
+    if user_map is None:
+        # Batch-fetch users
+        user_objs = User.objects.filter(muid__in=muids)
+        user_map = {u.muid: u for u in user_objs}
 
-    # Batch-fetch socials keyed by user_id
-    user_ids = [u.id for u in user_objs]
-    socials_qs = Socials.objects.filter(user_id__in=user_ids).values(
-        "user_id", "github", "facebook", "instagram", "linkedin",
-        "dribble", "behance", "stackoverflow", "medium", "hackerrank"
-    )
-    socials_map = {s["user_id"]: s for s in socials_qs}
+    if socials_map is None:
+        # Batch-fetch socials keyed by user_id
+        user_ids = [u.id for u in user_map.values() if u]
+        socials_qs = Socials.objects.filter(user_id__in=user_ids).values(
+            "user_id", "github", "facebook", "instagram", "linkedin",
+            "dribble", "behance", "stackoverflow", "medium", "hackerrank"
+        )
+        socials_map = {s["user_id"]: s for s in socials_qs}
 
     enriched = []
     for item in muid_list:
@@ -88,7 +90,20 @@ def _resolve_muid_list(muid_list):
     return enriched
 
 
-def _resolve_ig_mentors(ig):
+def _mentor_company(application, company_map, get_mentor_company):
+    """get_mentor_company, but read from company_map (built once per page by
+    get_ig_list_context) when the application has no org of its own."""
+    if not application:
+        return None
+    if application.org_id:
+        return application.org.title
+    if company_map is not None and application.user_id in company_map:
+        return company_map[application.user_id]
+    return get_mentor_company(application)
+
+
+def _resolve_ig_mentors(ig, mentor_links=None, mentor_socials_map=None, mentor_profiles_map=None,
+                        applications_map=None, company_map=None):
     """
     Active IG mentors for this IG, read from UserIgLink (authoritative)
     rather than the legacy InterestGroup.mentors JSON column, enriched with
@@ -96,44 +111,62 @@ def _resolve_ig_mentors(ig):
     """
     from db.task import UserIgLink
     from api.dashboard.mentor.dash_mentor_helper import get_mentor_company
-    from db.user import UserMentor
 
-    links = UserIgLink.objects.filter(
-        ig=ig,
-        assignment_type=UserIgLink.AssignmentType.MENTOR,
-        is_active=True,
-    ).select_related("user")
+    if mentor_links is None:
+        links = UserIgLink.objects.filter(
+            ig=ig,
+            assignment_type=UserIgLink.AssignmentType.MENTOR,
+            is_active=True,
+        ).select_related("user")
+    else:
+        links = mentor_links
 
     user_ids = [link.user_id for link in links]
-    socials_qs = Socials.objects.filter(user_id__in=user_ids).values(
-        "user_id", "github", "facebook", "instagram", "linkedin",
-        "dribble", "behance", "stackoverflow", "medium", "hackerrank"
-    )
-    socials_map = {s["user_id"]: s for s in socials_qs}
-    mentor_profiles = {
-        m.user_id: m
-        for m in UserMentor.objects.filter(user_id__in=user_ids).select_related("org")
-    }
+    if mentor_socials_map is None:
+        socials_qs = Socials.objects.filter(user_id__in=user_ids).values(
+            "user_id", "github", "facebook", "instagram", "linkedin",
+            "dribble", "behance", "stackoverflow", "medium", "hackerrank"
+        )
+        mentor_socials_map = {s["user_id"]: s for s in socials_qs}
+
+    # mentor_profiles_map is accepted for older callers but not read: no
+    # output field uses UserMentor (the per-IG lookup that filled it was a
+    # wasted query).
+
+    if applications_map is None:
+        from db.user import MentorApplication
+        applications_map = {
+            a.user_id: a
+            for a in MentorApplication.objects.filter(
+                user_id__in=user_ids,
+                status=MentorApplication.Status.APPROVED,
+            ).select_related("org")
+        }
+    applications = applications_map
 
     mentors = []
     for link in links:
         user = link.user
-        raw_socials = socials_map.get(user.id)
+        raw_socials = mentor_socials_map.get(user.id)
         socials = {
             key: (raw_socials.get(key) if raw_socials else None)
             for key in ["github", "facebook", "instagram", "linkedin",
                         "dribble", "behance", "stackoverflow", "medium", "hackerrank"]
         }
-        mentor_profile = mentor_profiles.get(user.id)
+        application = applications.get(user.id)
         mentors.append({
             "muid": user.muid,
             "full_name": user.full_name,
             "email": user.email,
             "profile_pic": user.profile_pic,
-            "company": get_mentor_company(mentor_profile) if mentor_profile else None,
+            "company": _mentor_company(application, company_map, get_mentor_company),
             "socials": socials,
         })
     return mentors
+
+
+from api.dashboard.ig.impact_project_serializer import ImpactProjectSerializer
+from utils.media_serializers import IgImagesListSerializer
 
 
 class InterestGroupSerializer(serializers.ModelSerializer):
@@ -141,6 +174,8 @@ class InterestGroupSerializer(serializers.ModelSerializer):
     updated_by = serializers.CharField(source="updated_by.full_name")
     created_by = serializers.CharField(source="created_by.full_name")
     members = serializers.SerializerMethodField()
+    cover_media_id = serializers.CharField(read_only=True, allow_null=True)
+    icon_media_id = serializers.CharField(read_only=True, allow_null=True)
     cover_image = serializers.CharField(read_only=True, allow_null=True)
     icon_image = serializers.CharField(read_only=True, allow_null=True)
     category = serializers.ChoiceField(
@@ -148,6 +183,11 @@ class InterestGroupSerializer(serializers.ModelSerializer):
     )
     status = serializers.ChoiceField(
         choices=["active", "inactive", "requested", "cancelled", "rejected"]
+    )
+    impact_projects = ImpactProjectSerializer(
+        source="impact_project_ig",
+        many=True,
+        read_only=True
     )
     media_content_links = serializers.SerializerMethodField()
     is_sponsored = serializers.SerializerMethodField()
@@ -157,6 +197,7 @@ class InterestGroupSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = InterestGroup
+        list_serializer_class = IgImagesListSerializer  # one image query per page, not per IG
         fields = [
             "id",
             "name",
@@ -170,7 +211,8 @@ class InterestGroupSerializer(serializers.ModelSerializer):
             "mentors",
             "thinktank",
             "office_hours",
-            "icon",
+            "icon_media_id",
+            "cover_media_id",
             "icon_image",
             "cover_image",
             "code",
@@ -186,10 +228,17 @@ class InterestGroupSerializer(serializers.ModelSerializer):
             "updated_at",
             "created_by",
             "created_at",
+            "impact_projects",
         ]
 
     def get_members(self, obj):
-        return obj.user_ig_link_ig.all().count()
+        if hasattr(obj, "members"):
+            return obj.members
+        # Not .user_ig_link_ig.all().count(): list views prefetch only the
+        # mentor links into that relation, which would count mentors only.
+        from db.task import UserIgLink
+        from utils.ig_members import ACTIVE_LEARNER_FILTER
+        return UserIgLink.objects.filter(ig_id=obj.id, **ACTIVE_LEARNER_FILTER).count()
 
     def get_media_content_links(self, obj):
         """
@@ -198,10 +247,14 @@ class InterestGroupSerializer(serializers.ModelSerializer):
         Only upcoming and ongoing (today) content is included.
         """
         today = date.today()
-        links = obj.media_content_links.filter(
-            media_content__deleted_at__isnull=True,
-            media_content__date__gte=today,
-        ).select_related("media_content").order_by("media_content__date")
+        if hasattr(obj, "upcoming_media_links"):
+            # Loaded for the whole page by ig_serializer_prefetches().
+            links = obj.upcoming_media_links
+        else:
+            links = obj.media_content_links.filter(
+                media_content__deleted_at__isnull=True,
+                media_content__date__gte=today,
+            ).select_related("media_content").order_by("media_content__date")
 
         return [
             {
@@ -220,7 +273,11 @@ class InterestGroupSerializer(serializers.ModelSerializer):
         """
         Community partners linked to this IG via ig_community_partner_link.
         """
-        links = obj.community_partner_links.select_related("community_partner")
+        if hasattr(obj, "partner_links"):
+            # Loaded for the whole page by ig_serializer_prefetches().
+            links = obj.partner_links
+        else:
+            links = obj.community_partner_links.select_related("community_partner")
         return [
             {
                 "id": link.community_partner.id,
@@ -265,27 +322,57 @@ class InterestGroupSerializer(serializers.ModelSerializer):
                 except Exception:
                     pass  # leave as-is (plain string)
 
+        # Look up maps from context
+        user_map = self.context.get("user_map")
+        socials_map = self.context.get("socials_map")
+        mentor_profiles_map = self.context.get("mentor_profiles_map")
+        mentor_socials_map = self.context.get("mentor_socials_map")
+
         # MUID fields — parse + enrich with user details
         for field in ["leads", "thinktank"]:
             val = data.get(field)
             if isinstance(val, str) and val:
                 try:
                     parsed = json.loads(val)
-                    data[field] = _resolve_muid_list(parsed)
+                    data[field] = _resolve_muid_list(parsed, user_map=user_map, socials_map=socials_map)
                 except Exception:
                     pass  # leave as-is if parsing fails
 
         # 'mentors' is served from UserIgLink (the authoritative IG-permission
         # table), not the legacy InterestGroup.mentors JSON column, so the IG
         # detail page always reflects actual mentor authority.
-        data["mentors"] = _resolve_ig_mentors(instance)
+        from db.task import UserIgLink
+        if hasattr(instance, "_prefetched_objects_cache") and "user_ig_link_ig" in instance._prefetched_objects_cache:
+            mentor_links = [
+                link for link in instance.user_ig_link_ig.all()
+                if link.assignment_type == UserIgLink.AssignmentType.MENTOR and link.is_active
+            ]
+        else:
+            mentor_links = None
 
+        data["mentors"] = _resolve_ig_mentors(
+            instance,
+            mentor_links=mentor_links,
+            mentor_socials_map=mentor_socials_map,
+            mentor_profiles_map=mentor_profiles_map,
+            applications_map=self.context.get("mentor_applications_map"),
+            company_map=self.context.get("mentor_company_map"),
+        )
+
+        return self.apply_privacy(data)
+
+    def apply_privacy(self, data):
+        """Public views pass strip_emails: member emails are PII (BE-7)."""
+        if self.context.get("strip_emails"):
+            for field in ("leads", "mentors", "thinktank"):
+                if field in data:
+                    data[field] = _strip_emails(data[field])
         return data
 
 
 class InterestGroupCreateUpdateSerializer(serializers.ModelSerializer):
-    # icon is no longer settable here — it's uploaded as a file via the
-    # dedicated <pk>/icon-image/ endpoint, same as cover_image.
+    # Images are not model fields: the views take cover_media_id/icon_media_id
+    # out of the request and attach them (dash_ig_view._pop_ig_images).
 
     class Meta:
         model = InterestGroup
@@ -311,9 +398,8 @@ class InterestGroupCreateUpdateSerializer(serializers.ModelSerializer):
 
 class InterestGroupRequestSerializer(serializers.ModelSerializer):
     """Serializer for user-submitted IG creation requests."""
-    # icon is no longer accepted here — it's uploaded as a file via the
-    # dedicated <pk>/icon-image/ endpoint once the IG exists, same as
-    # cover_image.
+    # Images are not model fields: the view takes cover_media_id/icon_media_id
+    # out of the request and attaches them (dash_ig_view._pop_ig_images).
 
     class Meta:
         model = InterestGroup
@@ -352,14 +438,21 @@ class InterestGroupRequestGetSerializer(InterestGroupSerializer):
 
     def get_company_name(self, obj):
         from utils.types import RoleType, OrganizationType
+        # Reads the role and org links the list view prefetches (.values_list()
+        # and .filter() on them ran two new queries per row). The lowest-id
+        # company link wins, as with .filter(...).first().
         if obj.created_by:
-            roles = obj.created_by.user_role_link_user.all().values_list("role__title", flat=True)
+            roles = [link.role.title for link in obj.created_by.user_role_link_user.all()]
             if RoleType.COMPANY.value in roles:
-                company_link = obj.created_by.user_organization_link_user.filter(
-                    org__org_type=OrganizationType.COMPANY.value
-                ).first()
-                if company_link:
-                    return company_link.org.title
+                company_links = sorted(
+                    (
+                        link for link in obj.created_by.user_organization_link_user.all()
+                        if link.org.org_type == OrganizationType.COMPANY.value
+                    ),
+                    key=lambda link: link.pk,
+                )
+                if company_links:
+                    return company_links[0].org.title
         return None
 
 
@@ -382,3 +475,71 @@ class InterestGroupLeadSummarySerializer(serializers.ModelSerializer):
             "updated_by",
             "updated_at",
         ]
+
+
+def _strip_emails(entries):
+    """Drop the 'email' key from each resolved muid/mentor dict.
+    This endpoint is unauthenticated (public/ig/list/), so member emails
+    (PII) must not be exposed — unlike the admin-only InterestGroupSerializer
+    that reuses the same _resolve_muid_list/_resolve_ig_mentors helpers."""
+    if not isinstance(entries, list):
+        return entries
+    for entry in entries:
+        if isinstance(entry, dict):
+            entry.pop("email", None)
+    return entries
+
+
+class PublicInterestGroupSerializer(serializers.ModelSerializer):
+    impact_projects = ImpactProjectSerializer(source="impact_project_ig", many=True, read_only=True)
+
+    class Meta:
+        model = InterestGroup
+        fields = [
+            "id",
+            "name",
+            "leads",
+            "mentors",
+            "thinktank",
+            "impact_projects",
+        ]
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+
+        # Look up maps from context
+        user_map = self.context.get("user_map")
+        socials_map = self.context.get("socials_map")
+        mentor_profiles_map = self.context.get("mentor_profiles_map")
+        mentor_socials_map = self.context.get("mentor_socials_map")
+
+        for field in ["leads", "thinktank"]:
+            val = data.get(field)
+            if isinstance(val, str) and val:
+                try:
+                    parsed = json.loads(val)
+                    data[field] = _strip_emails(
+                        _resolve_muid_list(parsed, user_map=user_map, socials_map=socials_map)
+                    )
+                except Exception:
+                    pass
+
+        from db.task import UserIgLink
+        if hasattr(instance, "_prefetched_objects_cache") and "user_ig_link_ig" in instance._prefetched_objects_cache:
+            mentor_links = [
+                link for link in instance.user_ig_link_ig.all()
+                if link.assignment_type == UserIgLink.AssignmentType.MENTOR and link.is_active
+            ]
+        else:
+            mentor_links = None
+
+        data["mentors"] = _strip_emails(_resolve_ig_mentors(
+            instance,
+            mentor_links=mentor_links,
+            mentor_socials_map=mentor_socials_map,
+            mentor_profiles_map=mentor_profiles_map,
+            applications_map=self.context.get("mentor_applications_map"),
+            company_map=self.context.get("mentor_company_map"),
+        ))
+
+        return data

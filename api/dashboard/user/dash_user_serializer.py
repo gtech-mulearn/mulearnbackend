@@ -8,8 +8,10 @@ from rest_framework import serializers
 from db.company import Company
 from db.organization import Department, Organization, UserOrganizationLink
 from db.task import UserIgLink
-from db.user import Role, User, UserDomains, UserMentor, UserRoleLink
-from utils.permission import JWTUtils
+from db.user import Role, User, UserDomains, UserMentor, UserRoleLink, UserSettings
+from utils.ig_limits import DEFAULT_MAX_INTEREST_GROUPS, get_max_interest_groups
+from utils.ig_members import invalidate_ig_list_cache
+from utils.permission import JWTUtils, invalidate_verified_roles
 from utils.types import OrganizationType, RoleType
 from utils.utils import DateTimeUtils, check_alumni_status
 from db.user import DynamicRole, DynamicUser
@@ -45,6 +47,7 @@ class UserSerializer(serializers.ModelSerializer):
     user_domains = serializers.SerializerMethodField()
     user_endgoals = serializers.SerializerMethodField()
     company = serializers.SerializerMethodField()
+    preferred_mentor_tier = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -65,17 +68,30 @@ class UserSerializer(serializers.ModelSerializer):
             "interested_in_work",
             "interested_in_gig_work",
             "company",
+            "preferred_mentor_tier",
         ]
+
+    def get_preferred_mentor_tier(self, obj):
+        # The mentor type picked at signup (IG_MENTOR / COMPANY_MENTOR), or
+        # None. A preference only: the tiers the user holds are in
+        # mentor_application. Older accounts may have no settings row.
+        try:
+            return obj.user_settings_user.preferred_mentor_tier
+        except UserSettings.DoesNotExist:
+            return None
 
     # def get_interest_selected(self, obj):
     #     if not UserInterests.objects.filter(user=obj).exists():
     #         return "Please select your interests"
     #     return None
+    # Read the rows the view prefetched. Calling .values_list() on the related
+    # manager builds a new query and throws the prefetch away, so each of these
+    # used to cost one extra query on top of the wasted prefetch.
     def get_user_domains(self, obj):
-        return obj.user_domains.values_list("domain_name", flat=True)
+        return [domain.domain_name for domain in obj.user_domains.all()]
 
     def get_user_endgoals(self, obj):
-        return obj.user_endgoals.values_list("endgoal_name", flat=True)
+        return [endgoal.endgoal_name for endgoal in obj.user_endgoals.all()]
 
     def get_roles(self, obj):
         return [
@@ -84,16 +100,18 @@ class UserSerializer(serializers.ModelSerializer):
         ]
 
     def get_dynamic_type(self, obj):
-        dynamic_types = {
-            dynamic_role.type
-            for dynamic_role in DynamicRole.objects.filter(
-                role__title__in=self.get_roles(obj)
-            )
-        }.union(
-            {dynamic_user.type for dynamic_user in DynamicUser.objects.filter(user=obj)}
-        )
+        # Built from one cached {type: access lists} map (invalidated on every
+        # dynamic-management write) instead of two queries per call. Covers
+        # every type stored in the tables, exactly like the old queries did.
+        from utils.permission import get_all_dynamic_access
 
-        return sorted(dynamic_type for dynamic_type in dynamic_types if dynamic_type is not None)
+        roles = set(self.get_roles(obj))
+        return sorted(
+            dynamic_type
+            for dynamic_type, access in get_all_dynamic_access().items()
+            if dynamic_type is not None
+            and (roles.intersection(access["roles"]) or obj.id in access["users"])
+        )
 
     def get_company(self, obj):
         roles = self.get_roles(obj)
@@ -223,11 +241,15 @@ class UserDetailsSerializer(serializers.ModelSerializer):
                 ]
                 existing_ig.delete()
                 UserIgLink.objects.bulk_create(new_ig)
+                # bulk_create sends no post_save: refresh the cached IG lists.
+                invalidate_ig_list_cache()
 
             return super().update(instance, validated_data)
 
     def get_organizations(self, user):
-        organization_links = user.user_organization_link_user.select_related("org")
+        organization_links = user.user_organization_link_user.select_related(
+            "org__district__zone__state__country", "department"
+        )
         if not organization_links.exists():
             return None
 
@@ -289,6 +311,7 @@ class UserVerificationSerializer(serializers.ModelSerializer):
             "gender",
             "dob",
             "joined",
+            "created_at",
             "district",
             "state",
             "country",
@@ -353,18 +376,25 @@ class UserVerificationSerializer(serializers.ModelSerializer):
             # UserMentor is now a OneToOneField — the reverse accessor is a
             # single object (or raises DoesNotExist), not a related manager.
             try:
-                mentor = obj.user.user_mentor_user
+                mentor = obj.user.mentor_profile
             except Exception:
                 mentor = None
             if mentor:
                 from api.dashboard.mentor.dash_mentor_helper import get_mentor_scopes
+                from db.user import MentorApplication
+
                 scopes = get_mentor_scopes(obj.user_id)
+                # "reason" lives on MentorApplication, not UserMentor — pull it
+                # from the user's most recent application.
+                latest_application = MentorApplication.objects.filter(
+                    user_id=obj.user_id
+                ).order_by('-created_at').first()
                 return {
                     "type": "mentor",
                     "tiers": sorted({scope_type for scope_type, _ in scopes}),
                     "about": mentor.about,
                     "expertise": mentor.expertise,
-                    "reason": mentor.reason,
+                    "reason": latest_application.reason if latest_application else None,
                     "hours_available": mentor.hours,
                     "is_active": mentor.is_active,
                 }
@@ -437,11 +467,31 @@ class UserDetailsEditSerializer(serializers.ModelSerializer):
         ]
 
     def validate_interest_groups(self, interest_group_ids):
-        if len(interest_group_ids) > 3:
+        # Limit depends on the edited user's level (3, or 6 from level 5).
+        max_igs = (
+            get_max_interest_groups(self.instance.id)
+            if self.instance
+            else DEFAULT_MAX_INTEREST_GROUPS
+        )
+        if len(interest_group_ids) > max_igs:
             raise serializers.ValidationError(
-                "Cannot select more than 3 interest groups"
+                f"Cannot select more than {max_igs} interest groups"
             )
         return interest_group_ids
+
+    def validate_roles(self, role_ids):
+        # Intern and Intern Lead need a team and a tenure, which this form can't
+        # give, so it may keep or remove them but not add them.
+        if self.instance:
+            held = set(self.instance.user_role_link_user.values_list("role_id", flat=True))
+            added = set(map(str, role_ids)) - set(map(str, held))
+            if added and Role.objects.filter(
+                id__in=added, title__in=[RoleType.INTERN.value, RoleType.INTERN_LEAD.value]
+            ).exists():
+                raise serializers.ValidationError(
+                    "Intern and Intern Lead can't be added here. Use roles/user-role/ with a team and dates."
+                )
+        return role_ids
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
@@ -524,6 +574,11 @@ class UserDetailsEditSerializer(serializers.ModelSerializer):
                 )
 
             if isinstance(role_ids := validated_data.pop("roles", None), list):
+                intern_titles = [RoleType.INTERN.value, RoleType.INTERN_LEAD.value]
+                held_before = set(
+                    instance.user_role_link_user.filter(role__title__in=intern_titles)
+                    .values_list("role__title", flat=True)
+                )
                 instance.user_role_link_user.all().delete()
                 UserRoleLink.objects.bulk_create(
                     [
@@ -537,6 +592,9 @@ class UserDetailsEditSerializer(serializers.ModelSerializer):
                         for role_id in role_ids
                     ]
                 )
+                # bulk_create sends no signals: clear the user's cached roles.
+                invalidate_verified_roles(instance.id)
+                self._sync_intern_membership(instance, admin, held_before)
 
             if isinstance(
                 interest_group_ids := validated_data.pop("interest_groups", None), list
@@ -553,8 +611,30 @@ class UserDetailsEditSerializer(serializers.ModelSerializer):
                         for ig in interest_group_ids
                     ]
                 )
+                # bulk_create sends no post_save: refresh the cached IG lists.
+                invalidate_ig_list_cache()
 
             return super().update(instance, validated_data)
+
+    @staticmethod
+    def _sync_intern_membership(instance, admin, held_before):
+        """
+        Roles replaced here must move the intern's team membership too: losing Intern
+        ends it (like deactivating), losing only Intern Lead is recorded as a demotion.
+        Call inside the update transaction, after the new roles are written.
+        """
+        from utils.intern_permissions import deactivate_members, record_lead_removed
+        from utils.types import InternActorRole
+
+        held_now = set(
+            instance.user_role_link_user.filter(
+                role__title__in=[RoleType.INTERN.value, RoleType.INTERN_LEAD.value]
+            ).values_list("role__title", flat=True)
+        )
+        if RoleType.INTERN.value in held_before - held_now:
+            deactivate_members([instance.id], admin.id, role=InternActorRole.ADMIN.value)
+        elif RoleType.INTERN_LEAD.value in held_before - held_now:
+            record_lead_removed([instance.id], admin.id, role=InternActorRole.ADMIN.value)
 
 
 class UserOrgLinkSerializer(serializers.Serializer):
@@ -701,11 +781,11 @@ class UserBasicDetailsSerializer(serializers.ModelSerializer):
         )
 
     def get_organizations(self, obj):
-        org_links = (
-            obj.user_organization_link_user.all()
-            .select_related("org")
-            .only("org__id", "org__title", "org__code", "org__org_type")
-        )
+        # Use .all() so Django resolves results from _prefetched_objects_cache (the
+        # view's Prefetch already carries select_related("org").only(...)). Chaining
+        # .select_related()/.only() here would clone the queryset and bypass the
+        # cache, issuing a new SQL query per user (N+1).
+        org_links = obj.user_organization_link_user.all()
         data = []
         for org_link in org_links:
             data.append(
@@ -719,10 +799,49 @@ class UserBasicDetailsSerializer(serializers.ModelSerializer):
         return data
 
     def get_interest_groups(self, obj):
-        ig_links = (
-            obj.user_ig_link_user.all().select_related("ig").only("ig__id", "ig__name")
-        )
+        # Same _prefetched_objects_cache reasoning as get_organizations above.
+        ig_links = obj.user_ig_link_user.all()
         data = []
         for ig_link in ig_links:
             data.append({"id": ig_link.ig.id, "name": ig_link.ig.name})
         return data
+
+
+class UnverifiedOrgLinkUsersSerializer(serializers.ModelSerializer):
+    """Serializer for users whose UserOrganizationLink.verified is False.
+
+    The model is UserOrganizationLink so we can surface both the user fields
+    and the specific unverified link details in one flat response.
+    """
+
+    user_id = serializers.ReadOnlyField(source="user.id")
+    full_name = serializers.ReadOnlyField(source="user.full_name")
+    muid = serializers.ReadOnlyField(source="user.muid")
+    email = serializers.ReadOnlyField(source="user.email")
+    mobile = serializers.ReadOnlyField(source="user.mobile")
+    joined = serializers.ReadOnlyField(source="user.created_at")
+
+    org_id = serializers.ReadOnlyField(source="org.id")
+    org_title = serializers.ReadOnlyField(source="org.title")
+    org_type = serializers.ReadOnlyField(source="org.org_type")
+    graduation_year = serializers.ReadOnlyField()
+    is_alumni = serializers.ReadOnlyField()
+    link_created_at = serializers.ReadOnlyField(source="created_at")
+
+    class Meta:
+        model = UserOrganizationLink
+        fields = [
+            "id",
+            "user_id",
+            "full_name",
+            "muid",
+            "email",
+            "mobile",
+            "joined",
+            "org_id",
+            "org_title",
+            "org_type",
+            "graduation_year",
+            "is_alumni",
+            "link_created_at",
+        ]

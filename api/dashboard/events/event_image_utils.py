@@ -16,6 +16,8 @@ from decouple import config
 from django.conf import settings
 from PIL import Image
 
+from utils.exception import hidden_error
+
 MAX_BYTES = 5 * 1024 * 1024
 ALLOWED_EXT = frozenset({'png', 'jpg', 'jpeg', 'gif', 'webp'})
 FETCH_TIMEOUT = 15
@@ -187,8 +189,12 @@ def fetch_event_image_from_url(url: str, subdir: str) -> tuple[str | None, str |
                 allow_redirects=False,
                 headers={'User-Agent': 'mulearnbackend-event-image/1.0'},
             )
-        except requests.RequestException as exc:
-            return None, f'Failed to download image: {exc}'
+        except requests.RequestException:
+            # The caller sees a fixed message; the details (timeout, DNS, TLS)
+            # are logged for troubleshooting.
+            return None, hidden_error(
+                "event_image_fetch", 'Failed to download image: connection error'
+            )
 
         if resp.status_code in (301, 302, 303, 307, 308):
             loc = resp.headers.get('Location')
@@ -256,6 +262,26 @@ def delete_stale_event_media(old_path: str | None, new_path: str | None) -> None
             pass
 
 
+def delete_event_media_paths(paths) -> None:
+    """Remove files this request wrote to disk that never ended up committed.
+
+    save_uploaded_event_image / fetch_event_image_from_url write to
+    MEDIA_ROOT before the caller has validated the rest of the payload or
+    saved the row, so a failure anywhere after that point (validation, a
+    permission check, a rolled-back transaction) must not leave the file
+    behind with nothing in the DB pointing at it.
+    """
+    for path in paths:
+        if not path or not path.startswith('events/'):
+            continue
+        full = os.path.join(settings.MEDIA_ROOT, path.replace('/', os.sep))
+        if os.path.isfile(full):
+            try:
+                os.remove(full)
+            except OSError:
+                pass
+
+
 def resolve_event_image_url(value: str | None, request=None) -> str | None:
     """
     Build an absolute URL for API responses.
@@ -290,12 +316,20 @@ def _querydict_to_plain_dict(data) -> dict:
     return out
 
 
-def merge_event_write_payload(request, *, partial: bool, event=None) -> tuple[dict | None, str | None]:
+def merge_event_write_payload(request, *, partial: bool, event=None) -> tuple[dict | None, list[str], str | None]:
     """
     Merge multipart/JSON body with resolved cover_image / banner_image paths.
-    Returns (payload_dict, error_message).
+    Returns (payload_dict, new_media_paths, error_message).
+
+    `new_media_paths` lists any cover_image/banner_image paths this call
+    wrote to disk (upload or remote fetch) — as opposed to a path merely
+    passed through unchanged. If the caller doesn't end up committing this
+    payload (validation fails, a permission check rejects it, the save
+    rolls back), it must pass these to delete_event_media_paths() so the
+    file doesn't orphan under MEDIA_ROOT with nothing in the DB pointing at it.
     """
     payload = _querydict_to_plain_dict(request.data)
+    new_media_paths: list[str] = []
 
     if 'tags' in payload and isinstance(payload['tags'], str):
         raw_tags = payload['tags'].strip()
@@ -305,7 +339,7 @@ def merge_event_write_payload(request, *, partial: bool, event=None) -> tuple[di
             try:
                 payload['tags'] = json.loads(raw_tags)
             except json.JSONDecodeError:
-                return None, 'Invalid JSON for tags'
+                return None, new_media_paths, 'Invalid JSON for tags'
 
     for field, subdir in (
         ('cover_image', 'covers'),
@@ -315,8 +349,9 @@ def merge_event_write_payload(request, *, partial: bool, event=None) -> tuple[di
         if upload:
             rel, err = save_uploaded_event_image(upload, subdir)
             if err:
-                return None, err
+                return None, new_media_paths, err
             payload[field] = rel
+            new_media_paths.append(rel)
             continue
 
         if partial:
@@ -351,9 +386,10 @@ def merge_event_write_payload(request, *, partial: bool, event=None) -> tuple[di
         if raw.lower().startswith(('http://', 'https://')):
             rel, err = fetch_event_image_from_url(raw, subdir)
             if err:
-                return None, err
+                return None, new_media_paths, err
             payload[field] = rel
+            new_media_paths.append(rel)
         else:
             payload[field] = raw
 
-    return payload, None
+    return payload, new_media_paths, None

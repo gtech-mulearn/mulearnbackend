@@ -2,8 +2,11 @@
 Shared serializers for the Events system.
 All view modules import from this file.
 """
+import re
 import uuid
+from urllib.parse import urlparse
 
+from django.utils import timezone
 from django.utils.text import slugify
 from rest_framework import serializers
 
@@ -27,12 +30,36 @@ class MinimalUserSerializer(serializers.ModelSerializer):
 
 
 class MinimalIGSerializer(serializers.ModelSerializer):
+    cover_media_id = serializers.ReadOnlyField()
+    icon_media_id = serializers.ReadOnlyField()
     cover_image = serializers.ReadOnlyField()
     icon_image = serializers.ReadOnlyField()
 
     class Meta:
         model = InterestGroup
-        fields = ['id', 'name', 'icon', 'cover_image', 'icon_image']
+        fields = ['id', 'name', 'cover_media_id', 'icon_media_id', 'cover_image', 'icon_image']
+
+
+class IGImagesListSerializer(serializers.ListSerializer):
+    """
+    many=True: load the cover/icon images of every item's IG in one go before
+    serializing, instead of two queries per IG. The child serializer names the
+    IG field with `ig_field` (e.g. "organiser_ig", "ig").
+    """
+
+    def to_representation(self, data):
+        items = list(data.all() if hasattr(data, 'all') else data)
+        field = self.child.ig_field
+        InterestGroup.prefetch_images([
+            getattr(item, field) for item in items if getattr(item, f'{field}_id', None)
+        ])
+        return super().to_representation(items)
+
+
+def _prefetch_ig_map_images(igs_map, ig):
+    """First IG read from igs_map: load images for the whole map at once."""
+    if ig is not None and getattr(ig, '_media', None) is None:
+        InterestGroup.prefetch_images(list(igs_map.values()))
 
 
 class MinimalCampusSerializer(serializers.ModelSerializer):
@@ -114,6 +141,7 @@ class EventCollaboratorSerializer(serializers.ModelSerializer):
             if obj.entity_type == EventConnection.EntityType.COLLAB_IG:
                 if igs_map is not None:
                     ig = igs_map.get(str(obj.entity_id))
+                    _prefetch_ig_map_images(igs_map, ig)
                 else:
                     ig = InterestGroup.objects.filter(id=obj.entity_id).first()
                 return MinimalIGSerializer(ig).data if ig else None
@@ -183,9 +211,11 @@ class EventCoOwnerSerializer(serializers.ModelSerializer):
 
 class LinkedTaskSerializer(serializers.ModelSerializer):
     ig = MinimalIGSerializer(read_only=True)
+    ig_field = 'ig'
 
     class Meta:
         model = TaskList
+        list_serializer_class = IGImagesListSerializer
         fields = [
             'id', 'title', 'description', 'hashtag',
             'karma', 'bonus_time', 'bonus_karma', 'active', 'ig',
@@ -204,9 +234,11 @@ class EventTaskSerializer(serializers.ModelSerializer):
     channel = serializers.CharField(source='channel.name', default=None)
     org = serializers.CharField(source='org.title', default=None)
     created_by = MinimalUserSerializer(read_only=True)
+    ig_field = 'ig'
 
     class Meta:
         model = TaskList
+        list_serializer_class = IGImagesListSerializer
         fields = [
             'id', 'hashtag', 'title', 'description', 'karma',
             'approval_status', 'active', 'type', 'ig', 'level',
@@ -259,9 +291,11 @@ class EventListItemSerializer(serializers.ModelSerializer):
     cover_image = serializers.SerializerMethodField()
     category_name = serializers.CharField(source='category.name', allow_null=True, read_only=True)
     category_id   = serializers.CharField(source='category.id',   allow_null=True, read_only=True)
+    ig_field = 'organiser_ig'
 
     class Meta:
         model = Event
+        list_serializer_class = IGImagesListSerializer
         fields = [
             'id', 'title', 'slug', 'cover_image',
             'status', 'scope', 'event_scope', 'event_type', 'start_datetime', 'end_datetime',
@@ -283,6 +317,24 @@ class EventListItemSerializer(serializers.ModelSerializer):
             return 'interested' if obj.viewer_interested else 'none'
         exists = EventInterest.objects.filter(event=obj, user_id=user_id).exists()
         return 'interested' if exists else 'none'
+
+
+class PublicEventListItemSerializer(EventListItemSerializer):
+    """List item for fully anonymous callers (/api/v1/public/events/ and
+    /featured/). Same rule as PublicEventDetailSerializer: the online link is
+    only shown when an anonymous viewer could register, i.e. a global event
+    with no karma gate."""
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if not public_viewer_can_access(instance) and isinstance(data.get('venue'), dict):
+            data['venue']['venue_online_link'] = None
+        return data
+
+
+def public_viewer_can_access(event):
+    """What an anonymous viewer may see of an event's joining details."""
+    return event.scope == Event.Scope.GLOBAL and not event.min_karma
 
 
 class EventCalendarItemSerializer(serializers.ModelSerializer):
@@ -385,7 +437,9 @@ class EventDetailSerializer(serializers.ModelSerializer):
     def get_linked_tasks(self, obj):
         # Use event_fk_id (raw UUID) to avoid Django's FK type-check
         # which rejects a new `Event` object where old `Events` is expected.
-        tasks = TaskList.objects.filter(event_fk_id=obj.id)
+        # prefetch the IG (one query) instead of one per task; prefetch, not
+        # select_related, so the unordered task query and its order stay as is.
+        tasks = TaskList.objects.filter(event_fk_id=obj.id).prefetch_related('ig')
         return LinkedTaskSerializer(tasks, many=True).data
 
     def _get_viewer_info(self, obj):
@@ -438,9 +492,81 @@ class EventDetailSerializer(serializers.ModelSerializer):
         return None
 
 
+class PublicEventDetailSerializer(EventDetailSerializer):
+    """
+    Detail serializer for fully anonymous callers (GET /api/v1/public/events/<id>/).
+
+    Drops ``created_by``/``updated_by``/``co_owners`` from EventDetailSerializer —
+    those expose internal user PII (id, full_name, muid, profile_pic) that has
+    always required a valid JWT to reach via the dashboard EventDetailAPI.
+    """
+
+    class Meta(EventDetailSerializer.Meta):
+        fields = [
+            f for f in EventDetailSerializer.Meta.fields
+            if f not in ('created_by', 'updated_by', 'co_owners')
+        ]
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if not data.get('viewer_can_access_registration'):
+            data['registration_url'] = None
+            if isinstance(data.get('venue'), dict):
+                data['venue']['venue_online_link'] = None
+        return data
+
+
 # ─────────────────────────────────────────────────────────────
 # EVENT WRITE  (create / update input)
 # ─────────────────────────────────────────────────────────────
+
+# http(s) only, followed by the '//' of a hierarchical URL. The '//' matters:
+# without it 'localhost:3000/x' would read as scheme 'localhost' and be waved
+# through as complete when it is not. Restricted to http/https rather than
+# any RFC 3986 scheme -- these values get rendered back as clickable links,
+# so accepting e.g. 'javascript://' would let a stored value execute script
+# in a client that renders it as an href.
+_URL_SCHEME_RE = re.compile(r'^https?://', re.IGNORECASE)
+
+
+def _require_full_url(value, example):
+    """Reject a link that is missing its scheme.
+
+    'mulearn.org/register' is the common slip: it stores fine, then renders
+    as a path relative to whatever page shows it, so the link is silently
+    dead. The value is returned untouched — the message says what to fix
+    rather than rewriting what someone typed.
+    """
+    if not value:
+        return value
+
+    candidate = value.strip()
+    if not _URL_SCHEME_RE.match(candidate) or not urlparse(candidate).netloc:
+        raise serializers.ValidationError(
+            f'Enter a full link starting with https:// (e.g. {example}).'
+        )
+    return value
+
+
+# Any RFC 3986 scheme prefix, not just http(s) -- used only to tell "no scheme
+# at all" apart from "an actual (possibly unsafe) scheme" below.
+_ANY_SCHEME_RE = re.compile(r'^[a-zA-Z][a-zA-Z0-9+.-]*://')
+
+
+def _is_grandfatherable(value):
+    """Whether an unchanged stored value may skip re-validation.
+
+    Only a legacy value with *no* scheme at all (e.g. 'mulearn.org/register',
+    saved before this field was validated) is exempt -- it's inert, just a
+    dead link. A value that carries an actual non-http(s) scheme (e.g. a
+    stored 'javascript://...') must never be grandfathered: leaving it alone
+    because it "didn't change" is exactly how a stored-XSS link would survive
+    every future edit indefinitely.
+    """
+    if not value:
+        return True
+    return not _ANY_SCHEME_RE.match(value.strip())
+
 
 class EventWriteSerializer(serializers.ModelSerializer):
     """Input serializer for POST /manage/ and PUT/PATCH /manage/<id>/."""
@@ -487,23 +613,29 @@ class EventWriteSerializer(serializers.ModelSerializer):
             'event_type': {'required': False},
         }
 
+    def validate_registration_url(self, value):
+        # A full PUT (or a PATCH that resends the whole form) re-submits
+        # fields the user never touched. Grandfather in a value that's
+        # unchanged from what's already stored, so pre-existing bad data
+        # doesn't block an edit to something unrelated -- only a value the
+        # user is actually setting gets held to the stricter format. See
+        # _is_grandfatherable: this never applies to a stored unsafe scheme.
+        if self.instance and value == self.instance.registration_url and _is_grandfatherable(value):
+            return value
+        return _require_full_url(value, 'https://mulearn.org/register')
+
+    def validate_venue_online_link(self, value):
+        if self.instance and value == self.instance.venue_online_link and _is_grandfatherable(value):
+            return value
+        return _require_full_url(value, 'https://meet.google.com/abc-defg-hij')
+
     def validate_venue_maps_url(self, value):
         """Ensure venue_maps_url is a valid Google Maps URL when provided."""
-        import re
-        from urllib.parse import urlparse
-
         if not value:
             return value
 
-        # Basic URL structure check
-        try:
-            parsed = urlparse(value)
-            if not parsed.scheme or not parsed.netloc:
-                raise serializers.ValidationError(
-                    'Enter a valid URL (e.g. https://maps.google.com/...).'
-                )
-        except Exception:
-            raise serializers.ValidationError('Enter a valid URL.')
+        _require_full_url(value, 'https://maps.google.com/...')
+        parsed = urlparse(value.strip())
 
         # Only accept recognised Google Maps hostnames
         # Allowed patterns:
@@ -711,6 +843,23 @@ class EventLogSerializer(serializers.ModelSerializer):
 def get_live_events():
     """Base queryset: non-deleted events."""
     return Event.objects.filter(deleted_at__isnull=True)
+
+
+def get_active_events():
+    """
+    Non-deleted events that are published/ongoing AND haven't ended yet.
+
+    Use this — not get_live_events() plus a hand-written status/end_datetime
+    filter — for any "browse events" feed. The daily status-transition cron
+    (mu_celery/event_cron.py) only flips ONGOING -> COMPLETED once a day, so
+    `status` alone can lag up to ~24h behind an event's real end time; every
+    feed that should never show an ended event needs the live end_datetime
+    check too, not just the status filter.
+    """
+    return get_live_events().filter(
+        status__in=[Event.Status.PUBLISHED, Event.Status.ONGOING],
+        end_datetime__gte=timezone.now(),
+    )
 
 
 def can_manage_event(user_id, event):

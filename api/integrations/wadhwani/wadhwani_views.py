@@ -2,6 +2,7 @@ import json
 import requests
 
 from utils.response import CustomResponse
+from utils.utils import external_json_request
 from utils.permission import JWTUtils
 from db.user import User
 
@@ -9,8 +10,13 @@ from rest_framework.views import APIView
 from django.conf import settings
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiResponse
 from rest_framework import serializers as s
+from utils.public_endpoint import public_endpoint
 
 
+@public_endpoint(
+    reason="Wadhwani integration",
+    review="H8: returns a Wadhwani access token to anyone (P0.11, parked)",
+)
 class WadhwaniAuthToken(APIView):
     @extend_schema(tags=['Integrations - Wadhwani'], description="Create Wadhwani Auth Token.",
         responses={200: inline_serializer(
@@ -32,7 +38,9 @@ class WadhwaniAuthToken(APIView):
             "client_secret": settings.WADHWANI_CLIENT_SECRET,
         }
         headers = {"Content-Type": "application/x-www-form-urlencoded"}
-        response = requests.post(url, data=data, headers=headers)
+        response, failure = external_json_request("post", url, "Wadhwani", data=data, headers=headers)
+        if failure:
+            return failure
 
         if response.json().get("error", None):
             return CustomResponse(
@@ -87,7 +95,9 @@ class WadhwaniUserLogin(APIView):
                 "courseRootId": course_root_id,
             }
         )
-        response = requests.post(url, headers=headers, data=data)
+        response, failure = external_json_request("post", url, "Wadhwani", headers=headers, data=data)
+        if failure:
+            return failure
 
         if response.json().get("status", None) == "ERROR":
             return CustomResponse(
@@ -100,6 +110,10 @@ class WadhwaniUserLogin(APIView):
         return CustomResponse(response=response.json()).get_success_response()
 
 
+@public_endpoint(
+    reason="Wadhwani integration: course details with the caller's Wadhwani token",
+    review="H8: partner proxy using muLearn's key with no login (P0.11, parked)",
+)
 class WadhwaniCourseDetails(APIView):
     @extend_schema(tags=['Integrations - Wadhwani'], description="Create Wadhwani Course Details.",
         responses={200: inline_serializer(
@@ -130,7 +144,9 @@ class WadhwaniCourseDetails(APIView):
             ).get_failure_response()
 
         headers = {"Authorization": token}
-        response = requests.get(url, headers=headers)
+        response, failure = external_json_request("get", url, "Wadhwani", headers=headers)
+        if failure:
+            return failure
 
         if response.json().get("status", None) == "ERROR":
             return CustomResponse(
@@ -171,7 +187,9 @@ class WadhwaniCourseEnrollStatus(APIView):
             ).get_failure_response()
 
         headers = {"Authorization": token}
-        response = requests.get(url, params={"username": user.email}, headers=headers)
+        response, failure = external_json_request("get", url, "Wadhwani", params={"username": user.email}, headers=headers)
+        if failure:
+            return failure
 
         if response.json().get("status", None) == "ERROR":
             return CustomResponse(
@@ -221,7 +239,9 @@ class WadhwaniCourseQuizData(APIView):
             settings.WADHWANI_BASE_URL
             + f"/api/v1/courseservice/oauth/course/{course_id}/reports/quiz/student/{user.email}"
         )
-        response = requests.get(url, headers=headers)
+        response, failure = external_json_request("get", url, "Wadhwani", headers=headers)
+        if failure:
+            return failure
 
         if response.json().get("status", None) == "ERROR":
             return CustomResponse(

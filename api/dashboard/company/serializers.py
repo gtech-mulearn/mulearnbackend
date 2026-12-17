@@ -19,6 +19,21 @@ def generate_unique_code():
         if not Organization.objects.filter(code=code).exists():
             return code
 
+def normalize_json_array(value):
+    """
+    Coerce a JSONField value into a list for API output.
+
+    Some existing rows predate strict array validation on perks/testimonials/
+    gallery and hold a bare string (or null) instead of a list — this keeps
+    the response contract (always an array) stable regardless of what's
+    stored, without needing a data migration.
+    """
+    if isinstance(value, list):
+        return value
+    if value in (None, ""):
+        return []
+    return [value]
+
 class CompanyRegisterSerializer(serializers.ModelSerializer):
     district_id = serializers.PrimaryKeyRelatedField(queryset=District.objects.all(), required=False, allow_null=True, source="district")
     state_id = serializers.PrimaryKeyRelatedField(queryset=State.objects.all(), required=False, allow_null=True, source="state")
@@ -68,13 +83,28 @@ class CompanyRegisterSerializer(serializers.ModelSerializer):
         return value
 
     def validate_perks(self, value):
-        if value and len(value) > 2000:
-            raise serializers.ValidationError("Perks must not exceed 2000 characters.")
+        if value in (None, ""):
+            return []
+        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+            raise serializers.ValidationError("Perks must be a list of strings.")
+        if len(value) > 2000:
+            raise serializers.ValidationError("Perks must not exceed 2000 entries.")
         return value
 
     def validate_testimonials(self, value):
-        if value and len(value) > 3000:
-            raise serializers.ValidationError("Testimonials must not exceed 3000 characters.")
+        if value in (None, ""):
+            return []
+        if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+            raise serializers.ValidationError("Testimonials must be a list of testimonial objects.")
+        if len(value) > 3000:
+            raise serializers.ValidationError("Testimonials must not exceed 3000 entries.")
+        return value
+
+    def validate_gallery(self, value):
+        if value in (None, ""):
+            return []
+        if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+            raise serializers.ValidationError("Gallery must be a list of gallery item objects.")
         return value
 
     def validate_short_pitch(self, value):
@@ -170,13 +200,28 @@ class CompanyUpdateSerializer(serializers.ModelSerializer):
         return value
 
     def validate_perks(self, value):
-        if value and len(value) > 2000:
-            raise serializers.ValidationError("Perks must not exceed 2000 characters.")
+        if value in (None, ""):
+            return []
+        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+            raise serializers.ValidationError("Perks must be a list of strings.")
+        if len(value) > 2000:
+            raise serializers.ValidationError("Perks must not exceed 2000 entries.")
         return value
 
     def validate_testimonials(self, value):
-        if value and len(value) > 3000:
-            raise serializers.ValidationError("Testimonials must not exceed 3000 characters.")
+        if value in (None, ""):
+            return []
+        if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+            raise serializers.ValidationError("Testimonials must be a list of testimonial objects.")
+        if len(value) > 3000:
+            raise serializers.ValidationError("Testimonials must not exceed 3000 entries.")
+        return value
+
+    def validate_gallery(self, value):
+        if value in (None, ""):
+            return []
+        if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+            raise serializers.ValidationError("Gallery must be a list of gallery item objects.")
         return value
 
     def validate_short_pitch(self, value):
@@ -268,10 +313,58 @@ class CompanyDetailSerializer(serializers.ModelSerializer):
     district_name = serializers.CharField(source='district.name', read_only=True, default=None)
     profile_completeness = serializers.SerializerMethodField()
     verification_sla_message = serializers.SerializerMethodField()
+    perks = serializers.SerializerMethodField()
+    testimonials = serializers.SerializerMethodField()
+    gallery = serializers.SerializerMethodField()
 
     class Meta:
         model = Company
-        fields = "__all__"
+        fields = [
+            "id",
+            "company_user_id",
+            "company_user_name",
+            "company_user_email",
+            "name",
+            "logo",
+            "description",
+            "short_pitch",
+            "industry_sector",
+            "website_link",
+            "email",
+            "slug",
+            "status",
+            "location",
+            "district",
+            "district_name",
+            "state",
+            "country",
+            "company_size",
+            "linkedin_url",
+            "founded_year",
+            "remote_policy",
+            "culture_text",
+            "tech_stack",
+            "perks",
+            "testimonials",
+            "gallery",
+            "rejection_reason",
+            "verification_requested_at",
+            "verified_at",
+            "created_at",
+            "updated_at",
+            "profile_completeness",
+            "verification_sla_message",
+            "publish_impact_report",
+        ]
+
+    def get_perks(self, obj):
+        return normalize_json_array(obj.perks)
+
+    def get_testimonials(self, obj):
+        return normalize_json_array(obj.testimonials)
+
+    def get_gallery(self, obj):
+        return normalize_json_array(obj.gallery)
 
     # PRD §4.3 — profile completeness scoring, shown to both the company (as
     # a nudge) and to admin (as a signal of how genuine/complete an
@@ -378,6 +471,9 @@ class PublicCompanyProfileSerializer(serializers.ModelSerializer):
     verified_since = serializers.DateTimeField(source='verified_at', read_only=True, default=None)
     collaboration_summary = serializers.SerializerMethodField()
     impact_summary = serializers.SerializerMethodField()
+    perks = serializers.SerializerMethodField()
+    testimonials = serializers.SerializerMethodField()
+    gallery = serializers.SerializerMethodField()
 
     class Meta:
         model = Company
@@ -409,6 +505,15 @@ class PublicCompanyProfileSerializer(serializers.ModelSerializer):
             "impact_summary",
         ]
 
+    def get_perks(self, obj):
+        return normalize_json_array(obj.perks)
+
+    def get_testimonials(self, obj):
+        return normalize_json_array(obj.testimonials)
+
+    def get_gallery(self, obj):
+        return normalize_json_array(obj.gallery)
+
     def get_collaboration_summary(self, obj):
         """
         PRD §10.3 — collaboration history as a trust signal on the public
@@ -416,13 +521,15 @@ class PublicCompanyProfileSerializer(serializers.ModelSerializer):
         collaborations; open/pending/declined/withdrawn are not a company's
         earned trust signal.
         """
+        from django.db.models import Count, Q
         from db.company import Collaboration
-        accepted = Collaboration.objects.filter(company=obj, status=Collaboration.Status.ACCEPTED)
-        return {
-            "total_partnerships": accepted.count(),
-            "campus_partnerships": accepted.filter(target_type=Collaboration.TargetType.CAMPUS).count(),
-            "ig_partnerships": accepted.filter(target_type=Collaboration.TargetType.IG).count(),
-        }
+        return Collaboration.objects.filter(
+            company=obj, status=Collaboration.Status.ACCEPTED
+        ).aggregate(
+            total_partnerships=Count("id"),
+            campus_partnerships=Count("id", filter=Q(target_type=Collaboration.TargetType.CAMPUS)),
+            ig_partnerships=Count("id", filter=Q(target_type=Collaboration.TargetType.IG)),
+        )
 
     def get_impact_summary(self, obj):
         """
@@ -608,7 +715,7 @@ class CompanyMentorApplySerializer(serializers.Serializer):
     about = serializers.CharField(required=False, allow_blank=True, allow_null=True)
     expertise = serializers.CharField(required=False, allow_blank=True, allow_null=True)
     reason = serializers.CharField(required=False, allow_blank=True)
-    hours = serializers.IntegerField(required=False, allow_null=True, min_value=0)
+    hours = serializers.ChoiceField(choices=UserMentor.HoursCommitment.choices, required=False, allow_null=True)
 
     def validate(self, data):
         user_id = self.context.get("user_id")
@@ -674,7 +781,7 @@ class CompanyMentorApplySerializer(serializers.Serializer):
                 defaults={
                     "about": about,
                     "expertise": expertise,
-                    "hours": hours or 0,
+                    "hours": hours,
                     "created_by_id": user_id,
                     "updated_by_id": user_id,
                 },
@@ -744,6 +851,26 @@ class CompanyMentorListSerializer(serializers.ModelSerializer):
             "reason",
             "verification_note",
             "verified_at",
+        ]
+
+
+class CompanyAdminLinkInvitationSerializer(serializers.ModelSerializer):
+    """BE-1 — a pending co-admin invitation, as the invited user sees it."""
+
+    company_id = serializers.CharField(source="company.id", read_only=True)
+    company_name = serializers.CharField(source="company.name", read_only=True)
+    company_logo = serializers.CharField(source="company.logo", read_only=True, default=None)
+    invited_by_name = serializers.CharField(source="invited_by.full_name", read_only=True, default=None)
+
+    class Meta:
+        model = CompanyAdminLink
+        fields = [
+            "id",
+            "company_id",
+            "company_name",
+            "company_logo",
+            "invited_by_name",
+            "invited_at",
         ]
 
 

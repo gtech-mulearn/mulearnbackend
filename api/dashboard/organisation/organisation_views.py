@@ -2,8 +2,7 @@ import uuid
 from io import BytesIO
 from tempfile import NamedTemporaryFile
 
-from django.db.models import F, Prefetch, Sum, Q, OuterRef, Subquery, IntegerField
-from django.db.models.functions import Coalesce
+from django.db.models import F
 from django.http import FileResponse
 from openpyxl import load_workbook
 from rest_framework.views import APIView
@@ -15,12 +14,22 @@ from db.organization import (
     UserOrganizationLink,
     District,
 )
-from django.db.models import Count
 from db.user import User
 
-from utils.permission import CustomizePermission, JWTUtils, role_required
+from utils.permission import (
+    CustomizePermission,
+    JWTUtils,
+    capability_required,
+    role_required,
+)
 from utils.response import CustomResponse
-from utils.types import OrganizationType, RoleType, WebHookActions, WebHookCategory
+from utils.types import (
+    ManagementType,
+    OrganizationType,
+    RoleType,
+    WebHookActions,
+    WebHookCategory,
+)
 from utils.utils import CommonUtils, DiscordWebhooks, ImportCSV
 from .serializers import (
     AffiliationCreateUpdateSerializer,
@@ -37,6 +46,7 @@ from .serializers import (
     UnverifiedOrganizationsSerializer,
 )
 from drf_spectacular.utils import extend_schema, OpenApiResponse
+from utils.public_endpoint import public_endpoint
 
 
 class InstitutionPostUpdateDeleteAPI(APIView):
@@ -161,6 +171,7 @@ class InstitutionPostUpdateDeleteAPI(APIView):
 
 
 
+@public_endpoint(reason="Public institution list")
 class InstitutionAPI(APIView):
     @extend_schema(
         tags=['Dashboard - Organisation'],
@@ -192,33 +203,20 @@ class InstitutionAPI(APIView):
         if affiliation_id:
             organisations = organisations.filter(affiliation_id=affiliation_id)
 
-        karma_subquery = (
-            UserOrganizationLink.objects.filter(
-                org_id=OuterRef("id"), verified=True
-            )
-            .values("org_id")
-            .annotate(total_karma=Sum("user__wallet_user__karma"))
-            .values("total_karma")
-        )
-
+        # cached_total_karma / cached_member_count are denormalised onto
+        # `organization` and refreshed by mu_celery.org_aggregates_cron. They must
+        # NOT be annotated here: the campus search page sorts by them, so ordering
+        # applies
+        # across the whole result set before LIMIT, which meant a correlated
+        # subquery ran for every organisation on every request - and Django's
+        # Paginator ran the entire annotated query a second time for `count`.
+        # Any annotation carrying an aggregate or subquery forces that count
+        # into a `SELECT COUNT(*) FROM (...)` wrapper, so keeping the queryset
+        # annotation-free is what makes the count a plain indexed COUNT(*).
         org_queryset = (
             organisations
-            .select_related("affiliation")
-            .prefetch_related(
-                Prefetch(
-                    "user_organization_link_org",
-                    queryset=UserOrganizationLink.objects.filter(
-                        verified=True
-                    ).select_related("user"),
-                )
-            )
-            .annotate(user_count=Count("user_organization_link_org", filter=Q(user_organization_link_org__verified=True)))
-            .annotate(
-                total_karma=Coalesce(
-                    Subquery(karma_subquery, output_field=IntegerField()), 0
-                )
-            )
-            .order_by("-total_karma")  # Sort by highest karma
+            .select_related("affiliation", "district__zone__state__country")
+            .order_by("-cached_total_karma")  # Sort by highest karma
         )
 
         paginated_queryset = CommonUtils.get_paginated_queryset(
@@ -241,8 +239,8 @@ class InstitutionAPI(APIView):
                 "zone": "district__zone__name",
                 "state": "district__zone__state__name",
                 "country": "district__zone__state__country__name",
-                "karma": "total_karma",
-                "user_count": "user_count",
+                "karma": "cached_total_karma",
+                "user_count": "cached_member_count",
             },
         )
 
@@ -277,15 +275,11 @@ class InstitutionCSVAPI(APIView):
                 "district__zone",
                 "district",
             )
-            .prefetch_related(
-                Prefetch(
-                    "user_organization_link_org",
-                    queryset=UserOrganizationLink.objects.filter(
-                        verified=True
-                    ).select_related("user"),
-                )
-            )
         )
+        # No prefetch of user_organization_link_org: it existed only to feed the
+        # old InstitutionSerializer.get_user_count, which now reads the
+        # denormalised cached_member_count column. On a full export this was
+        # loading every verified link and user for every organisation.
 
         serializer = InstitutionSerializer(organizations, many=True).data
 
@@ -302,25 +296,27 @@ class InstitutionDetailsAPI(APIView):
         responses={200: InstitutionSerializer},
     )
     def get(self, request, org_code):
-        organization = (
-            Organization.objects.filter(code=org_code)
-            .values(
-                "id",
-                "title",
-                "code",
-                affiliation_uuid=F("affiliation__id"),
-                affiliation_name=F("affiliation__title"),
-                district_uuid=F("district__id"),
-                district_name=F("district__name"),
-                zone_uuid=F("district__zone__id"),
-                zone_name=F("district__zone__name"),
-                state_uuid=F("district__zone__state__id"),
-                state_name=F("district__zone__state__name"),
-                country_uuid=F("district__zone__state__country__id"),
-                country_name=F("district__zone__state__country__name"),
-            )
-            .annotate(karma=Sum("user_organization_link_org__user__wallet_user__karma"))
-            .order_by("-karma")
+        # karma/user_count read straight off the denormalised columns maintained by
+        # mu_celery.org_aggregates_cron (verified members only) - matches what
+        # InstitutionAPI shows on the org list page for the same organisation,
+        # instead of a separately-computed, unfiltered-by-verified live Sum that
+        # could show a different total here than on the list page.
+        organization = Organization.objects.filter(code=org_code).values(
+            "id",
+            "title",
+            "code",
+            affiliation_uuid=F("affiliation__id"),
+            affiliation_name=F("affiliation__title"),
+            district_uuid=F("district__id"),
+            district_name=F("district__name"),
+            zone_uuid=F("district__zone__id"),
+            zone_name=F("district__zone__name"),
+            state_uuid=F("district__zone__state__id"),
+            state_name=F("district__zone__state__name"),
+            country_uuid=F("district__zone__state__country__id"),
+            country_name=F("district__zone__state__country__name"),
+            karma=F("cached_total_karma"),
+            user_count=F("cached_member_count"),
         )
 
         return CustomResponse(response=organization).get_success_response()
@@ -339,6 +335,13 @@ class GetInstitutionsAPI(APIView):
             )
         else:
             organisations = Organization.objects.filter(org_type=org_type)
+
+        # InstitutionSerializer reads affiliation and district > zone > state >
+        # country for every row; without this that is about five queries per
+        # organisation on an unauthenticated list (same chain as InstitutionAPI).
+        organisations = organisations.select_related(
+            "affiliation", "district__zone__state__country"
+        )
 
         paginated_organisations = CommonUtils.get_paginated_queryset(
             organisations, request, ["title", "code"]
@@ -552,7 +555,11 @@ class InstitutionPrefillAPI(APIView):
         responses={200: InstitutionPrefillSerializer},
     )
     def get(self, request, org_code):
-        organization = Organization.objects.filter(code=org_code).first()
+        organization = (
+            Organization.objects.filter(code=org_code)
+            .select_related("affiliation", "district__zone__state__country")
+            .first()
+        )
 
         serializer = InstitutionPrefillSerializer(organization, many=False).data
 
@@ -607,12 +614,16 @@ class OrganizationMergerView(APIView):
 
 
 class OrganizationKarmaTypeGetPostPatchDeleteAPI(APIView):
+    permission_classes = [CustomizePermission]
+
+    # Security audit (H11): verified Admins or the Manage Organization capability.
     @extend_schema(
         tags=['Dashboard - Organisation'],
         description="Create Organization Karma Type Get Post Patch Delete.",
         request=OrganizationKarmaTypeGetPostPatchDeleteSerializer,
         responses={200: OrganizationKarmaTypeGetPostPatchDeleteSerializer},
     )
+    @capability_required(ManagementType.MANAGE_ORGANIZATION.value)
     def post(self, request):
         user_id = JWTUtils.fetch_user_id(request)
 
@@ -630,12 +641,16 @@ class OrganizationKarmaTypeGetPostPatchDeleteAPI(APIView):
 
 
 class OrganizationKarmaLogGetPostPatchDeleteAPI(APIView):
+    permission_classes = [CustomizePermission]
+
+    # Security audit (H11): verified Admins or the Manage Organization capability.
     @extend_schema(
         tags=['Dashboard - Organisation'],
         description="Create Organization Karma Log Get Post Patch Delete.",
         request=OrganizationKarmaLogGetPostPatchDeleteSerializer,
         responses={200: OrganizationKarmaLogGetPostPatchDeleteSerializer},
     )
+    @capability_required(ManagementType.MANAGE_ORGANIZATION.value)
     def post(self, request):
         user_id = JWTUtils.fetch_user_id(request)
 
@@ -729,8 +744,8 @@ class OrganisationImportAPI(APIView):
 
         title_excel = set()
         code_excel = set()
-        title_db = Organization.objects.values_list("title", flat=True)
-        code_db = Organization.objects.values_list("code", flat=True)
+        title_db = set(Organization.objects.values_list("title", flat=True))
+        code_db = set(Organization.objects.values_list("code", flat=True))
 
         affiliations_to_fetch = set()
         districts_to_fetch = set()
@@ -847,9 +862,15 @@ class OrganisationImportAPI(APIView):
 
 
 class TransferAPI(APIView):
+    permission_classes = [CustomizePermission]
+
+    # Security audit (C3): this moves every member of one org into another and
+    # deletes the first org, so only verified Admins or users with the Manage
+    # Organization capability may call it. It had no authentication before.
     @extend_schema(tags=['Dashboard - Organisation'], description="Create Transfer.",
         responses={200: OpenApiResponse(description="Organisation transfer success message")},
     )
+    @capability_required(ManagementType.MANAGE_ORGANIZATION.value)
     def post(self, request):
         from_code = request.data.get("from_id")
         to_code = request.data.get("to_id")
@@ -872,19 +893,43 @@ class TransferAPI(APIView):
 class UnverifiedOrganizationsListAPI(APIView):
     permission_classes = [CustomizePermission]
 
+    # extend_schema must be outermost: role_required doesn't functools.wraps,
+    # so the schema drf-spectacular reads would be hidden on the inner fn.
     @extend_schema(
         tags=['Dashboard - Organisation'],
         description="Retrieve Unverified Organizations List.",
         responses={200: UnverifiedOrganizationsSerializer},
     )
+    @role_required([RoleType.ADMIN.value])
     def get(self, request):
         unverified_orgs = (
             UnverifiedOrganization.objects.select_related("created_by", "department")
             .filter(verified__isnull=True)
             .order_by("-created_at")
         )
-        seializer = UnverifiedOrganizationsSerializer(unverified_orgs, many=True)
-        return CustomResponse(response=seializer.data).get_success_response()
+        # The College tab filters by type; the frontend only sends
+        # OrganizationType values.
+        org_type = request.query_params.get("org_type")
+        if org_type:
+            unverified_orgs = unverified_orgs.filter(org_type=org_type)
+
+        paginated_queryset = CommonUtils.get_paginated_queryset(
+            unverified_orgs,
+            request,
+            ["title", "created_by__full_name", "department__title"],
+            {
+                "title": "title",
+                "created_by": "created_by__full_name",
+                "department": "department__title",
+                "created_at": "created_at",
+            },
+        )
+        seializer = UnverifiedOrganizationsSerializer(
+            paginated_queryset.get("queryset"), many=True
+        )
+        return CustomResponse().paginated_response(
+            data=seializer.data, pagination=paginated_queryset.get("pagination")
+        )
 
 
 class VerifyOrganizationAPI(APIView):
@@ -896,6 +941,7 @@ class VerifyOrganizationAPI(APIView):
         request=OrganizationVerifySerializer,
         responses={200: OrganizationVerifySerializer},
     )
+    @role_required([RoleType.ADMIN.value])
     def post(self, request, uorg_id):
         user_id = JWTUtils.fetch_user_id(request)
         unverifed_org = UnverifiedOrganization.objects.filter(id=uorg_id).first()

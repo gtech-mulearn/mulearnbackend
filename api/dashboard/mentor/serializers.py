@@ -1,8 +1,48 @@
+from utils.meeting_links import MeetingLinkPrivacyMixin
 import uuid
 from datetime import timedelta
 from rest_framework import serializers
 import re
 from db.user import Socials, UserMentor, UserRoleLink, Role, MentorScopeGrant, MentorApplication, UserSettings, User
+from utils.validators import validate_safe_text, enforce_max_length
+
+# Campus Mentor is never self-service: a Campus Lead nominates (or an admin
+# assigns) it. The applicant's own register/update endpoints refuse it.
+CAMPUS_MENTOR_SELF_SERVICE_ERROR = (
+    "Campus Mentor is assigned by your Campus Lead and can't be applied for."
+)
+
+
+def is_nominated_application(application):
+    """
+    True when someone other than the applicant created the application: a
+    Campus Lead nomination or an admin assignment. Self-applied rows have
+    created_by == user.
+    """
+    return str(application.created_by_id) != str(application.user_id)
+
+
+IG_UNAVAILABLE_ERROR = (
+    "One or more selected Interest Groups are no longer available. "
+    "Remove them and try again."
+)
+
+
+def _active_ig_ids(ig_ids):
+    """
+    Lower-cased ids from `ig_ids` that name an ACTIVE InterestGroup, in one
+    query. Active only, like the IG list the pickers load: any other IG could
+    be saved but never shown. The id column compares case-insensitively, so
+    callers compare lower-cased ids too.
+    """
+    if not ig_ids:
+        return set()
+    return {
+        str(i).lower()
+        for i in InterestGroup.objects.filter(
+            id__in=[str(i) for i in ig_ids], status=InterestGroupStatus.ACTIVE.value
+        ).values_list("id", flat=True)
+    }
 
 
 class MentorScopeGrantSerializer(serializers.ModelSerializer):
@@ -35,11 +75,21 @@ class PersonaSwitchSerializer(serializers.Serializer):
     # Optional: when persona == "mentor" and the caller holds more than one
     # active scope grant, these pick which one to switch into. If omitted,
     # falls back to the most-recently-granted scope (previous behavior).
-    scope_type = serializers.CharField(required=False, allow_null=True)
-    scope_id = serializers.CharField(required=False, allow_null=True)
+    scope_type = serializers.CharField(required=False, allow_null=True, max_length=50)
+    scope_id = serializers.CharField(required=False, allow_null=True, max_length=100)
+
+    def validate_scope_type(self, value):
+        if value:
+            validate_safe_text(value)
+        return value
+
+    def validate_scope_id(self, value):
+        if value:
+            validate_safe_text(value)
+        return value
 
 from db.task import InterestGroup, UserIgLink
-from utils.types import RoleType, OrganizationType
+from utils.types import InterestGroupStatus, RoleType, OrganizationType
 from utils.utils import DateTimeUtils, get_user_mentor_profile
 from django.db import transaction
 from django.db.models import Q
@@ -55,9 +105,11 @@ class MentorRegisterSerializer(serializers.ModelSerializer):
     # to_representation() read path would raise AttributeError trying to
     # access instance.about/.expertise/.hours. to_representation() below
     # fills the read side in manually from the UserMentor profile instead.
-    about = serializers.CharField(required=False, allow_blank=True, allow_null=True, write_only=True)
-    expertise = serializers.CharField(required=False, allow_blank=True, allow_null=True, write_only=True)
-    hours = serializers.IntegerField(required=False, allow_null=True, min_value=0, write_only=True)
+    about = serializers.CharField(required=False, allow_blank=True, allow_null=True, write_only=True, max_length=1000)
+    expertise = serializers.CharField(required=False, allow_blank=True, allow_null=True, write_only=True, max_length=5000)
+    hours = serializers.ChoiceField(
+        choices=UserMentor.HoursCommitment.choices, required=False, allow_null=True, write_only=True
+    )
 
     linkedin = serializers.CharField(required=False, allow_blank=True, write_only=True, max_length=255)
     mentor_tier = serializers.ChoiceField(choices=[
@@ -97,12 +149,35 @@ class MentorRegisterSerializer(serializers.ModelSerializer):
         data["hours"] = user_mentor.hours if user_mentor else None
         return data
 
+    def validate_about(self, value):
+        if value:
+            validate_safe_text(value)
+        return value
+
+    def validate_expertise(self, value):
+        if value:
+            validate_safe_text(value)
+        return value
+
+    def validate_reason(self, value):
+        if value:
+            validate_safe_text(value)
+        return value
+
     def validate_preferred_ig_ids(self, value):
+        from .dash_mentor_helper import MAX_PREFERRED_IGS
+
         if not value or not isinstance(value, list) or len(value) == 0:
             raise serializers.ValidationError("At least one preferred IG ID must be provided.")
+        if len(value) > MAX_PREFERRED_IGS:
+            raise serializers.ValidationError(
+                f"You can select at most {MAX_PREFERRED_IGS} Interest Groups."
+            )
+        active = _active_ig_ids(value)
         for ig_id in value:
-            if not InterestGroup.objects.filter(id=ig_id).exists():
-                raise serializers.ValidationError(f"Invalid IG ID: {ig_id}")
+            validate_safe_text(str(ig_id))
+            if str(ig_id).lower() not in active:
+                raise serializers.ValidationError(IG_UNAVAILABLE_ERROR)
         return value
 
     def validate_linkedin(self, value):
@@ -110,6 +185,11 @@ class MentorRegisterSerializer(serializers.ModelSerializer):
             linkedin_pattern = r'^(https?://)?(www\.)?linkedin\.com/in/[\w\d\-._~:/?#\[\]@!$&\'()*+,;=]+/?$'
             if not re.match(linkedin_pattern, value):
                 raise serializers.ValidationError("Invalid LinkedIn profile URL format. It should be like https://www.linkedin.com/in/your-profile-name.")
+        return value
+
+    def validate_mentor_tier(self, value):
+        if value == MentorApplication.MentorTier.CAMPUS_MENTOR.value:
+            raise serializers.ValidationError(CAMPUS_MENTOR_SELF_SERVICE_ERROR)
         return value
 
     def validate(self, attrs):
@@ -263,9 +343,11 @@ class MentorUpdateSerializer(serializers.ModelSerializer):
     # write_only: MentorApplication has no such attributes — see the same
     # note on MentorRegisterSerializer above. to_representation() below
     # fills the read side in from the UserMentor profile instead.
-    about = serializers.CharField(required=False, allow_blank=True, write_only=True)
-    expertise = serializers.CharField(required=False, allow_blank=True, write_only=True)
-    hours = serializers.IntegerField(required=False, write_only=True)
+    about = serializers.CharField(required=False, allow_blank=True, write_only=True, max_length=1000)
+    expertise = serializers.CharField(required=False, allow_blank=True, write_only=True, max_length=5000)
+    hours = serializers.ChoiceField(
+        choices=UserMentor.HoursCommitment.choices, required=False, allow_null=True, write_only=True
+    )
 
     linkedin = serializers.CharField(required=False, allow_blank=True, write_only=True, max_length=255)
     mentor_tier = serializers.ChoiceField(choices=[
@@ -303,13 +385,36 @@ class MentorUpdateSerializer(serializers.ModelSerializer):
         data["hours"] = user_mentor.hours if user_mentor else None
         return data
 
+    def validate_about(self, value):
+        if value:
+            validate_safe_text(value)
+        return value
+
+    def validate_expertise(self, value):
+        if value:
+            validate_safe_text(value)
+        return value
+
+    def validate_reason(self, value):
+        if value:
+            validate_safe_text(value)
+        return value
+
     def validate_preferred_ig_ids(self, value):
+        from .dash_mentor_helper import MAX_PREFERRED_IGS
+
         if value:
             if not isinstance(value, list) or len(value) == 0:
                 raise serializers.ValidationError("At least one preferred IG ID must be provided.")
+            if len(value) > MAX_PREFERRED_IGS:
+                raise serializers.ValidationError(
+                    f"You can select at most {MAX_PREFERRED_IGS} Interest Groups."
+                )
+            active = _active_ig_ids(value)
             for ig_id in value:
-                if not InterestGroup.objects.filter(id=ig_id).exists():
-                    raise serializers.ValidationError(f"Invalid IG ID: {ig_id}")
+                validate_safe_text(str(ig_id))
+                if str(ig_id).lower() not in active:
+                    raise serializers.ValidationError(IG_UNAVAILABLE_ERROR)
         return value
 
     def validate_linkedin(self, value):
@@ -328,8 +433,24 @@ class MentorUpdateSerializer(serializers.ModelSerializer):
                 {"preferred_ig_ids": "You must mentor at least one Interest Group."}
             )
 
-        # If neither is in payload, nothing to validate
-        if 'mentor_tier' not in attrs and 'org' not in attrs:
+        # Campus Mentor can't be self-applied. An update may leave an
+        # application as CAMPUS_MENTOR only when it was a nomination (created
+        # by a Campus Lead or admin). This refuses switching to Campus and
+        # resubmitting an old self-applied Campus application alike, so it
+        # runs before the early return below (a resubmit may omit the tier).
+        final_tier = attrs.get('mentor_tier', instance.mentor_tier if instance else None)
+        if final_tier == MentorApplication.MentorTier.CAMPUS_MENTOR.value and not (
+            instance
+            and instance.mentor_tier == MentorApplication.MentorTier.CAMPUS_MENTOR.value
+            and is_nominated_application(instance)
+        ):
+            raise serializers.ValidationError({'mentor_tier': CAMPUS_MENTOR_SELF_SERVICE_ERROR})
+
+        # If neither is in payload, nothing to validate, unless this resubmits
+        # a REJECTED application: it turns PENDING again, so it must not
+        # duplicate another pending/approved application of the same tier.
+        resubmitting = bool(instance) and instance.status == MentorApplication.Status.REJECTED
+        if 'mentor_tier' not in attrs and 'org' not in attrs and not resubmitting:
             return attrs
 
         mentor_tier = attrs.get('mentor_tier', instance.mentor_tier if instance else None)
@@ -340,25 +461,31 @@ class MentorUpdateSerializer(serializers.ModelSerializer):
         else:
             org = attrs.get('org', instance.org if instance else None)
 
-        # Prevent duplicate PENDING or APPROVED applications on update.
+        # Prevent a second PENDING application of the same tier on update.
+        # An APPROVED one of the same tier does not block: a pending
+        # application next to an approval of its tier is a change request
+        # (IG change, company change), and approving it supersedes the old
+        # approval (MentorVerifySerializer revokes other approved apps of the
+        # tier). Counting approvals here blocked resubmitting a rejected
+        # change request and editing a pending one with its tier in the body.
         if instance:
             qs = MentorApplication.objects.filter(
                 user=instance.user,
                 mentor_tier=mentor_tier,
-                status__in=[MentorApplication.Status.PENDING, MentorApplication.Status.APPROVED]
+                status__in=[MentorApplication.Status.PENDING],
             ).exclude(pk=instance.id)
 
             if mentor_tier == MentorApplication.MentorTier.IG_MENTOR.value:
                 if qs.exists():
                     raise serializers.ValidationError(
-                        "You already have an active or pending IG mentor application."
+                        "You already have a pending IG mentor application."
                     )
             elif mentor_tier in [MentorApplication.MentorTier.COMPANY_MENTOR.value, MentorApplication.MentorTier.CAMPUS_MENTOR.value]:
                 qs = qs.filter(org=org)
                 if qs.exists():
                     tier_name = str(mentor_tier).replace('_', ' ').title()
                     raise serializers.ValidationError(
-                        f"You already have an active or pending {tier_name} application for this organization."
+                        f"You already have a pending {tier_name} application for this organization."
                     )
 
         if mentor_tier == MentorApplication.MentorTier.COMPANY_MENTOR.value:
@@ -387,28 +514,62 @@ class MentorUpdateSerializer(serializers.ModelSerializer):
             "hours": validated_data.pop("hours", None),
         }
         
-        mentor_profile = UserMentor.objects.filter(user=instance.user).first()
-        if mentor_profile:
-            for attr, value in profile_data.items():
-                if value is not None:
-                    setattr(mentor_profile, attr, value)
-            mentor_profile.save()
-
         # Application-specific fields cannot be changed on an approved application
         if instance.status == MentorApplication.Status.APPROVED:
             validated_data.pop('org', None)
             validated_data.pop('mentor_tier', None)
 
-        for attr, value in validated_data.items():
-            setattr(instance, attr, value)
-        instance.save()
+        # Profile + application are two tables: save both or neither.
+        with transaction.atomic():
+            mentor_profile = UserMentor.objects.filter(user=instance.user).first()
+            if mentor_profile:
+                for attr, value in profile_data.items():
+                    if value is not None:
+                        setattr(mentor_profile, attr, value)
+                mentor_profile.save()
+
+            for attr, value in validated_data.items():
+                setattr(instance, attr, value)
+            instance.save()
 
         return instance
+
+class MentorIgPreferenceSerializer(serializers.Serializer):
+    """
+    Validates a self-service request to change the preferred Interest Groups
+    on one of the caller's already-APPROVED applications. Validation-only —
+    it does NOT mutate the application or reconcile UserIgLink/MentorScopeGrant
+    directly. MentorPreferredIgAPI.patch instead creates a new PENDING
+    "change request" application (mirroring MentorChangeCompanyAPI) so the
+    IG change goes through the same verifier who'd review it normally (IG
+    lead/admin for IG_MENTOR, the company owner for COMPANY_MENTOR); nothing
+    about the mentor's active IG access changes until that's approved.
+    """
+    preferred_ig_ids = serializers.ListField(child=serializers.CharField())
+
+    def validate_preferred_ig_ids(self, value):
+        from .dash_mentor_helper import MAX_PREFERRED_IGS
+
+        if not value or not isinstance(value, list) or len(value) == 0:
+            raise serializers.ValidationError("At least one preferred IG ID must be provided.")
+        if len(value) > MAX_PREFERRED_IGS:
+            raise serializers.ValidationError(
+                f"You can select at most {MAX_PREFERRED_IGS} Interest Groups."
+            )
+        active = _active_ig_ids(value)
+        for ig_id in value:
+            validate_safe_text(str(ig_id))
+            if str(ig_id).lower() not in active:
+                raise serializers.ValidationError(IG_UNAVAILABLE_ERROR)
+        return value
+
 
 class MentorApplicationListSerializer(serializers.ModelSerializer):
     user_full_name = serializers.CharField(source='user.full_name', read_only=True)
     user_email = serializers.CharField(source='user.email', read_only=True)
     muid = serializers.CharField(source='user.muid', read_only=True)
+    # Null org → None via default (DRF Field.get_attribute).
+    org_name = serializers.CharField(source="org.title", read_only=True, default=None)
 
     class Meta:
         model = MentorApplication
@@ -424,10 +585,21 @@ class MentorApplicationListSerializer(serializers.ModelSerializer):
             "verified_at",
             "mentor_tier",
             "org",
+            "org_name",
             "status",
             "created_at",
             "updated_at"
         ]
+
+class MentorApplicationProfileSerializer(MentorApplicationListSerializer):
+    """
+    Same as MentorApplicationListSerializer but for the mentor-facing profile
+    views (/mentor/profile/, /mentor/public/profile/<id>/) where the org name
+    is more useful than its id. Kept separate so the admin-facing endpoints
+    (mentor list/detail, change-requests) are unaffected.
+    """
+    org = serializers.CharField(source='org.title', read_only=True, default=None)
+
 
 class MentorDetailSerializer(serializers.ModelSerializer):
     """
@@ -436,7 +608,8 @@ class MentorDetailSerializer(serializers.ModelSerializer):
     """
     user_full_name = serializers.CharField(source='user.full_name', read_only=True)
     muid = serializers.CharField(source='user.muid', read_only=True)
-    applications = MentorApplicationListSerializer(many=True, read_only=True, source='user.mentor_applications')
+    # Newest first, so clients don't guess which application is current (BE-6).
+    applications = serializers.SerializerMethodField()
     avg_rating = serializers.SerializerMethodField()
     rating_count = serializers.SerializerMethodField()
 
@@ -456,9 +629,99 @@ class MentorDetailSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
 
+    @staticmethod
+    def list_prefetches():
+        """Prefetch for list views: each row's applications (and their org)."""
+        from django.db.models import Prefetch
+        return Prefetch(
+            "user__mentor_applications",
+            queryset=MentorApplication.objects.select_related("org"),
+        )
+
+    @staticmethod
+    def build_rating_map(mentors):
+        """
+        Rating aggregates for a page of mentors in two queries total, instead
+        of four per row. Same numbers as _rating_aggregate: MySQL runs the
+        same AVG/COUNT, only grouped by mentor. List views pass the result as
+        context={"rating_map": ...}.
+
+        Returns {user_id: (session_stats, company_stats)}, each a dict with
+        "avg" and "count".
+        """
+        from django.db import connection
+        from django.db.models import Avg, Count, F
+        from db.company import CompanyFeedback
+        from db.mentor import MentorshipSessionUserLink, MentorshipSession
+
+        user_ids = list({m.user_id for m in mentors})
+        if not user_ids:
+            return {}
+        role = MentorshipSessionUserLink.ParticipantRole
+        # Mentee ratings on sessions each mentor ran. (session, user, role) is
+        # unique, so the join adds no duplicate rows.
+        session_rows = (
+            MentorshipSessionUserLink.objects.filter(
+                participant_role=role.MENTEE,
+                rating__isnull=False,
+                session__participant_links__participant_role=role.MENTOR,
+                session__participant_links__user_id__in=user_ids,
+            )
+            .values(mentor_id=F("session__participant_links__user_id"))
+            .annotate(avg=Avg("rating"), count=Count("id"))
+            .order_by()
+        )
+        # Company feedback on each mentor's company sessions. entity_id is a
+        # plain column (no FK), so the ORM cannot join it; same SQL by hand.
+        link_table = MentorshipSessionUserLink._meta.db_table
+        session_table = MentorshipSession._meta.db_table
+        feedback_table = CompanyFeedback._meta.db_table
+        marks = ", ".join(["%s"] * len(user_ids))
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT l.user_id, AVG(f.rating), COUNT(f.id) "
+                f"FROM `{feedback_table}` f "
+                f"JOIN `{link_table}` l ON l.session_id = f.entity_id "
+                f"JOIN `{session_table}` s ON s.id = l.session_id "
+                f"WHERE f.interaction_type = %s AND l.participant_role = %s "
+                f"AND s.session_type = %s AND l.user_id IN ({marks}) "
+                f"GROUP BY l.user_id",
+                [
+                    CompanyFeedback.InteractionType.SESSION,
+                    role.MENTOR,
+                    MentorshipSession.SessionType.COMPANY_SESSION,
+                    *user_ids,
+                ],
+            )
+            company_rows = cursor.fetchall()
+
+        empty = {"avg": None, "count": 0}
+        result = {user_id: (empty, empty) for user_id in user_ids}
+        for row in session_rows:
+            result[row["mentor_id"]] = ({"avg": row["avg"], "count": row["count"]}, empty)
+        for user_id, avg, count in company_rows:
+            # Avg() returns a float; match it.
+            result[user_id] = (result[user_id][0],
+                               {"avg": float(avg) if avg is not None else None, "count": count})
+        return result
+
+    @staticmethod
+    def _combine_ratings(session_stats, company_stats):
+        total_count = (session_stats['count'] or 0) + (company_stats['count'] or 0)
+        if not total_count:
+            return {'avg_rating': None, 'rating_count': 0}
+        weighted = (session_stats['avg'] or 0) * (session_stats['count'] or 0) + \
+                   (company_stats['avg'] or 0) * (company_stats['count'] or 0)
+        return {'avg_rating': weighted / total_count, 'rating_count': total_count}
+
     def _rating_aggregate(self, obj):
         cached = getattr(obj, '_rating_aggregate_cache', None)
         if cached is not None:
+            return cached
+        rating_map = self.context.get("rating_map")
+        if rating_map is not None and obj.user_id in rating_map:
+            cached = self._combine_ratings(*rating_map[obj.user_id])
+            obj._rating_aggregate_cache = cached
             return cached
         from django.db.models import Avg, Count
         from db.mentor import MentorshipSessionUserLink, MentorshipSession
@@ -494,13 +757,7 @@ class MentorDetailSerializer(serializers.ModelSerializer):
             entity_id__in=company_session_ids,
         ).aggregate(avg=Avg('rating'), count=Count('id'))
 
-        total_count = (session_stats['count'] or 0) + (company_stats['count'] or 0)
-        if not total_count:
-            cached = {'avg_rating': None, 'rating_count': 0}
-        else:
-            weighted = (session_stats['avg'] or 0) * (session_stats['count'] or 0) + \
-                       (company_stats['avg'] or 0) * (company_stats['count'] or 0)
-            cached = {'avg_rating': weighted / total_count, 'rating_count': total_count}
+        cached = self._combine_ratings(session_stats, company_stats)
         obj._rating_aggregate_cache = cached
         return cached
 
@@ -509,6 +766,36 @@ class MentorDetailSerializer(serializers.ModelSerializer):
 
     def get_rating_count(self, obj):
         return self._rating_aggregate(obj)['rating_count']
+
+    def get_applications(self, obj):
+        # .all() keeps any prefetch; sort in Python (undated last) instead of order_by().
+        apps = sorted(
+            obj.user.mentor_applications.all(),
+            key=lambda app: (app.updated_at is not None, app.updated_at),
+            reverse=True,
+        )
+        return MentorApplicationProfileSerializer(apps, many=True).data
+
+class MentorApplicationPublicSerializer(MentorApplicationProfileSerializer):
+    """Application fields safe for the public profile: no admin review note."""
+    class Meta(MentorApplicationProfileSerializer.Meta):
+        fields = [f for f in MentorApplicationProfileSerializer.Meta.fields if f != "verification_note"]
+
+
+class MentorPublicDetailSerializer(MentorDetailSerializer):
+    """
+    MentorDetailSerializer for /mentor/public/profile/<id>/, which any logged-in
+    user can open: lists only APPROVED applications (no pending / rejected
+    history) and never the admin verification_note.
+    """
+    applications = serializers.SerializerMethodField()
+
+    def get_applications(self, obj):
+        apps = obj.user.mentor_applications.filter(
+            status=MentorApplication.Status.APPROVED
+        ).select_related("org", "user")
+        return MentorApplicationPublicSerializer(apps, many=True).data
+
 
 class MentorProfileUpdateSerializer(serializers.ModelSerializer):
     linkedin = serializers.CharField(required=False, allow_blank=True, write_only=True, max_length=255)
@@ -521,6 +808,24 @@ class MentorProfileUpdateSerializer(serializers.ModelSerializer):
             "hours",
             "linkedin",
         ]
+
+    def validate_about(self, value):
+        if value:
+            validate_safe_text(value)
+        return value
+
+    def validate_expertise(self, value):
+        if value:
+            validate_safe_text(value)
+            enforce_max_length(value, 5000)
+        return value
+
+    def validate_linkedin(self, value):
+        if value:
+            linkedin_pattern = r'^(https?://)?(www\.)?linkedin\.com/in/[\w\d\-._~:/?#\[\]@!$&\'()*+,;=]+/?$'
+            if not re.match(linkedin_pattern, value):
+                raise serializers.ValidationError("Invalid LinkedIn profile URL format. It should be like https://www.linkedin.com/in/your-profile-name.")
+        return value
 
     def update(self, instance, validated_data):
         user_id = self.context.get("user_id")
@@ -537,11 +842,30 @@ class MentorProfileUpdateSerializer(serializers.ModelSerializer):
 
 class MentorVerifySerializer(serializers.Serializer):
     status = serializers.ChoiceField(choices=[MentorApplication.Status.APPROVED, MentorApplication.Status.REJECTED])
-    verification_note = serializers.CharField(required=False, allow_blank=True)
+    verification_note = serializers.CharField(required=False, allow_blank=True, max_length=500)
+
+    def validate_verification_note(self, value):
+        if value:
+            validate_safe_text(value)
+        return value
 
     def validate(self, attrs):
         if attrs.get("status") == MentorApplication.Status.REJECTED and not attrs.get("verification_note"):
             raise serializers.ValidationError("Verification note is required when rejecting.")
+
+        if attrs.get("status") == MentorApplication.Status.APPROVED and self.instance.preferred_ig_ids:
+            from .dash_mentor_helper import get_effective_ig_ids, MAX_PREFERRED_IGS
+
+            effective = get_effective_ig_ids(
+                self.instance.user, self.instance.preferred_ig_ids,
+                exclude_application_id=self.instance.id,
+            )
+            if len(effective) > MAX_PREFERRED_IGS:
+                raise serializers.ValidationError(
+                    f"Approving this application would give the mentor {len(effective)} active "
+                    f"Interest Groups, exceeding the maximum of {MAX_PREFERRED_IGS}."
+                )
+
         return attrs
 
     def update(self, instance, validated_data):
@@ -597,14 +921,23 @@ class MentorVerifySerializer(serializers.Serializer):
                         revoked_at=now,
                     )
 
-                    # If the revoked application was an IG_MENTOR one, deactivate its UserIgLink assignments
-                    if app_to_revoke.mentor_tier == MentorApplication.MentorTier.IG_MENTOR and app_to_revoke.preferred_ig_ids:
-                        UserIgLink.objects.filter(
-                            user=app_to_revoke.user,
-                            ig_id__in=app_to_revoke.preferred_ig_ids,
-                            assignment_type=UserIgLink.AssignmentType.MENTOR,
-                            is_active=True
-                        ).update(is_active=False, unassigned_at=now)
+                    # Release the revoked application's MENTOR IG links, whatever its
+                    # tier: every tier saves preferred_ig_ids and gets links for them
+                    # (see below). The reconcile below only runs when this
+                    # application has IGs, so a Company/Campus application approved
+                    # without any (e.g. an affiliation change whose IGs were all
+                    # inactive) would otherwise leave the old links active. IGs this
+                    # application keeps, or another approved one still claims, stay.
+                    released_ig_ids = {str(i) for i in (app_to_revoke.preferred_ig_ids or []) if i}
+                    released_ig_ids -= {str(i) for i in (instance.preferred_ig_ids or []) if i}
+                    if released_ig_ids:
+                        from .dash_mentor_helper import release_mentor_ig_links
+
+                        release_mentor_ig_links(
+                            app_to_revoke.user, released_ig_ids,
+                            exclude_application_id=app_to_revoke.id,
+                            actor_user_id=user_id,
+                        )
 
                 # Grant the tier being approved.
                 if instance.mentor_tier != MentorApplication.MentorTier.IG_MENTOR:
@@ -646,7 +979,8 @@ class MentorVerifySerializer(serializers.Serializer):
                     from .dash_mentor_helper import reconcile_mentor_ig_links, reconcile_mentor_ig_grants
 
                     reconcile_mentor_ig_links(
-                        instance.user, instance.preferred_ig_ids, user_id
+                        instance.user, instance.preferred_ig_ids, user_id,
+                        exclude_application_id=instance.id,
                     )
                     reconcile_mentor_ig_grants(
                         instance, user_id
@@ -802,6 +1136,26 @@ class SessionCreateSerializer(serializers.ModelSerializer):
         """
         return getattr(obj, '_recurrence_truncated', False)
 
+    def validate_title(self, value):
+        validate_safe_text(value)
+        return value
+
+    def validate_description(self, value):
+        if value:
+            validate_safe_text(value)
+            enforce_max_length(value, 5000)
+        return value
+
+    def validate_venue(self, value):
+        if value:
+            validate_safe_text(value)
+        return value
+
+    def validate_meeting_link(self, value):
+        if value:
+            validate_safe_text(value)
+        return value
+
     def validate(self, attrs):
         user_id = self.context.get("user_id")
         session_type = attrs.get('session_type')
@@ -923,6 +1277,16 @@ class SessionCreateSerializer(serializers.ModelSerializer):
 
             if session.is_recurring:
                 child_sessions, was_truncated = generate_recurring_sessions(session)
+                # Each occurrence needs its own MENTOR row too: completion records
+                # the mentor's minutes on it, and mentor counts key off it.
+                MentorshipSessionUserLink.objects.bulk_create([
+                    MentorshipSessionUserLink(
+                        session_id=child.id,
+                        user_id=user_id,
+                        participant_role=MentorshipSessionUserLink.ParticipantRole.MENTOR,
+                    )
+                    for child in child_sessions
+                ])
                 session._child_session_ids = [c.id for c in child_sessions]
                 session._recurrence_truncated = was_truncated
             else:
@@ -944,6 +1308,26 @@ class SessionUpdateSerializer(serializers.ModelSerializer):
             "venue",
             "max_participants"
         ]
+
+    def validate_title(self, value):
+        validate_safe_text(value)
+        return value
+
+    def validate_description(self, value):
+        if value:
+            validate_safe_text(value)
+            enforce_max_length(value, 5000)
+        return value
+
+    def validate_venue(self, value):
+        if value:
+            validate_safe_text(value)
+        return value
+
+    def validate_meeting_link(self, value):
+        if value:
+            validate_safe_text(value)
+        return value
 
     def validate(self, attrs):
         # Allow partial updates by fetching from instance if not in data
@@ -990,7 +1374,7 @@ class SessionUpdateSerializer(serializers.ModelSerializer):
         instance.save()
         return instance
 
-class SessionListSerializer(serializers.ModelSerializer):
+class SessionListSerializer(MeetingLinkPrivacyMixin, serializers.ModelSerializer):
     created_by_name = serializers.CharField(source='created_by.full_name', read_only=True)
     entity_name = serializers.SerializerMethodField()
     parent_session_id = serializers.CharField(read_only=True, allow_null=True)
@@ -1163,13 +1547,20 @@ class AvailabilitySlotCreateUpdateSerializer(serializers.ModelSerializer):
             "valid_to"
         ]
 
+    def validate_timezone(self, value):
+        if value:
+            import pytz
+            if value not in pytz.all_timezones_set:
+                raise serializers.ValidationError("Enter a valid IANA timezone name (e.g. Asia/Kolkata).")
+        return value
+
     def validate(self, attrs):
         start_time = attrs.get('start_time', self.instance.start_time if self.instance else None)
         end_time = attrs.get('end_time', self.instance.end_time if self.instance else None)
         weekday = attrs.get('weekday', self.instance.weekday if self.instance else None)
         valid_from = attrs.get('valid_from', self.instance.valid_from if self.instance else None)
         valid_to = attrs.get('valid_to', self.instance.valid_to if self.instance else None)
-        
+
         if start_time and end_time and start_time >= end_time:
             raise serializers.ValidationError("Start time must be before end time.")
             
@@ -1244,7 +1635,11 @@ class ParticipantJoinSerializer(serializers.Serializer):
                 raise serializers.ValidationError("You are not eligible to join this session.")
 
             if session.max_participants:
-                current_count = MentorshipSessionUserLink.objects.filter(session_id=session_id).count()
+                # Only learners use up places — the session's own mentor row doesn't.
+                current_count = MentorshipSessionUserLink.objects.filter(
+                    session_id=session_id,
+                    participant_role=MentorshipSessionUserLink.ParticipantRole.MENTEE,
+                ).count()
                 if current_count >= session.max_participants:
                     raise serializers.ValidationError("Session has reached its maximum participant limit.")
 
@@ -1260,7 +1655,11 @@ class ParticipantJoinSerializer(serializers.Serializer):
         return link
 
 class MentorAddParticipantSerializer(serializers.Serializer):
-    muid = serializers.CharField(required=True)
+    muid = serializers.CharField(required=True, max_length=100)
+
+    def validate_muid(self, value):
+        validate_safe_text(value)
+        return value
 
     def create(self, validated_data):
         mentor_id = self.context.get("user_id")
@@ -1285,7 +1684,11 @@ class MentorAddParticipantSerializer(serializers.Serializer):
                 raise serializers.ValidationError("Only scheduled sessions can accept participants.")
 
             if session.max_participants:
-                current_count = MentorshipSessionUserLink.objects.filter(session_id=session_id).count()
+                # Only learners use up places — the session's own mentor row doesn't.
+                current_count = MentorshipSessionUserLink.objects.filter(
+                    session_id=session_id,
+                    participant_role=MentorshipSessionUserLink.ParticipantRole.MENTEE,
+                ).count()
                 if current_count >= session.max_participants:
                     raise serializers.ValidationError("Session has reached its maximum participant limit.")
 
@@ -1315,6 +1718,8 @@ class ParticipantListSerializer(serializers.ModelSerializer):
     session_venue = serializers.CharField(source="session.venue", read_only=True)
     session_status = serializers.CharField(source="session.status", read_only=True)
     session_entity_id = serializers.CharField(source="session.entity_id", read_only=True)
+    # Lets learners' history tell company sessions apart (BE-11).
+    session_type = serializers.CharField(source="session.session_type", read_only=True)
     session_entity_name = serializers.SerializerMethodField()
 
     class Meta:
@@ -1339,6 +1744,7 @@ class ParticipantListSerializer(serializers.ModelSerializer):
             "session_venue",
             "session_status",
             "session_entity_id",
+            "session_type",
             "session_entity_name",
         ]
 
@@ -1383,6 +1789,11 @@ class ParticipantUpdateSerializer(serializers.ModelSerializer):
             "contributed_minutes"
         ]
 
+    def validate_progress_note(self, value):
+        if value:
+            validate_safe_text(value)
+        return value
+
     def validate(self, data):
         contributed_minutes = data.get('contributed_minutes')
         if contributed_minutes is not None and contributed_minutes <= 0:
@@ -1393,6 +1804,12 @@ class ParticipantFeedbackSerializer(serializers.ModelSerializer):
     class Meta:
         model = MentorshipSessionUserLink
         fields = ["feedback", "rating"]
+
+    def validate_feedback(self, value):
+        if value:
+            validate_safe_text(value)
+            enforce_max_length(value, 5000)
+        return value
 
     def validate(self, attrs):
         # Ensure at least one of feedback or rating is being submitted.
@@ -1448,9 +1865,38 @@ class AdminAssignMentorSerializer(serializers.Serializer):
         default=list,
         help_text="List of InterestGroup UUIDs — required for IG_MENTOR tier."
     )
-    about        = serializers.CharField(required=False, allow_blank=True, default=None)
-    expertise    = serializers.CharField(required=False, allow_blank=True, default=None)
-    hours        = serializers.IntegerField(required=False, min_value=0, default=0)
+    about        = serializers.CharField(required=False, allow_blank=True, default=None, max_length=1000)
+    expertise    = serializers.CharField(required=False, allow_blank=True, default=None, max_length=5000)
+    hours        = serializers.ChoiceField(
+        choices=UserMentor.HoursCommitment.choices, required=False, allow_null=True, default=None
+    )
+
+    def validate_user_muids(self, value):
+        for muid in value:
+            validate_safe_text(muid)
+            enforce_max_length(muid, 100)
+        return value
+
+    def validate_org_id(self, value):
+        if value:
+            validate_safe_text(value)
+        return value
+
+    def validate_ig_ids(self, value):
+        for ig_id in value:
+            validate_safe_text(ig_id)
+            enforce_max_length(ig_id, 36)
+        return value
+
+    def validate_about(self, value):
+        if value:
+            validate_safe_text(value)
+        return value
+
+    def validate_expertise(self, value):
+        if value:
+            validate_safe_text(value)
+        return value
 
     def validate(self, attrs):
         from db.user import User
@@ -1463,8 +1909,17 @@ class AdminAssignMentorSerializer(serializers.Serializer):
         # ── Resolve all user_muids ──────────────────────────────────────────
         resolved_users = {}
         invalid_muids  = []
+        # One query for the whole list. The muid column compares case- and
+        # accent-insensitively, so a muid not matched here by its lower-cased
+        # form is looked up on its own, as before.
+        by_muid = {
+            u.muid.lower(): u
+            for u in User.objects.filter(muid__in=attrs["user_muids"], suspended_at__isnull=True)
+        }
         for muid in attrs["user_muids"]:
-            user = User.objects.filter(muid=muid, suspended_at__isnull=True).first()
+            user = by_muid.get(muid.lower())
+            if user is None:
+                user = User.objects.filter(muid=muid, suspended_at__isnull=True).first()
             if user is None:
                 invalid_muids.append(muid)
             else:
@@ -1495,19 +1950,55 @@ class AdminAssignMentorSerializer(serializers.Serializer):
                 else:
                     attrs["_org"] = org
 
-        if tier == MentorApplication.MentorTier.IG_MENTOR:
-            ig_ids = attrs.get("ig_ids") or []
-            if not ig_ids:
-                errors["ig_ids"] = "ig_ids (non-empty list) is required for IG_MENTOR."
-            else:
-                invalid_igs = [
-                    ig_id for ig_id in ig_ids
-                    if not InterestGroup.objects.filter(id=ig_id).exists()
-                ]
-                if invalid_igs:
-                    errors["ig_ids"] = (
-                        f"The following IG IDs are invalid: {', '.join(invalid_igs)}"
-                    )
+        # Only IG_MENTOR needs ig_ids, but create() saves them for every tier.
+        ig_ids = attrs.get("ig_ids") or []
+        if ig_ids:
+            active = _active_ig_ids(ig_ids)
+            invalid_igs = [ig_id for ig_id in ig_ids if str(ig_id).lower() not in active]
+            if invalid_igs:
+                errors["ig_ids"] = (
+                    f"The following IG IDs are invalid or not active: {', '.join(invalid_igs)}"
+                )
+        elif tier == MentorApplication.MentorTier.IG_MENTOR:
+            errors["ig_ids"] = "ig_ids (non-empty list) is required for IG_MENTOR."
+
+        # Assigning ig_ids must not push any resolved user past the global
+        # active-IG cap once unioned with whatever they already hold via
+        # other APPROVED applications (see get_effective_ig_ids).
+        if ig_ids and not errors.get("ig_ids"):
+            from .dash_mentor_helper import get_effective_ig_ids, MAX_PREFERRED_IGS
+
+            # Every resolved user's APPROVED applications in one query, in pk
+            # order (the order .first() used per user).
+            approved_by_user = {}
+            for app in MentorApplication.objects.filter(
+                user__in=list(resolved_users.values()),
+                status=MentorApplication.Status.APPROVED,
+            ).order_by("pk"):
+                approved_by_user.setdefault(app.user_id, []).append(app)
+
+            org = attrs.get("_org")
+            over_limit_muids = []
+            for muid, user in resolved_users.items():
+                approved = approved_by_user.get(user.id, [])
+                existing_app = next(
+                    (app for app in approved
+                     if app.mentor_tier == tier and app.org_id == (org.id if org else None)),
+                    None,
+                )
+                effective = get_effective_ig_ids(
+                    user, ig_ids,
+                    exclude_application_id=existing_app.id if existing_app else None,
+                    approved_apps=approved,
+                )
+                if len(effective) > MAX_PREFERRED_IGS:
+                    over_limit_muids.append(muid)
+
+            if over_limit_muids:
+                errors["ig_ids"] = (
+                    f"Assigning these Interest Groups would exceed the maximum of "
+                    f"{MAX_PREFERRED_IGS} active Interest Groups for: {', '.join(over_limit_muids)}"
+                )
 
         if errors:
             raise serializers.ValidationError(errors)
@@ -1540,7 +2031,7 @@ class AdminAssignMentorSerializer(serializers.Serializer):
                 profile_data = {
                     "about": validated_data.get("about"),
                     "expertise": validated_data.get("expertise"),
-                    "hours": validated_data.get("hours", 0),
+                    "hours": validated_data.get("hours"),
                 }
                 UserMentor.objects.get_or_create(
                     user=user,
@@ -1624,7 +2115,9 @@ class AdminAssignMentorSerializer(serializers.Serializer):
                 # 5. Side-effects (IG links + org link)
                 if ig_ids:
                     from .dash_mentor_helper import reconcile_mentor_ig_links, reconcile_mentor_ig_grants
-                    reconcile_mentor_ig_links(user, ig_ids, admin_id)
+                    reconcile_mentor_ig_links(
+                        user, ig_ids, admin_id, exclude_application_id=application.id
+                    )
                     reconcile_mentor_ig_grants(application, admin_id)
 
                 if tier in (MentorApplication.MentorTier.CAMPUS_MENTOR, MentorApplication.MentorTier.COMPANY_MENTOR) and org:
@@ -1640,6 +2133,10 @@ class AdminAssignMentorSerializer(serializers.Serializer):
 
 class MentorDeactivationSerializer(serializers.Serializer):
     reason = serializers.CharField(required=True, max_length=500)
+
+    def validate_reason(self, value):
+        validate_safe_text(value)
+        return value
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1676,6 +2173,26 @@ class StudentSessionRequestSerializer(serializers.ModelSerializer):
             "venue",
             "max_participants",
         ]
+
+    def validate_title(self, value):
+        validate_safe_text(value)
+        return value
+
+    def validate_description(self, value):
+        if value:
+            validate_safe_text(value)
+            enforce_max_length(value, 5000)
+        return value
+
+    def validate_venue(self, value):
+        if value:
+            validate_safe_text(value)
+        return value
+
+    def validate_meeting_link(self, value):
+        if value:
+            validate_safe_text(value)
+        return value
 
     def validate(self, attrs):
         from db.task import UserIgLink
@@ -1813,17 +2330,10 @@ class StudentSessionRequestListSerializer(serializers.ModelSerializer):
             "created_at",
         ]
 
-    def get_entity_name(self, obj):
-        if obj.session_type == MentorshipSession.SessionType.IG_SESSION:
-            ig = InterestGroup.objects.filter(id=obj.entity_id).first()
-            return ig.name if ig else None
-        elif obj.session_type in (
-            MentorshipSession.SessionType.CAMPUS_SESSION,
-            MentorshipSession.SessionType.COMPANY_SESSION,
-        ):
-            org = Organization.objects.filter(id=obj.entity_id).first()
-            return org.title if org else None
-        return None
+    # Same lookup as the session list: list views pass
+    # context={"ig_map": ..., "org_map": ...} from build_entity_maps, so a page
+    # costs two queries instead of one per row.
+    get_entity_name = SessionListSerializer.get_entity_name
 
 
 class MentorStudentRequestVerifySerializer(serializers.Serializer):
@@ -1851,8 +2361,18 @@ class MentorStudentRequestVerifySerializer(serializers.Serializer):
     mode         = serializers.ChoiceField(
         choices=MentorshipSession.Mode.choices, required=False, allow_null=True
     )
-    meeting_link = serializers.CharField(required=False, allow_blank=True, allow_null=True)
-    venue        = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    meeting_link = serializers.CharField(required=False, allow_blank=True, allow_null=True, max_length=500)
+    venue        = serializers.CharField(required=False, allow_blank=True, allow_null=True, max_length=255)
+
+    def validate_meeting_link(self, value):
+        if value:
+            validate_safe_text(value)
+        return value
+
+    def validate_venue(self, value):
+        if value:
+            validate_safe_text(value)
+        return value
 
     def validate(self, attrs):
         from django.utils import timezone

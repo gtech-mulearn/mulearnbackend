@@ -15,6 +15,13 @@ from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.permissions import BasePermission
 
 from mulearnbackend.settings import SECRET_KEY
+from utils.permission import (
+    token_error_message,
+    _signed_payload,
+    _payload_cache_get,
+    _payload_cache_set,
+    check_token_family,
+)
 from utils.utils import DateTimeUtils
 
 class LaunchpadJWTPermission(BasePermission):
@@ -60,10 +67,7 @@ class LaunchpadJWTPermission(BasePermission):
 class LaunchpadJWTUtils:
     @staticmethod
     def fetch_user_type(request):
-        token = authentication.get_authorization_header(request).decode("utf-8").split()
-        payload = jwt.decode(
-            token[1], settings.SECRET_KEY, algorithms=["HS256"], verify=True
-        )
+        payload = _signed_payload(request)
         user_type = payload.get("user_type")
         if user_type is None:
             raise Exception(
@@ -73,10 +77,7 @@ class LaunchpadJWTUtils:
 
     @staticmethod
     def fetch_user_id(request):
-        token = authentication.get_authorization_header(request).decode("utf-8").split()
-        payload = jwt.decode(
-            token[1], settings.SECRET_KEY, algorithms=["HS256"], verify=True
-        )
+        payload = _signed_payload(request)
         user_id = payload.get("id")
         if user_id is None:
             raise Exception(
@@ -89,7 +90,8 @@ class LaunchpadJWTUtils:
         token_prefix = "Bearer"
         secret_key = SECRET_KEY
         try:
-            auth_header = get_authorization_header(request).decode("utf-8")
+            raw_header = get_authorization_header(request)
+            auth_header = raw_header.decode("utf-8")
             if not auth_header or not auth_header.startswith(token_prefix):
                 raise UnauthorizedAccessException("Invalid token header")
 
@@ -97,7 +99,12 @@ class LaunchpadJWTUtils:
             if not token:
                 raise UnauthorizedAccessException("Empty Token")
 
-            payload = jwt.decode(token, secret_key, algorithms=["HS256"], verify=True)
+            # Same signing key and algorithm as utils/permission.py, so the
+            # per-request decoded-payload cache is shared with it.
+            payload = _payload_cache_get(request, raw_header)
+            if payload is None:
+                payload = jwt.decode(token, secret_key, algorithms=["HS256"], verify=True)
+                _payload_cache_set(request, raw_header, payload)
 
             user_id = payload.get("id")
             expiry = datetime.strptime(payload.get("expiry"), "%Y-%m-%d %H:%M:%S%z")
@@ -105,30 +112,17 @@ class LaunchpadJWTUtils:
             if not user_id or expiry < DateTimeUtils.get_current_utc_time():
                 raise UnauthorizedAccessException("Token Expired or Invalid")
 
+            check_token_family(payload, "launchpad")
+
             return None, payload
-        except jwt.exceptions.InvalidSignatureError as e:
-            raise UnauthorizedAccessException(
-                {
-                    "hasError": True,
-                    "message": {"general": [str(e)]},
-                    "statusCode": 1000,
-                }
-            ) from e
-        except jwt.exceptions.DecodeError as e:
-            raise UnauthorizedAccessException(
-                {
-                    "hasError": True,
-                    "message": {"general": [str(e)]},
-                    "statusCode": 1000,
-                }
-            ) from e
         except AuthenticationFailed as e:
             raise UnauthorizedAccessException(str(e)) from e
         except Exception as e:
+            # Our own text or a generic one, never a library's (P1.4).
             raise UnauthorizedAccessException(
                 {
                     "hasError": True,
-                    "message": {"general": [str(e)]},
+                    "message": {"general": [token_error_message(e)]},
                     "statusCode": 1000,
                 }
             ) from e
@@ -140,3 +134,32 @@ class LaunchpadJWTUtils:
             return True
         except UnauthorizedAccessException:
             return False
+
+
+class MainOrLaunchpadJWTAuthentication(authentication.BaseAuthentication):
+    """For views that serve both main-app users and Launchpad companies or
+    recruiters. A token carrying `user_type` is checked as a Launchpad token,
+    any other token as a main-app token; each check enforces its own token
+    family (security audit C2/H13). The claim is only read here to choose the
+    check: the chosen check verifies the signature.
+    """
+
+    token_prefix = "Bearer"
+
+    def authenticate(self, request):
+        from utils.permission import JWTUtils
+
+        # Any header we can't read (non-UTF-8 bytes, not a JWT) goes to the main
+        # check, which refuses it with the normal 403 instead of a 500.
+        try:
+            auth_header = get_authorization_header(request).decode("utf-8")
+            token = auth_header[len(self.token_prefix):].strip() if auth_header.startswith(self.token_prefix) else ""
+            claims = jwt.decode(token, options={"verify_signature": False}) if token else {}
+        except (UnicodeDecodeError, jwt.exceptions.DecodeError):
+            claims = {}
+        if isinstance(claims, dict) and "user_type" in claims:
+            return LaunchpadJWTUtils.is_jwt_authenticated(request)
+        return JWTUtils.is_jwt_authenticated(request)
+
+    def authenticate_header(self, request):
+        return f'{self.token_prefix} realm="api"'

@@ -13,8 +13,13 @@ from utils.types import RoleType
 from utils.utils import CommonUtils
 
 from . import career_lab_serializers
+from utils.public_endpoint import public_endpoint
 
 CAREER_LAB_ADMIN_ROLES = [RoleType.ADMIN.value, RoleType.ASSOCIATE.value]
+
+# Columns present in the exported CSV that are system-managed and must be
+# ignored on re-import so an exported file can be re-imported unchanged.
+SYSTEM_GENERATED_FIELDS = {"id", "created_by", "created_at", "updated_by", "updated_at"}
 
 SEARCH_FIELDS = ["role", "organization", "title", "location"]
 SORT_FIELDS = {
@@ -121,7 +126,7 @@ class HiringAPI(APIView):
     )
     @role_required(CAREER_LAB_ADMIN_ROLES)
     def get(self, request):
-        queryset = _apply_filters(Hiring.objects.all(), request)
+        queryset = _apply_filters(Hiring.objects.all().order_by("-posted_date"), request)
         paginated_queryset = CommonUtils.get_paginated_queryset(
             queryset, request,
             search_fields=SEARCH_FIELDS,
@@ -226,6 +231,9 @@ class HiringCSVAPI(APIView):
             "Bulk import hiring postings from a CSV file. "
             "Expected columns: posted_date, role, organization, title, location, lastdate, "
             "applylink, jdlink, duration, remuneration, vacancies, extracontent. "
+            "System-generated columns from an exported CSV (id, created_by, created_at, "
+            "updated_by, updated_at) are ignored if present, so an exported file can be "
+            "re-imported unchanged. "
             "Import is create-only — existing rows are never updated."
         ),
     )
@@ -246,7 +254,11 @@ class HiringCSVAPI(APIView):
         created_count = 0
         row_errors = []
         for row_number, row in enumerate(reader, start=2):
-            cleaned_row = {key: (value if value not in ("", None) else None) for key, value in row.items()}
+            cleaned_row = {
+                key: (value if value not in ("", None) else None)
+                for key, value in row.items()
+                if key not in SYSTEM_GENERATED_FIELDS
+            }
             serializer = career_lab_serializers.HiringCSVRowSerializer(
                 data=cleaned_row, context={"user_id": user_id}
             )
@@ -262,6 +274,7 @@ class HiringCSVAPI(APIView):
         ).get_success_response()
 
 
+@public_endpoint(reason="Public hiring list")
 class PublicOngoingHiringAPI(APIView):
     permission_classes = []
 
@@ -272,16 +285,23 @@ class PublicOngoingHiringAPI(APIView):
         responses={200: career_lab_serializers.PublicOngoingHiringSerializer(many=True)},
     )
     def get(self, request):
-        queryset = Hiring.objects.filter(lastdate__gte=timezone.now().date())
+        queryset = Hiring.objects.filter(lastdate__gte=timezone.now().date()).order_by("-posted_date")
         queryset = _apply_filters(queryset, request)
-        serializer = career_lab_serializers.PublicOngoingHiringSerializer(queryset, many=True)
+        paginated_queryset = CommonUtils.get_paginated_queryset(
+            queryset, request,
+            search_fields=SEARCH_FIELDS,
+            sort_fields=SORT_FIELDS,
+        )
+        serializer = career_lab_serializers.PublicOngoingHiringSerializer(paginated_queryset.get("queryset"), many=True)
         return CustomResponse(
             response={
                 "data": serializer.data,
+                "pagination": paginated_queryset.get("pagination"),
             }
         ).get_success_response()
 
 
+@public_endpoint(reason="Public hiring list")
 class PublicPreviousHiringAPI(APIView):
     permission_classes = []
 
@@ -292,7 +312,7 @@ class PublicPreviousHiringAPI(APIView):
         responses={200: career_lab_serializers.PublicPreviousHiringSerializer(many=True)},
     )
     def get(self, request):
-        queryset = Hiring.objects.filter(lastdate__lt=timezone.now().date())
+        queryset = Hiring.objects.filter(lastdate__lt=timezone.now().date()).order_by("-posted_date")
         queryset = _apply_filters(queryset, request)
         paginated_queryset = CommonUtils.get_paginated_queryset(
             queryset, request,

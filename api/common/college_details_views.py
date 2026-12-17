@@ -8,10 +8,12 @@ from db.learning_circle import LearningCircle
 from utils.types import OrganizationType
 from api.dashboard.campus.serializers import CampusDetailsPublicSerializer
 from rest_framework.throttling import AnonRateThrottle
+from utils.public_endpoint import public_endpoint
 
 class CampusDetailsRateThrottle(AnonRateThrottle):
     rate = '60/minute'
 
+@public_endpoint(reason="Public campus page")
 class CollegeDetailsAPI(APIView):
     throttle_classes = [CampusDetailsRateThrottle]
 

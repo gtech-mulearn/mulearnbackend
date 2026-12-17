@@ -44,6 +44,7 @@ from django.contrib.auth.hashers import check_password
 from . import profile_serializer
 from .profile_serializer import LinkSocials, ResetPasswordSerialzier
 from .profile_serializer import UserTermSerializer
+from utils.public_endpoint import public_endpoint
 
 
 class UserProfileEditView(APIView):
@@ -250,6 +251,11 @@ class UserIgEditView(APIView):
         user_id = JWTUtils.fetch_user_id(request)
         user = User.objects.get(id=user_id)
 
+        old_ig_links = list(user.user_ig_link_user.all())
+        old_ig_ids = set(link.ig_id for link in old_ig_links)
+        old_role_links = list(user.user_role_link_user.all())
+        old_role_ids = set(link.role_id for link in old_role_links)
+
         serializer = profile_serializer.UserIgEditSerializer(
             user, data=request.data
         )
@@ -258,7 +264,35 @@ class UserIgEditView(APIView):
             return CustomResponse(response=serializer.errors).get_failure_response()
 
         serializer.save()
-        
+        new_ig_links = list(user.user_ig_link_user.all())
+        new_ig_ids = set(link.ig_id for link in new_ig_links)
+
+        old_ig_roles = set()
+        for ig_id in old_ig_ids:
+            ig = InterestGroup.objects.filter(id=ig_id).first()
+            if ig:
+                role = Role.objects.filter(title=ig.name).first()
+                if role:
+                    old_ig_roles.add(role.id)
+        UserRoleLink.objects.filter(user=user, role_id__in=old_ig_roles).delete()
+
+
+        new_ig_roles = set()
+        for ig_id in new_ig_ids:
+            ig = InterestGroup.objects.filter(id=ig_id).first()
+            if ig:
+                role = Role.objects.filter(title=ig.name).first()
+                if role:
+                    new_ig_roles.add(role.id)
+
+        for role_id in new_ig_roles:
+            if not UserRoleLink.objects.filter(user=user, role_id=role_id).exists():
+                UserRoleLink.objects.create(
+                    user=user,
+                    role_id=role_id,
+                    created_by=user,
+                    verified=True,
+                )
 
         DiscordWebhooks.general_updates(
             WebHookCategory.USER.value,
@@ -270,6 +304,9 @@ class UserIgEditView(APIView):
         ).get_success_response()
 
 
+@public_endpoint(
+    reason="Public profile by muid (private ones refused in code); without a muid the code requires a login",
+)
 class UserProfileAPI(APIView):
     @extend_schema(
         tags=['Dashboard - Profile'],
@@ -301,13 +338,18 @@ class UserProfileAPI(APIView):
                     queryset=UserIgLink.objects.select_related("ig"),
                 ),
             )
-            .select_related("wallet_user")
+            # Everything the serializer reads through a one-to-one: level name
+            # and is_public each cost a separate query without these.
+            .select_related(
+                "wallet_user", "user_lvl_link_user__level", "user_settings_user"
+            )
             .get(muid=user_muid)
         )
 
         if muid:
-            user_settings = UserSettings.objects.filter(user_id=user).first()
-            if not user_settings.is_public:
+            # Already loaded by select_related above.
+            user_settings = getattr(user, "user_settings_user", None)
+            if not user_settings or not user_settings.is_public:
                 return CustomResponse(
                     general_message="Private Profile"
                 ).get_failure_response()
@@ -317,6 +359,9 @@ class UserProfileAPI(APIView):
         return CustomResponse(response=serializer.data).get_success_response()
 
 
+@public_endpoint(
+    reason="Public profile: karma log by muid (private ones refused in code); without a muid the code requires a login",
+)
 class UserLogAPI(APIView):
     @extend_schema(
         tags=['Dashboard - Profile'],
@@ -344,9 +389,12 @@ class UserLogAPI(APIView):
             JWTUtils.is_jwt_authenticated(request)
             user_id = JWTUtils.fetch_user_id(request)
 
+        # The response is the whole approved log (the frontend does not page
+        # it), so only the three columns the serializer reads are loaded.
         karma_activity_log = (
             KarmaActivityLog.objects.filter(user=user_id, appraiser_approved=True)
             .select_related("task")
+            .only("karma", "created_at", "task__title")
             .order_by("-created_at")
         )
 
@@ -420,23 +468,17 @@ class ShareUserProfileAPI(APIView):
             user_uuid = JWTUtils.fetch_user_id(request)
             data = f"{settings.FR_DOMAIN_NAME}/profile/{user_uuid}"
 
-            qr = qrcode.QRCode(
-                version=1,
-                error_correction=qrcode.constants.ERROR_CORRECT_H,
-                box_size=10,
-                border=4,
-            )
-            qr.add_data(data)
-            qr.make(fit=True)
-
-            img = qr.make_image(fill_color="black", back_color="white")
-
+            # (A first QR image used to be rendered here and then discarded;
+            # only the logo version below is saved.)
             logo_url = (
                 f"{settings.FR_DOMAIN_NAME}/favicon.ico/"  # Replace with your logo URL
             )
-            logo_response = requests.get(logo_url)
+            try:
+                logo_response = requests.get(logo_url, timeout=(3, 10))
+            except requests.exceptions.RequestException:
+                logo_response = None
 
-            if logo_response.status_code == 200:
+            if logo_response is not None and logo_response.status_code == 200:
                 logo_image = Image.open(BytesIO(logo_response.content))
             else:
                 return CustomResponse(
@@ -476,6 +518,9 @@ class ShareUserProfileAPI(APIView):
             ).get_success_response()
 
 
+@public_endpoint(
+    reason="Public profile: levels by muid (private ones refused in code); without a muid the code requires a login",
+)
 class UserLevelsAPI(APIView):
     @extend_schema(
         tags=['Dashboard - Profile'],
@@ -511,6 +556,7 @@ class UserLevelsAPI(APIView):
         return CustomResponse(response=serializer.data).get_success_response()
 
 
+@public_endpoint(reason="Public profile: rank by muid")
 class UserRankAPI(APIView):
     @extend_schema(
         tags=['Dashboard - Profile'],
@@ -518,12 +564,14 @@ class UserRankAPI(APIView):
         responses={200: profile_serializer.UserRankSerializer},
     )
     def get(self, request, muid):
-        user = User.objects.filter(muid=muid).first()
+        user = User.objects.filter(muid=muid).select_related("wallet_user").first()
 
         if user is None:
             return CustomResponse(general_message="Invalid muid").get_failure_response()
 
-        roles = [role.role.title for role in UserRoleLink.objects.filter(user=user)]
+        roles = list(
+            UserRoleLink.objects.filter(user=user).values_list("role__title", flat=True)
+        )
 
         serializer = profile_serializer.UserRankSerializer(
             user, many=False, context={"roles": roles}
@@ -531,6 +579,9 @@ class UserRankAPI(APIView):
         return CustomResponse(response=serializer.data).get_success_response()
 
 
+@public_endpoint(
+    reason="Public profile: social links by muid (private ones refused in code); without a muid the code requires a login",
+)
 class GetSocialsAPI(APIView):
     @extend_schema(tags=['Dashboard - Profile'], description="Retrieve Get Socials.",
         responses={200: profile_serializer.LinkSocials},
@@ -577,6 +628,13 @@ class SocialsAPI(APIView):
         )
 
         if serializer.is_valid():
+            if serializer.instance is None:
+                # Accounts created outside registration have no socials row;
+                # without one, save() falls into create() with no user and
+                # fails on the NOT NULL user_id.
+                serializer.instance = Socials.objects.create(
+                    user_id=user_id, created_by_id=user_id, updated_by_id=user_id
+                )
             serializer.save()
 
             return CustomResponse(
@@ -622,6 +680,7 @@ class ResetPasswordAPI(APIView):
         ).get_success_response()
 
 
+@public_endpoint(reason="Shared profile QR code (private profiles refused in code)")
 class QrcodeRetrieveAPI(APIView):
     @extend_schema(tags=['Dashboard - Profile'], description="Retrieve Qrcode Retrieve.",
         responses={200: profile_serializer.UserShareQrcode},
@@ -651,6 +710,7 @@ class QrcodeRetrieveAPI(APIView):
             ).get_failure_response()
 
 
+@public_endpoint(reason="Public profile: badges by muid")
 class BadgesAPI(APIView):
     @extend_schema(tags=['Dashboard - Profile'], description="Retrieve Badges.",
         responses={200: inline_serializer("ProfileBadgesResponse", fields={
@@ -663,11 +723,18 @@ class BadgesAPI(APIView):
             user = User.objects.get(muid=muid)
             hastags = TFPTasksHashtags.get_all_values()
             response_data = {"full_name": user.full_name, "completed_tasks": []}
+            # One query for all hashtags (was one per hashtag). For each
+            # hashtag the lowest-id log wins, the row .first() returned.
+            first_title = {}
+            for tag, title in (
+                KarmaActivityLog.objects.filter(user=user, task__hashtag__in=hastags)
+                .order_by("pk")
+                .values_list("task__hashtag", "task__title")
+            ):
+                first_title.setdefault(tag, title)
             for tag in hastags:
-                if log := KarmaActivityLog.objects.filter(
-                    user=user, task__hashtag=tag
-                ).first():
-                    response_data["completed_tasks"].append(log.task.title)
+                if tag in first_title:
+                    response_data["completed_tasks"].append(first_title[tag])
             return CustomResponse(response=response_data).get_success_response()
         except User.DoesNotExist:
             return CustomResponse(
@@ -676,12 +743,27 @@ class BadgesAPI(APIView):
 
 
 class UsertermAPI(APIView):
+    # Security audit (M13): login required, and a user may only read or approve
+    # their own terms. The muid stays in the URL for compatibility but must
+    # match the token's muid.
+    permission_classes = [CustomizePermission]
+
+    @staticmethod
+    def _not_self(request, muid):
+        if muid != JWTUtils.fetch_muid(request):
+            return CustomResponse(
+                general_message="You can only manage your own user terms."
+            ).get_unauthorized_response()
+        return None
+
     @extend_schema(
         tags=['Dashboard - Profile'],
         description="Create Userterm.",
         responses={200: UserTermSerializer},
     )
     def post(self, request, muid):
+        if denied := self._not_self(request, muid):
+            return denied
         try:
             user = User.objects.get(muid=muid)
         except User.DoesNotExist:
@@ -717,6 +799,8 @@ class UsertermAPI(APIView):
         responses={200: UserTermSerializer},
     )
     def get(self, request, muid):
+        if denied := self._not_self(request, muid):
+            return denied
         try:
             user = User.objects.get(muid=muid)
         except User.DoesNotExist:
@@ -739,6 +823,7 @@ class UsertermAPI(APIView):
             return CustomResponse(response=response_data).get_failure_response()
 
 
+@public_endpoint(reason="Public karma feed: last month's top user and college")
 class KarmaFeedAPI(APIView):
     @extend_schema(tags=['Dashboard - Profile'], description="Retrieve Karma Feed.",
         responses={200: inline_serializer("ProfileKarmaFeedResponse", fields={
@@ -859,23 +944,20 @@ class UserLevelFeedAPI(APIView):
                     "user_karma": 0,
                 }
             ).get_success_response()
-        user_karma = (
-            KarmaActivityLog.objects.select_related("task")
-            .filter(
-                user_id=user_id,
-                appraiser_approved=True,
-                task__level_id=user_level.get("level_id"),
-            )
-            .annotate(total_karma=Sum("karma"))
-            .values("total_karma")
-            .first()
-        )
+        # aggregate(), not annotate(): annotating each log row with Sum("karma")
+        # groups by row, so .first() returned one row's karma instead of the
+        # total earned at this level.
+        user_karma = KarmaActivityLog.objects.filter(
+            user_id=user_id,
+            appraiser_approved=True,
+            task__level_id=user_level.get("level_id"),
+        ).aggregate(total_karma=Sum("karma"))
         return CustomResponse(
             response={
                 "level_order": user_level.get("level__level_order"),
                 "level_name": user_level.get("level__name"),
                 "level_karma": user_level.get("level__karma"),
-                "user_karma": user_karma.get("total_karma", 0) if user_karma else 0,
+                "user_karma": user_karma.get("total_karma") or 0,
             }
         ).get_success_response()
 
@@ -952,6 +1034,10 @@ class UserPreferencesAPI(APIView):
         return CustomResponse(response=serializer.errors).get_failure_response()
 
     
+@public_endpoint(
+    reason="Public profile summary by muid",
+    review="returns name, college and domains of any muid without the is_public check",
+)
 class UserPermuteAPI(APIView):
     @extend_schema(
         tags=['Dashboard - Profile'],

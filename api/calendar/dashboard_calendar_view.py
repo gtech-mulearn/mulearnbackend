@@ -10,7 +10,6 @@ Role-based rules:
   Enabler       → global + IG + campus + company events
   Unauthenticated → global events + all IG-scoped events
 """
-
 from datetime import datetime, timedelta
 
 from django.db.models import Prefetch, Q
@@ -32,6 +31,7 @@ from utils.types import RoleType
 
 from . import serializers as calendar_serializers
 from api.dashboard.events.serializers import EventCalendarItemSerializer
+from utils.public_endpoint import public_endpoint
 
 
 # ───────────────────────────────────────────────────────────────
@@ -169,6 +169,9 @@ def _build_event_filter(user_role, user_ig_ids, user_org_ids):
 # Main View
 # ───────────────────────────────────────────────────────────────
 
+@public_endpoint(
+    reason="Events calendar; a token, when sent, is checked in code for the personal view",
+)
 class DashboardCalendarAPI(APIView):
     """
     GET /calendar/dashboard/

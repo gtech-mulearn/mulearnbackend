@@ -11,6 +11,7 @@ from db.task import InterestGroup, KarmaActivityLog, TaskList, UserIgLink
 from db.user import User
 from utils.exception import CustomException
 from utils.response import CustomResponse
+from utils.utils import external_json_request
 from utils.types import IntegrationType
 from utils.utils import DateTimeUtils, send_template_mail
 
@@ -19,8 +20,10 @@ from . import kkem_helper
 from .kkem_serializer import KKEMAuthorization, KKEMUserSerializer
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiResponse
 from rest_framework import serializers as s
+from utils.public_endpoint import public_endpoint
 
 
+@public_endpoint(reason="KKEM partner API: @token_required checks the partner key")
 class KKEMBulkKarmaAPI(APIView):
     @integrations_helper.token_required(IntegrationType.KKEM.value)
     @extend_schema(
@@ -42,19 +45,9 @@ class KKEMBulkKarmaAPI(APIView):
                     "user_ig_link_user",
                     queryset=UserIgLink.objects.select_related("ig"),
                 ),
-                Prefetch(
-                    "karma_activity_log_user",
-                    queryset=KarmaActivityLog.objects.filter(
-                        appraiser_approved=True
-                    ).prefetch_related(
-                        Prefetch(
-                            "task",
-                            queryset=TaskList.objects.all().prefetch_related(
-                                Prefetch("ig", queryset=InterestGroup.objects.all())
-                            ),
-                        )
-                    ),
-                ),
+                # (Every approved karma log, with its task and IG, used to be
+                # prefetched here; the per-IG sums now come from one grouped
+                # query, KKEMUserSerializer.ig_karma_by_user.)
             )
             .distinct()
         )
@@ -72,11 +65,16 @@ class KKEMBulkKarmaAPI(APIView):
                     general_message="Invalid datetime format",
                 ).get_failure_response()
 
-        serialized_users = KKEMUserSerializer(base_queryset, many=True)
+        users = list(base_queryset)
+        serialized_users = KKEMUserSerializer(
+            users, many=True,
+            context={"ig_karma": KKEMUserSerializer.ig_karma_by_user([user.id for user in users])},
+        )
 
         return CustomResponse(response=serialized_users.data).get_success_response()
 
 
+@public_endpoint(reason="KKEM partner API: @token_required checks the partner key")
 class KKEMIndividualKarmaAPI(APIView):
     @integrations_helper.token_required(IntegrationType.KKEM.value)
     @extend_schema(
@@ -104,6 +102,10 @@ class KKEMIndividualKarmaAPI(APIView):
         return CustomResponse(response=serializer.data).get_success_response()
 
 
+@public_endpoint(
+    reason="KKEM account linking: request and email confirmation",
+    review="M5: KKEM integration hardening",
+)
 class KKEMAuthorizationAPI(APIView):
     @extend_schema(tags=['Integrations - Kkem'], description="Create K K E M Authorization.",
         responses={200: OpenApiResponse(description="Authorization created; confirmation email sent.")},
@@ -176,6 +178,10 @@ class KKEMAuthorizationAPI(APIView):
             return CustomResponse(general_message=str(e)).get_failure_response()
 
 
+@public_endpoint(
+    reason="KKEM account linking: log in with the muLearn password",
+    review="H4: no throttle yet (P1.5)",
+)
 class KKEMIntegrationLogin(APIView):
     @extend_schema(tags=['Integrations - Kkem'], description="Create K K E M Integration Login.",
         responses={200: inline_serializer(
@@ -232,6 +238,10 @@ class KKEMIntegrationLogin(APIView):
             return CustomResponse(general_message=str(e)).get_failure_response()
 
 
+@public_endpoint(
+    reason="KKEM: jobseeker details for KKEM's encrypted link",
+    review="M5: AES-ECB link data, calls KKEM with muLearn's key",
+)
 class KKEMdetailsFetchAPI(APIView):
     @extend_schema(tags=['Integrations - Kkem'], description="Retrieve K K E Mdetails Fetch.",
         responses={200: OpenApiResponse(description="KKEM jobseeker details returned from the KKEM API.")},
@@ -244,11 +254,15 @@ class KKEMdetailsFetchAPI(APIView):
             integration = Integration.objects.get(name=IntegrationType.KKEM.value)
             token, BASE_URL = integration.token, integration.base_url
 
-            response = requests.post(
-                url=f"{BASE_URL}/MuLearn/api/jobseeker-details",
+            response, failure = external_json_request(
+                "post",
+                f"{BASE_URL}/MuLearn/api/jobseeker-details",
+                "KKEM",
                 data=f'{{"job_seeker_id": {jsid}}}',
                 headers={"Authorization": f"Bearer {token}"},
             )
+            if failure:
+                return failure
             response_data = response.json()
 
             if "response" in response_data:
@@ -269,6 +283,10 @@ class KKEMdetailsFetchAPI(APIView):
             return CustomResponse(general_message=str(e)).get_failure_response()
 
 
+@public_endpoint(
+    reason="KKEM: muid for KKEM's encrypted link",
+    review="M5: AES-ECB link data without a MAC",
+)
 class KKEMUserStatusAPI(APIView):
     @extend_schema(tags=['Integrations - Kkem'], description="Retrieve K K E M User Status.",
         responses={200: KKEMUserSerializer},
@@ -284,6 +302,7 @@ class KKEMUserStatusAPI(APIView):
             return CustomResponse(general_message=str(e)).get_failure_response()
 
 
+@public_endpoint(reason="KKEM partner API: @token_required checks the partner key")
 class HackathonStatsAPI(APIView):
     @integrations_helper.token_required(IntegrationType.KKEM.value)
     @extend_schema(tags=['Integrations - Kkem'], description="Retrieve Hackathon Stats.",

@@ -1,26 +1,37 @@
-from PIL import Image
 from django.core.files.storage import FileSystemStorage
-from django.db.models import Count
+from django.db.models import Count, Q
 from rest_framework.views import APIView
 from django.db import transaction
 from db.task import InterestGroup
 from db.user import User, Role
+from db.campus import CampusExecomRole
 from utils.permission import CustomizePermission
 from utils.permission import JWTUtils, role_required
+from utils.ig_limits import get_max_interest_groups
+from utils.ig_members import (
+    ACTIVE_LEARNER_FILTER,
+    IG_LIST_KEY_DASHBOARD_ANON,
+    IG_LIST_KEY_DASHBOARD_MEMBERS,
+    IG_LIST_KEY_PUBLIC,
+    cached_ig_list,
+)
 from utils.response import CustomResponse
 from utils.types import RoleType, WebHookActions, WebHookCategory, InterestGroupStatus
 from utils.utils import CommonUtils, DiscordWebhooks
+from utils import media_service
+from utils.media_purposes import get_purpose
 from .dash_ig_serializer import (
     InterestGroupSerializer,
     InterestGroupCreateUpdateSerializer,
     InterestGroupLeadSummarySerializer,
     InterestGroupRequestSerializer,
     InterestGroupRequestGetSerializer,
+    PublicInterestGroupSerializer,
 )
 import json
+from django.core.cache import cache
 import uuid
 from django.utils.decorators import method_decorator
-from django.views.decorators.cache import cache_page
 from api.dashboard.roles.dash_roles_serializer import RoleDashboardSerializer
 from db.task import UserIgLink,UserIgLvlLink, Level
 from db.user import Role, UserMentor, UserRoleLink
@@ -28,6 +39,7 @@ from utils.types import RoleType
 from utils.utils import DateTimeUtils
 from drf_spectacular.utils import extend_schema
 from api.notification.notifications_utils import NotificationUtils
+from utils.public_endpoint import public_endpoint
 
 
 def _validate_muids(request_data, fields=("leads", "mentors", "thinktank")):
@@ -66,41 +78,68 @@ def _validate_muids(request_data, fields=("leads", "mentors", "thinktank")):
     return True, None
 
 
-IG_IMAGE_MAX_SIZE_BYTES = 5 * 1024 * 1024  # 5 MB
+# Image fields on IG create/edit requests -> upload purpose (utils/media_purposes.py).
+# Value: a media id from POST /api/v1/media/uploads/ (attach or replace),
+# null or "" (remove), or the field left out (no change).
+IG_IMAGE_FIELDS = {"cover_media_id": "ig_cover", "icon_media_id": "ig_icon"}
 
 
-def _ig_image_path(image_type, ig_id):
-    return f"interest_group/{image_type}/{ig_id}.png"
+def _pop_ig_images(request_data):
+    """
+    Take the image fields out of the request data (the strict serializer
+    rejects unknown keys) and check their shape. Returns ({purpose: value}, error).
+    """
+    images = {}
+    for field, purpose_name in IG_IMAGE_FIELDS.items():
+        if field not in request_data:
+            continue
+        value = request_data.get(field)
+        request_data.pop(field, None)
+        try:
+            media_service.parse_media_ids(value, get_purpose(purpose_name))
+        except media_service.MediaError as e:
+            return None, f"{field}: {e}"
+        images[purpose_name] = value
+    return images, None
 
 
-def _validate_ig_image(image):
-    """Returns an error message string if `image` isn't an acceptable upload,
-    else None. content_type is client-supplied and spoofable, so the actual
-    bytes are decoded with Pillow rather than trusted at face value."""
-    if not image.content_type.startswith("image/"):
-        return "Expected an image file"
-
-    if image.size > IG_IMAGE_MAX_SIZE_BYTES:
-        return "Image must be under 5 MB"
-
-    try:
-        Image.open(image).verify()
-    except Exception:
-        return "Invalid or corrupted image file"
-    image.seek(0)
-
-    return None
-
-
-def _save_ig_image(image_type, ig_id, image):
+def _apply_ig_images(ig, images, user_id):
+    """
+    Attach/replace/remove IG images. Call inside the transaction that saves the
+    IG; raises MediaError so the whole save rolls back. Replaced images are
+    deleted later by the cleanup task.
+    """
     fs = FileSystemStorage()
-    filename = _ig_image_path(image_type, ig_id)
-    # Must delete before save: FileSystemStorage.save() renames on collision
-    # (e.g. "<id>_abc123.png") instead of overwriting, which would desync the
-    # fixed path the cover_image/icon_image properties reconstruct.
-    if fs.exists(filename):
-        fs.delete(filename)
-    fs.save(filename, image)
+    for purpose_name, value in images.items():
+        purpose = get_purpose(purpose_name)
+        media_service.set_attachments(purpose, ig.id, value, user_id)
+        # A pre-migration file on local disk would show again through the
+        # cover_image/icon_image fallback, so it goes once a new value is saved.
+        legacy_path = ig.legacy_image_path(purpose.role)
+        if fs.exists(legacy_path):
+            transaction.on_commit(lambda path=legacy_path: fs.delete(path))
+    ig._media = None  # read the new images on next access
+
+
+def _ig_image_fields(ig):
+    """Image fields for responses built from the create/update serializer."""
+    return {
+        "cover_media_id": ig.cover_media_id,
+        "icon_media_id": ig.icon_media_id,
+        "cover_image": ig.cover_image,
+        "icon_image": ig.icon_image,
+    }
+
+
+def _save_ig(serializer, images, user_id, **save_kwargs):
+    """Save the IG and its images together. Returns (ig, error message)."""
+    try:
+        with transaction.atomic():
+            ig = serializer.save(**save_kwargs)
+            _apply_ig_images(ig, images, user_id)
+    except media_service.MediaError as e:
+        return None, str(e)
+    return ig, None
 
 
 # " IGLead" — derived rather than hardcoded so it tracks IG_LEAD_ROLE().
@@ -138,79 +177,6 @@ def _can_manage_ig(roles, ig):
         or RoleType.IG_LEAD.value in roles
         or RoleType.IG_LEAD_ROLE(ig.code) in roles
     )
-
-
-class InterestGroupImageAPI(APIView):
-    """
-    Upload/replace/remove an Interest Group's cover image or icon image.
-
-    Mirrors the FileSystemStorage convention used for user profile cover
-    pics (profile_view.UserProfileCoverView) and impact project images
-    (impact_project_view.ImpactProjectImageAPI) — files live under
-    MEDIA_ROOT, not as a DB column, keyed by the IG's id.
-
-    `image_type` ("cover" or "icon") is bound per-URL via urls.py so the
-    same view backs both <pk>/cover-image/ and <pk>/icon-image/.
-    """
-    authentication_classes = [CustomizePermission]
-
-    def _field_name(self, image_type):
-        return "cover_image" if image_type == "cover" else "icon_image"
-
-    @extend_schema(
-        tags=['Dashboard - Ig'],
-        description="Upload or replace an Interest Group's cover/icon image.",
-    )
-    def post(self, request, pk, image_type):
-        roles = JWTUtils.fetch_role(request)
-
-        ig = InterestGroup.objects.filter(id=pk).first()
-        if not ig:
-            return CustomResponse(general_message="Interest Group Does Not Exist").get_failure_response()
-
-        if not _can_manage_ig(roles, ig):
-            return CustomResponse(
-                general_message="You do not have permission to manage this Interest Group"
-            ).get_failure_response()
-
-        image = request.FILES.get("image")
-        if image is None:
-            return CustomResponse(general_message="No image provided").get_failure_response()
-
-        error = _validate_ig_image(image)
-        if error:
-            return CustomResponse(general_message=error).get_failure_response()
-
-        _save_ig_image(image_type, ig.id, image)
-
-        return CustomResponse(
-            response={self._field_name(image_type): getattr(ig, self._field_name(image_type))}
-        ).get_success_response()
-
-    @extend_schema(
-        tags=['Dashboard - Ig'],
-        description="Remove an Interest Group's cover/icon image.",
-    )
-    def delete(self, request, pk, image_type):
-        roles = JWTUtils.fetch_role(request)
-
-        ig = InterestGroup.objects.filter(id=pk).first()
-        if not ig:
-            return CustomResponse(general_message="Interest Group Does Not Exist").get_failure_response()
-
-        if not _can_manage_ig(roles, ig):
-            return CustomResponse(
-                general_message="You do not have permission to manage this Interest Group"
-            ).get_failure_response()
-
-        fs = FileSystemStorage()
-        filename = _ig_image_path(image_type, ig.id)
-        if not fs.exists(filename):
-            return CustomResponse(general_message="No image found").get_failure_response()
-
-        fs.delete(filename)
-
-        return CustomResponse(general_message="Image removed successfully").get_success_response()
 
 
 class InterestGroupAPI(APIView):
@@ -260,10 +226,12 @@ class InterestGroupAPI(APIView):
                 data=ig_serializer_data, pagination=paginated_queryset.get("pagination")
             )
 
+        # Prefetching user_ig_link_ig loaded every member of every IG on the
+        # page; the serializer only reads the active mentors.
         ig_queryset = (
-            InterestGroup.objects.select_related("created_by", "updated_by")
-            .prefetch_related("user_ig_link_ig")
-            .annotate(members=Count("user_ig_link_ig"))
+            InterestGroup.objects.select_related("created_by", "updated_by", "sponsor_company")
+            .prefetch_related(*ig_serializer_prefetches())
+            .annotate(members=_ig_member_count())
             .all()
         )
         paginated_queryset = CommonUtils.get_paginated_queryset(
@@ -285,8 +253,9 @@ class InterestGroupAPI(APIView):
             },
         )
 
+        page = list(paginated_queryset.get("queryset"))
         ig_serializer_data = InterestGroupSerializer(
-            paginated_queryset.get("queryset"), many=True
+            page, many=True, context=get_ig_list_context(page)
         ).data
 
         return CustomResponse().paginated_response(
@@ -297,9 +266,8 @@ class InterestGroupAPI(APIView):
     @extend_schema(
         tags=['Dashboard - Ig'],
         description=(
-            "Create Interest Group. Accepts multipart/form-data with optional "
-            "'cover_image'/'icon_image' file fields to set both images in the "
-            "same request; JSON (no images) still works."
+            "Create Interest Group. Accepts optional 'cover_media_id'/'icon_media_id' "
+            "(media ids from POST /api/v1/media/uploads/, after the upload finished)."
         ),
         request=InterestGroupCreateUpdateSerializer,
         responses={200: RoleDashboardSerializer},
@@ -314,15 +282,12 @@ class InterestGroupAPI(APIView):
         if not is_valid:
             return CustomResponse(general_message=error_msg).get_failure_response()
 
-        # Validate any inline images up front, before creating anything —
-        # a bad file must not leave a half-created IG behind.
-        cover_file = request.FILES.get("cover_image")
-        icon_file = request.FILES.get("icon_image")
-        for image in (cover_file, icon_file):
-            if image is not None:
-                error = _validate_ig_image(image)
-                if error:
-                    return CustomResponse(general_message=error).get_failure_response()
+        # Optional images (media ids from POST /api/v1/media/uploads/). They are
+        # attached in the same transaction as the INSERT, so a bad id leaves no
+        # half-created IG behind.
+        images, error = _pop_ig_images(request_data)
+        if error:
+            return CustomResponse(general_message=error).get_failure_response()
 
         # serialize JSON-able fields to strings for DB storage
         for fld in [
@@ -347,46 +312,44 @@ class InterestGroupAPI(APIView):
         )
 
         if serializer.is_valid():
-            with transaction.atomic():
-                ig_instance = serializer.save()
+            ig_name = request_data.get("name")
+            ig_code = request_data.get("code")
+            roles_to_ensure = [
+                {
+                    "title": ig_name,
+                    "description": f"{ig_name} Interest Group Member",
+                    "is_execom_role": False,
+                },
+                {
+                    "title": RoleType.IG_CAMPUS_LEAD_ROLE(ig_code),
+                    "description": f"{ig_name} Interest Group Campus Lead",
+                    "is_execom_role": True,
+                },
+                {
+                    "title": RoleType.IG_LEAD_ROLE(ig_code),
+                    "description": f"{ig_name} Interest Group Lead",
+                    "is_execom_role": False,
+                },
+            ]
 
-                if cover_file is not None:
-                    _save_ig_image("cover", ig_instance.id, cover_file)
-                if icon_file is not None:
-                    _save_ig_image("icon", ig_instance.id, icon_file)
+            try:
+                with transaction.atomic():
+                    ig_instance = serializer.save()
+                    _apply_ig_images(ig_instance, images, user_id)
 
-                ig_name = request_data.get("name")
-                ig_code = request_data.get("code")
-
-                roles_to_ensure = [
-                    {
-                        "title": ig_name,
-                        "description": f"{ig_name} Interest Group Member",
-                        "is_execom_role": False,
-                    },
-                    {
-                        "title": RoleType.IG_CAMPUS_LEAD_ROLE(ig_code),
-                        "description": f"{ig_name} Interest Group Campus Lead",
-                        "is_execom_role": True,
-                    },
-                    {
-                        "title": RoleType.IG_LEAD_ROLE(ig_code),
-                        "description": f"{ig_name} Interest Group Lead",
-                        "is_execom_role": False,
-                    },
-                ]
-
-                for role_data in roles_to_ensure:
-                    Role.objects.get_or_create(
-                        title=role_data["title"],
-                        defaults={
-                            "id": str(uuid.uuid4()),
-                            "description": role_data["description"],
-                            "created_by_id": request_data.get("created_by"),
-                            "updated_by_id": request_data.get("updated_by"),
-                            "is_execom_role": role_data["is_execom_role"],
-                        }
-                    )
+                    for role_data in roles_to_ensure:
+                        Role.objects.get_or_create(
+                            title=role_data["title"],
+                            defaults={
+                                "id": str(uuid.uuid4()),
+                                "description": role_data["description"],
+                                "created_by_id": request_data.get("created_by"),
+                                "updated_by_id": request_data.get("updated_by"),
+                                "is_execom_role": role_data["is_execom_role"],
+                            }
+                        )
+            except media_service.MediaError as e:
+                return CustomResponse(general_message=str(e)).get_failure_response()
 
             DiscordWebhooks.general_updates(
                 WebHookCategory.INTEREST_GROUP.value,
@@ -396,10 +359,7 @@ class InterestGroupAPI(APIView):
             )
 
             response_data = dict(serializer.data)
-            if cover_file is not None:
-                response_data["cover_image"] = ig_instance.cover_image
-            if icon_file is not None:
-                response_data["icon_image"] = ig_instance.icon_image
+            response_data.update(_ig_image_fields(ig_instance))
 
             return CustomResponse(
                 response={"interestGroup": response_data}
@@ -421,7 +381,7 @@ class InterestGroupAPI(APIView):
         ig_old_name = ig.name
         ig_old_code = ig.code
 
-        request_data = request.data
+        request_data = request.data.copy()
 
         # Validate MUIDs for leads/mentors before serializing
         is_valid, error_msg = _validate_muids(request_data)
@@ -444,12 +404,18 @@ class InterestGroupAPI(APIView):
                     pass
         request_data["updated_by"] = user_id
 
+        images, error = _pop_ig_images(request_data)
+        if error:
+            return CustomResponse(general_message=error).get_failure_response()
+
         serializer = InterestGroupCreateUpdateSerializer(
             data=request_data, instance=ig, partial=True
         )
 
         if serializer.is_valid():
-            serializer.save()
+            _, error = _save_ig(serializer, images, user_id)
+            if error:
+                return CustomResponse(general_message=error).get_failure_response()
             ig_new_name = ig.name
             ig_new_code = ig.code
 
@@ -465,11 +431,47 @@ class InterestGroupAPI(APIView):
             ).first()
 
             if ig_campus_lead_role:
-                ig_campus_lead_role.title = ig_new_code + " CampusLead"
+                ig_campus_lead_role.title = RoleType.IG_CAMPUS_LEAD_ROLE(ig_new_code)
                 ig_campus_lead_role.description = (
                     ig_new_name + " Interest Group Campus Lead"
                 )
                 ig_campus_lead_role.save()
+
+            # Co-Lead is a peer role to Campus Lead above and must be renamed the same way —
+            # otherwise its holder is silently orphaned under the old code (see PR history).
+            ig_campus_colead_role = Role.objects.filter(
+                title=RoleType.IG_CAMPUS_COLEAD_ROLE(ig_old_code)
+            ).first()
+
+            if ig_campus_colead_role:
+                ig_campus_colead_role.title = RoleType.IG_CAMPUS_COLEAD_ROLE(ig_new_code)
+                ig_campus_colead_role.description = (
+                    ig_new_name + " Interest Group Campus Co-Lead"
+                )
+                ig_campus_colead_role.save()
+
+            # The campus_execom_role catalog is a separate, decoupled directory (no FK to
+            # `Role`) that also stores these code-derived titles for the campus dashboard's
+            # role picker. Keep it in sync too, or the old-code titles linger there forever
+            # and leak into every campus's assignable-role list as if they were generic roles.
+            for old_title, new_title in (
+                (RoleType.IG_CAMPUS_LEAD_ROLE(ig_old_code), RoleType.IG_CAMPUS_LEAD_ROLE(ig_new_code)),
+                (RoleType.IG_CAMPUS_COLEAD_ROLE(ig_old_code), RoleType.IG_CAMPUS_COLEAD_ROLE(ig_new_code)),
+            ):
+                if old_title == new_title:
+                    continue
+                catalog_row = CampusExecomRole.objects.filter(title__iexact=old_title).first()
+                if catalog_row is None:
+                    continue
+                if CampusExecomRole.objects.filter(title__iexact=new_title).exclude(pk=catalog_row.pk).exists():
+                    # A row for the new-code title already exists (shouldn't normally
+                    # happen) — drop the stale old-code row instead of violating the
+                    # catalog's unique constraint on title.
+                    catalog_row.delete()
+                    continue
+                catalog_row.title = new_title
+                catalog_row.updated_by_id = user_id
+                catalog_row.save()
 
             ig_lead_role = Role.objects.filter(
                 title=RoleType.IG_LEAD_ROLE(ig_old_code)
@@ -489,7 +491,7 @@ class InterestGroupAPI(APIView):
                 ig_old_code,
             )
             return CustomResponse(
-                response={"interestGroup": serializer.data}
+                response={"interestGroup": {**serializer.data, **_ig_image_fields(ig)}}
             ).get_success_response()
 
         return CustomResponse(message=serializer.errors).get_failure_response()
@@ -514,7 +516,12 @@ class InterestGroupAPI(APIView):
         ig_lead_role = Role.objects.filter(title=RoleType.IG_LEAD_ROLE(ig.code)).first()
         if ig_lead_role:
             ig_lead_role.delete()
-        ig.delete()
+        with transaction.atomic():
+            # Its images are no longer used; the cleanup task deletes them.
+            media_service.clear_target(
+                InterestGroup.MEDIA_TARGET_TYPE, ig.id, JWTUtils.fetch_user_id(request)
+            )
+            ig.delete()
 
         DiscordWebhooks.general_updates(
             WebHookCategory.INTEREST_GROUP.value,
@@ -585,14 +592,15 @@ class InterestGroupCSV(APIView):
         responses={200: InterestGroupSerializer},
     )
     def get(self, request):
-        ig_serializer = (
-            InterestGroup.objects.select_related("created_by", "updated_by")
-            .prefetch_related("user_ig_link_ig")
-            .annotate(members=Count("user_ig_link_ig"))
-            .all()
+        ig_serializer = list(
+            InterestGroup.objects.select_related("created_by", "updated_by", "sponsor_company")
+            .prefetch_related(*ig_serializer_prefetches())
+            .annotate(members=_ig_member_count())
         )
 
-        ig_serializer_data = InterestGroupSerializer(ig_serializer, many=True).data
+        ig_serializer_data = InterestGroupSerializer(
+            ig_serializer, many=True, context=get_ig_list_context(ig_serializer)
+        ).data
 
         return CommonUtils.generate_csv(ig_serializer_data, "Interest Group")
 
@@ -608,7 +616,13 @@ class InterestGroupGetAPI(APIView):
     def get(self, request, pk):
         """Allow Admin or any IG lead to load the IG."""
         roles = JWTUtils.fetch_role(request)
-        ig_data = InterestGroup.objects.filter(id=pk).first()
+        ig_data = (
+            InterestGroup.objects.filter(id=pk)
+            .select_related("created_by", "updated_by", "sponsor_company")
+            .prefetch_related(*ig_serializer_prefetches())
+            .annotate(members=_ig_member_count())
+            .first()
+        )
 
         if not ig_data:
             return CustomResponse(
@@ -620,7 +634,9 @@ class InterestGroupGetAPI(APIView):
                 general_message="You do not have permission to view this Interest Group"
             ).get_failure_response()
 
-        serializer = InterestGroupSerializer(ig_data, many=False)
+        serializer = InterestGroupSerializer(
+            ig_data, many=False, context=get_ig_list_context([ig_data])
+        )
 
         return CustomResponse(
             response={"interestGroup": serializer.data}
@@ -643,7 +659,7 @@ class InterestGroupGetAPI(APIView):
         if not _can_manage_ig(roles, ig):
             return CustomResponse(general_message="You do not have permission to update this Interest Group").get_failure_response()
 
-        request_data = request.data
+        request_data = request.data.copy()
 
         # Validate MUIDs for leads/mentors before serializing
         is_valid, error_msg = _validate_muids(request_data)
@@ -666,10 +682,16 @@ class InterestGroupGetAPI(APIView):
                     pass
         request_data["updated_by"] = user_id
 
+        images, error = _pop_ig_images(request_data)
+        if error:
+            return CustomResponse(general_message=error).get_failure_response()
+
         serializer = InterestGroupCreateUpdateSerializer(data=request_data, instance=ig, partial=True)
 
         if serializer.is_valid():
-            serializer.save()
+            _, error = _save_ig(serializer, images, user_id)
+            if error:
+                return CustomResponse(general_message=error).get_failure_response()
 
             # ── Side-effect: sync the per-IG lead role with the leads list ──────
             # Without this the Leads field is cosmetic: the muids are stored on
@@ -834,7 +856,9 @@ class InterestGroupGetAPI(APIView):
                             created_by=caller,
                         )
 
-            return CustomResponse(response={"interestGroup": serializer.data}).get_success_response()
+            return CustomResponse(
+                response={"interestGroup": {**serializer.data, **_ig_image_fields(ig)}}
+            ).get_success_response()
 
         return CustomResponse(message=serializer.errors).get_failure_response()
 
@@ -865,12 +889,12 @@ class InterestGroupRequestAPI(APIView):
         is_admin = RoleType.ADMIN.value in roles
 
         ig_queryset = InterestGroup.objects.select_related(
-            "created_by", "updated_by"
+            "created_by", "updated_by", "sponsor_company"
         ).prefetch_related(
-            "user_ig_link_ig",
+            *ig_serializer_prefetches(),
             "created_by__user_role_link_user__role",
             "created_by__user_organization_link_user__org"
-        )
+        ).annotate(members=_ig_member_count())
         
         if target_user_id:
             if target_user_id != user_id and not is_admin:
@@ -908,8 +932,9 @@ class InterestGroupRequestAPI(APIView):
             },
         )
 
+        page = list(paginated_queryset.get("queryset"))
         ig_serializer_data = InterestGroupRequestGetSerializer(
-            paginated_queryset.get("queryset"), many=True
+            page, many=True, context=get_ig_list_context(page)
         ).data
         
         return CustomResponse().paginated_response(
@@ -921,9 +946,8 @@ class InterestGroupRequestAPI(APIView):
     @extend_schema(
         tags=['Dashboard - Ig'],
         description=(
-            "Create Interest Group Request. Accepts multipart/form-data with "
-            "optional 'cover_image'/'icon_image' file fields; JSON (no images) "
-            "still works."
+            "Create Interest Group Request. Accepts optional 'cover_media_id'/"
+            "'icon_media_id' (media ids from POST /api/v1/media/uploads/)."
         ),
         request=InterestGroupRequestSerializer,
         responses={200: InterestGroupSerializer},
@@ -939,15 +963,11 @@ class InterestGroupRequestAPI(APIView):
         if not is_valid:
             return CustomResponse(general_message=error_msg).get_failure_response()
 
-        # Validate any inline images up front, before creating anything —
-        # a bad file must not leave a half-created request behind.
-        cover_file = request.FILES.get("cover_image")
-        icon_file = request.FILES.get("icon_image")
-        for image in (cover_file, icon_file):
-            if image is not None:
-                error = _validate_ig_image(image)
-                if error:
-                    return CustomResponse(general_message=error).get_failure_response()
+        # Optional images (media ids from POST /api/v1/media/uploads/), attached
+        # in the same transaction as the INSERT.
+        images, error = _pop_ig_images(request_data)
+        if error:
+            return CustomResponse(general_message=error).get_failure_response()
 
         for fld in [
             "prerequisites",
@@ -967,16 +987,14 @@ class InterestGroupRequestAPI(APIView):
         serializer = InterestGroupRequestSerializer(data=request_data)
 
         if serializer.is_valid():
-            ig_instance = serializer.save(
+            ig_instance, error = _save_ig(
+                serializer, images, user_id,
                 created_by_id=user_id,
                 updated_by_id=user_id,
-                status="requested"
+                status="requested",
             )
-
-            if cover_file is not None:
-                _save_ig_image("cover", ig_instance.id, cover_file)
-            if icon_file is not None:
-                _save_ig_image("icon", ig_instance.id, icon_file)
+            if error:
+                return CustomResponse(general_message=error).get_failure_response()
 
             response_serializer = InterestGroupSerializer(ig_instance)
             
@@ -1108,27 +1126,280 @@ class InterestGroupRequestAPI(APIView):
         ).get_success_response()
 
 
+def get_ig_list_context(ig_queryset):
+    import json
+    from db.user import User, Socials, UserMentor
+    from db.task import UserIgLink
+
+    # 1. Collect all MUIDs from leads and thinktank columns across all IGs
+    all_muids = set()
+    for ig in ig_queryset:
+        for field in ["leads", "thinktank"]:
+            val = getattr(ig, field, None)
+            if isinstance(val, str) and val:
+                try:
+                    parsed = json.loads(val)
+                    if isinstance(parsed, list):
+                        for item in parsed:
+                            if isinstance(item, dict):
+                                muid = item.get("muid")
+                                if muid:
+                                    all_muids.add(muid)
+                except Exception:
+                    pass
+
+    # 2. Batch-fetch users by these MUIDs
+    user_map = {}
+    if all_muids:
+        users = User.objects.filter(muid__in=all_muids)
+        user_map = {u.muid: u for u in users}
+
+    # 3. Collect all user IDs (leads + thinktank users + prefetched mentors)
+    all_user_ids = set()
+    for u in user_map.values():
+        all_user_ids.add(u.id)
+
+    # For mentors, we retrieve them from the prefetched user_ig_link_ig
+    for ig in ig_queryset:
+        if hasattr(ig, "_prefetched_objects_cache") and "user_ig_link_ig" in ig._prefetched_objects_cache:
+            links = [
+                link for link in ig.user_ig_link_ig.all()
+                if link.assignment_type == UserIgLink.AssignmentType.MENTOR and link.is_active
+            ]
+        else:
+            links = UserIgLink.objects.filter(
+                ig=ig,
+                assignment_type=UserIgLink.AssignmentType.MENTOR,
+                is_active=True,
+            ).select_related("user")
+        
+        for link in links:
+            all_user_ids.add(link.user_id)
+
+    # 4. Batch-fetch socials and mentor profiles for all these users
+    socials_map = {}
+    mentor_profiles_map = {}
+    if all_user_ids:
+        socials_qs = Socials.objects.filter(user_id__in=all_user_ids).values(
+            "user_id", "github", "facebook", "instagram", "linkedin",
+            "dribble", "behance", "stackoverflow", "medium", "hackerrank"
+        )
+        socials_map = {s["user_id"]: s for s in socials_qs}
+        # mentor_profiles_map stays empty: no serializer field reads it.
+
+    # 5. Approved mentor applications of every mentor on the page (this was
+    #    one query per IG inside _resolve_ig_mentors).
+    from db.user import MentorApplication
+    mentor_user_ids = set()
+    for ig in ig_queryset:
+        if hasattr(ig, "_prefetched_objects_cache") and "user_ig_link_ig" in ig._prefetched_objects_cache:
+            mentor_user_ids.update(
+                link.user_id for link in ig.user_ig_link_ig.all()
+                if link.assignment_type == UserIgLink.AssignmentType.MENTOR and link.is_active
+            )
+    mentor_applications_map = {
+        a.user_id: a
+        for a in MentorApplication.objects.filter(
+            user_id__in=mentor_user_ids,
+            status=MentorApplication.Status.APPROVED,
+        ).select_related("org")
+    } if mentor_user_ids else {}
+
+    # Company of each mentor whose application has no org: the user's
+    # lowest-id Company link, as get_mentor_company looks it up (it ran two
+    # queries per such mentor).
+    from db.organization import UserOrganizationLink
+    from utils.types import OrganizationType
+    no_org_ids = [uid for uid, a in mentor_applications_map.items() if a.org_id is None]
+    mentor_company_map = {uid: None for uid in no_org_ids}
+    if no_org_ids:
+        for uid, title in (
+            UserOrganizationLink.objects.filter(
+                user_id__in=no_org_ids, org__org_type=OrganizationType.COMPANY.value
+            ).order_by("pk").values_list("user_id", "org__title")
+        ):
+            if mentor_company_map[uid] is None:
+                mentor_company_map[uid] = title
+
+    return {
+        "user_map": user_map,
+        "socials_map": socials_map,
+        "mentor_profiles_map": mentor_profiles_map,
+        "mentor_socials_map": socials_map,
+        "mentor_applications_map": mentor_applications_map,
+        "mentor_company_map": mentor_company_map,
+    }
+
+
+# Both IG list endpoints take no parameters and return the same payload to every
+# caller. They used cache_page, whose key includes the full query string, so
+# ?x=<anything> stored a new copy of the whole list in Redis (unbounded keys).
+# They now use one fixed key each (plus the list version, see
+# utils/ig_members.py) with the same 10-minute TTL. Learner-link changes bump
+# the version, so the TTL only bounds how long unread old copies stay in Redis.
+IG_LIST_CACHE_TTL = 60 * 10
+
+
+def _mentor_links_prefetch():
+    """
+    Only active mentor links: that is all the list serializers and
+    get_ig_list_context read from user_ig_link_ig. Prefetching every link
+    (every learner of every IG, with its User) loaded the whole membership
+    table into memory on each rebuild.
+    """
+    from django.db.models import Prefetch
+    from db.task import UserIgLink
+
+    return Prefetch(
+        "user_ig_link_ig",
+        queryset=UserIgLink.objects.filter(
+            assignment_type=UserIgLink.AssignmentType.MENTOR, is_active=True
+        ).select_related("user"),
+    )
+
+
+def ig_serializer_prefetches():
+    """
+    Everything InterestGroupSerializer reads per IG, loaded once for the
+    whole page: active mentor links, upcoming media content, community
+    partners and impact projects. Use with
+    select_related("created_by", "updated_by", "sponsor_company") and pass
+    get_ig_list_context(page) as the serializer context.
+    """
+    from datetime import date
+    from django.db.models import Prefetch
+    from db.community_partner import IgCommunityPartnerLink
+    from db.events import IgMediaContentLink
+    from db.impact_project import ImpactProject, ImpactProjectUserLink
+
+    return [
+        _mentor_links_prefetch(),
+        Prefetch(
+            "media_content_links",
+            queryset=IgMediaContentLink.objects.filter(
+                media_content__deleted_at__isnull=True,
+                media_content__date__gte=date.today(),
+            ).select_related("media_content").order_by("media_content__date"),
+            to_attr="upcoming_media_links",
+        ),
+        Prefetch(
+            "community_partner_links",
+            queryset=IgCommunityPartnerLink.objects.select_related("community_partner"),
+            to_attr="partner_links",
+        ),
+        Prefetch(
+            "impact_project_ig",
+            queryset=ImpactProject.objects.select_related("created_by", "updated_by").prefetch_related(
+                Prefetch(
+                    "impact_project_user_link_project",
+                    # Same team order the per-project query returned.
+                    queryset=ImpactProjectUserLink.objects.select_related("user").order_by("user_id"),
+                ),
+                "impact_project_link_project",
+            ),
+        ),
+    ]
+
+
+def _ig_member_count():
+    """Active learner links of the IG (ACTIVE_LEARNER_FILTER), the same rule
+    as InterestGroupSerializer.get_members. A per-row subquery, so the page's
+    IGs are counted without loading their member links."""
+    from django.db.models import IntegerField, OuterRef, Subquery
+    from django.db.models.functions import Coalesce
+
+    return Coalesce(
+        Subquery(
+            UserIgLink.objects.filter(ig_id=OuterRef("pk"), **ACTIVE_LEARNER_FILTER)
+            .order_by()
+            .values("ig_id")
+            .annotate(n=Count("id"))
+            .values("n"),
+            output_field=IntegerField(),
+        ),
+        0,
+    )
+
+
+def _cached_ig_list(key, build):
+    # Versioned key, bumped after every committed learner-link change: see
+    # utils/ig_members.py for why a plain delete could bring old counts back.
+    return cached_ig_list(key, build, IG_LIST_CACHE_TTL)
+
+
+@public_endpoint(reason="Interest group list (logged-in users get more, checked in code)")
 class InterestGroupListApi(APIView):
-    @method_decorator(cache_page(60 * 10))
     @extend_schema(
         tags=['Dashboard - Ig'],
         description="Retrieve Interest Group List Api.",
         responses={200: InterestGroupSerializer},
     )
     def get(self, request):
+        # Lead/mentor/thinktank emails are for logged-in users only. The two
+        # audiences are cached under separate keys, so an anonymous request
+        # can never be served a cached copy that still has emails in it.
+        if JWTUtils.is_logged_in(request):
+            data = _cached_ig_list(IG_LIST_KEY_DASHBOARD_MEMBERS, lambda: self._build(strip_emails=False))
+        else:
+            data = _cached_ig_list(IG_LIST_KEY_DASHBOARD_ANON, lambda: self._build(strip_emails=True))
+        return CustomResponse(response={"interestGroup": data}).get_success_response()
+
+    @staticmethod
+    def _build(strip_emails=True):
         from utils.types import InterestGroupStatus
-        ig = (
+        ig = list(
             InterestGroup.objects.filter(status=InterestGroupStatus.ACTIVE.value)
-            .select_related("created_by", "updated_by")
-            .prefetch_related("user_ig_link_ig")
-            .annotate(members=Count("user_ig_link_ig"))
+            .select_related("created_by", "updated_by", "sponsor_company")
+            .prefetch_related(*ig_serializer_prefetches())
+            .annotate(members=_ig_member_count())
         )
 
-        serializer = InterestGroupSerializer(ig, many=True)
+        context = get_ig_list_context(ig)
+        context["strip_emails"] = strip_emails
+        serializer = InterestGroupSerializer(ig, many=True, context=context)
+        return json.loads(json.dumps(serializer.data, default=str))
 
+
+@public_endpoint(reason="Public interest group list")
+class PublicInterestGroupListApi(APIView):
+    @extend_schema(
+        tags=['Dashboard - Ig'],
+        description="Retrieve Public Interest Group List Api.",
+        responses={200: PublicInterestGroupSerializer},
+    )
+    def get(self, request):
         return CustomResponse(
-            response={"interestGroup": serializer.data}
+            response={"interestGroups": _cached_ig_list(IG_LIST_KEY_PUBLIC, self._build)}
         ).get_success_response()
+
+    @staticmethod
+    def _build():
+        from utils.types import InterestGroupStatus
+        from django.db.models import Prefetch
+        from db.impact_project import ImpactProject, ImpactProjectUserLink
+
+        ig = list(
+            InterestGroup.objects.filter(status=InterestGroupStatus.ACTIVE.value)
+            .select_related("created_by", "updated_by")
+            .prefetch_related(
+                _mentor_links_prefetch(),
+                Prefetch(
+                    "impact_project_ig",
+                    queryset=ImpactProject.objects.select_related("created_by", "updated_by").prefetch_related(
+                        Prefetch(
+                            "impact_project_user_link_project",
+                            queryset=ImpactProjectUserLink.objects.select_related("user")
+                        ),
+                        "impact_project_link_project"
+                    )
+                )
+            )
+            .annotate(members=_ig_member_count())
+        )
+
+        context = get_ig_list_context(ig)
+        serializer = PublicInterestGroupSerializer(ig, many=True, context=context)
+        return json.loads(json.dumps(serializer.data, default=str))
 
 class InterestGroupMembershipAPI(APIView):
     authentication_classes = [CustomizePermission]
@@ -1161,9 +1432,14 @@ class InterestGroupMembershipAPI(APIView):
                 is_active=True
             ).count()
 
-            # enforce max 3 selected learner IGs
-            if not existing_link and active_learner_ig_count >= 3:
-                return CustomResponse(general_message="Cannot join more than 3 interest groups").get_failure_response()
+            # Enforce the level-based learner IG limit (3, or 6 from level 5).
+            # Also applies when re-activating an old link, so leaving and
+            # re-joining can't push a user past the limit.
+            max_igs = get_max_interest_groups(user_id)
+            if active_learner_ig_count >= max_igs:
+                return CustomResponse(
+                    general_message=f"Cannot join more than {max_igs} interest groups"
+                ).get_failure_response()
 
             if existing_link:
                 existing_link.is_active = True
@@ -1180,6 +1456,8 @@ class InterestGroupMembershipAPI(APIView):
                     assigned_by_id=user_id,
                     created_by_id=user_id,
                 )
+            # Saving the learner link refreshes the cached IG lists (post_save
+            # receiver in utils/apps.py), so the next list shows the new count.
 
             # ensure level-1 IG link exists
             level_1 = Level.objects.filter(level_order=1).first()
@@ -1216,7 +1494,7 @@ class InterestGroupMembershipAPI(APIView):
 
         link.is_active = False
         link.unassigned_at = DateTimeUtils.get_current_utc_time()
+        # Refreshes the cached IG lists via the post_save receiver (utils/apps.py).
         link.save(update_fields=["is_active", "unassigned_at"])
 
-       
         return CustomResponse(general_message="Left Interest Group successfully").get_success_response()

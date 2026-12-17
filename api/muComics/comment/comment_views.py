@@ -29,6 +29,7 @@ from .comment_serializers import (
     CommentUpdateSerializer,
     CommentUserSerializer,
 )
+from utils.public_endpoint import public_endpoint
 
 
 def _get_user_id_or_none(request):
@@ -69,6 +70,7 @@ def _decrement_comment_count(comic_id):
 from django.db import models
 
 
+@public_endpoint(reason="Public comic comments")
 class ComicCommentListAPI(APIView):
     """
     GET  /comments/comic/<comic_id>/list/  — list top-level comments with replies
@@ -216,6 +218,7 @@ class ComicCommentCreateAPI(APIView):
         ).get_success_response()
 
 
+@public_endpoint(reason="Public comic comments")
 class ChapterCommentListAPI(APIView):
     """
     GET  /comments/chapter/<chapter_id>/list/  — list chapter comments
