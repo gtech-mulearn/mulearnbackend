@@ -57,6 +57,10 @@ class RoleType(Enum):
     def IG_LEAD_ROLE(cls, ig_code: str):
         return f"{ig_code} IGLead"
 
+    @classmethod
+    def IG_CLUSTER_LEAD_ROLE(cls, cluster: str):
+        return f"{cluster} ClusterLead"
+
 
 class OrganizationType(Enum):
     COLLEGE = "College"
@@ -110,6 +114,18 @@ class InterestGroupStatus(Enum):
     REQUESTED = "requested"
     CANCELLED = "cancelled"
     REJECTED = "rejected"
+
+
+class InterestGroupCluster(Enum):
+    MAKER = "maker"
+    CODER = "coder"
+    CREATIVE = "creative"
+    MANAGER = "manager"
+    OTHERS = "others"
+
+    @classmethod
+    def get_all_values(cls):
+        return [member.value for member in cls]
 
 
 class TasksTypesHashtag(Enum):

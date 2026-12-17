@@ -1,0 +1,91 @@
+import os
+import re
+import sys
+import uuid
+from pathlib import Path
+
+from decouple import config
+import django
+
+from connection import execute
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+os.chdir(BASE_DIR)
+sys.path.append(str(BASE_DIR))
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "mulearnbackend.settings")
+django.setup()
+
+DB_NAME = config("DATABASE_NAME")
+SYSTEM_ADMIN_ID = config("SYSTEM_ADMIN_ID")
+
+REQUIRED_ACTION_TYPES = [
+    "TASK_CREATE",
+    "TASK_UPDATE",
+    "TASK_RESUBMIT",
+    "TASK_DELETE",
+    "TASK_REVIEW",
+]
+
+CLUSTER_ROLES = [
+    ("coder ClusterLead", "Coder Cluster Interest Group Lead"),
+    ("creative ClusterLead", "Creative Cluster Interest Group Lead"),
+    ("maker ClusterLead", "Maker Cluster Interest Group Lead"),
+    ("manager ClusterLead", "Manager Cluster Interest Group Lead"),
+    ("others ClusterLead", "Others Cluster Interest Group Lead"),
+]
+
+
+def extend_system_action_log_enum():
+    query = f"""
+        SELECT COLUMN_TYPE
+        FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = '{DB_NAME}'
+          AND TABLE_NAME = 'system_action_log'
+          AND COLUMN_NAME = 'action_type';
+    """
+    result = execute(query)
+    if not result:
+        print("[alter-1.64] Table/column system_action_log.action_type not found. Skipping.")
+        return
+
+    col_type = result[0][0]
+    if not col_type.lower().startswith("enum("):
+        print(f"[alter-1.64] action_type is '{col_type}', not ENUM. Skipping.")
+        return
+
+    existing_values = re.findall(r"'([^']*)'", col_type)
+    missing = [val for val in REQUIRED_ACTION_TYPES if val not in existing_values]
+    if not missing:
+        print("[alter-1.64] system_action_log.action_type already includes all task audit actions.")
+        return
+
+    updated_values = existing_values + missing
+    enum_sql = ", ".join(f"'{val}'" for val in updated_values)
+    execute(
+        f"ALTER TABLE `system_action_log` MODIFY COLUMN `action_type` ENUM({enum_sql}) NOT NULL;"
+    )
+    print(f"[alter-1.64] Added {missing} to system_action_log.action_type ENUM.")
+
+
+def seed_cluster_lead_roles():
+    for title, description in CLUSTER_ROLES:
+        existing = execute(f"SELECT id FROM `role` WHERE `title` = '{title}' LIMIT 1;")
+        if existing:
+            print(f"[alter-1.64] Role '{title}' already exists. Skipping.")
+            continue
+
+        role_id = str(uuid.uuid4())
+        execute(
+            f"""
+            INSERT INTO `role` (`id`, `title`, `description`, `updated_by`, `updated_at`, `created_by`, `created_at`, `is_execom_role`)
+            VALUES ('{role_id}', '{title}', '{description}', '{SYSTEM_ADMIN_ID}', NOW(), '{SYSTEM_ADMIN_ID}', NOW(), 0);
+            """
+        )
+        print(f"[alter-1.64] Created role '{title}'.")
+
+
+if __name__ == "__main__":
+    extend_system_action_log_enum()
+    seed_cluster_lead_roles()
+    execute("UPDATE system_setting SET value = '1.64', updated_at = now() WHERE `key` = 'db.version';")
+    print("[alter-1.64] Database migration completed.")

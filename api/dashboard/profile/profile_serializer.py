@@ -346,7 +346,7 @@ class UserLevelSerializer(serializers.ModelSerializer):
             .select_related("ig")
             .values_list("ig__name", flat=True)
         )
-        tasks = TaskList.objects.filter(level=obj).select_related("ig","channel")
+        tasks = TaskList.objects.filter(level=obj, is_deleted=False).select_related("ig","channel")
 
         if obj.level_order > 4:
             tasks = tasks.filter(ig__name__in=user_igs)

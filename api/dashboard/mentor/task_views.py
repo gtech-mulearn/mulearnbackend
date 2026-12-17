@@ -99,7 +99,7 @@ class MentorTaskListCreateAPI(APIView):
 
         queryset = TaskList.objects.select_related(
             "channel", "type", "level", "ig", "org", "requested_by"
-        ).filter(requested_by_id=user_id)
+        ).filter(requested_by_id=user_id, is_deleted=False)
 
         approval_status = request.query_params.get("approval_status")
         if approval_status:
@@ -202,7 +202,7 @@ class MentorTaskDetailAPI(APIView):
 
         task = TaskList.objects.select_related(
             "channel", "type", "level", "ig", "org", "requested_by"
-        ).filter(id=task_id, requested_by_id=user_id).first()
+        ).filter(id=task_id, requested_by_id=user_id, is_deleted=False).first()
 
         if not task:
             return CustomResponse(
@@ -230,7 +230,7 @@ class MentorTaskDetailAPI(APIView):
         user_id = JWTUtils.fetch_user_id(request)
 
         task = TaskList.objects.filter(
-            id=task_id, requested_by_id=user_id
+            id=task_id, requested_by_id=user_id, is_deleted=False
         ).first()
 
         if not task:
@@ -286,8 +286,8 @@ class MentorTaskDetailAPI(APIView):
     def delete(self, request, task_id):
         user_id = JWTUtils.fetch_user_id(request)
 
-        task = TaskList.objects.filter(
-            id=task_id, requested_by_id=user_id
+        task = TaskList.objects.select_related("ig", "requested_by").filter(
+            id=task_id, requested_by_id=user_id, is_deleted=False
         ).first()
 
         if not task:
@@ -303,7 +303,42 @@ class MentorTaskDetailAPI(APIView):
                 )
             ).get_failure_response()
 
-        task.delete()
+        from django.db import transaction
+        from db.mentor import SystemActionLog
+        from db.user import User
+        from utils.task_verification import build_task_snapshot, log_task_action
+
+        actor_user = User.every.filter(id=user_id).first()
+        old_data = build_task_snapshot(task)
+        now = DateTimeUtils.get_current_utc_time()
+
+        with transaction.atomic():
+            task.is_deleted = True
+            task.active = False
+            task.deleted_at = now
+            task.deleted_by = actor_user
+            task.updated_by = actor_user
+            task.save(
+                update_fields=[
+                    "is_deleted",
+                    "active",
+                    "deleted_at",
+                    "deleted_by",
+                    "updated_by",
+                    "updated_at",
+                ]
+            )
+            if actor_user:
+                log_task_action(
+                    action_type=SystemActionLog.ActionType.TASK_DELETE.value,
+                    task=task,
+                    actor_user=actor_user,
+                    subject_user=actor_user,
+                    old_data=old_data,
+                    new_data=build_task_snapshot(task),
+                    remarks="Task soft-deleted by Mentor",
+                )
+
         return CustomResponse(
             general_message="Task deleted successfully."
         ).get_success_response()
