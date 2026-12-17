@@ -921,14 +921,23 @@ class MentorVerifySerializer(serializers.Serializer):
                         revoked_at=now,
                     )
 
-                    # If the revoked application was an IG_MENTOR one, deactivate its UserIgLink assignments
-                    if app_to_revoke.mentor_tier == MentorApplication.MentorTier.IG_MENTOR and app_to_revoke.preferred_ig_ids:
-                        UserIgLink.objects.filter(
-                            user=app_to_revoke.user,
-                            ig_id__in=app_to_revoke.preferred_ig_ids,
-                            assignment_type=UserIgLink.AssignmentType.MENTOR,
-                            is_active=True
-                        ).update(is_active=False, unassigned_at=now)
+                    # Release the revoked application's MENTOR IG links, whatever its
+                    # tier: every tier saves preferred_ig_ids and gets links for them
+                    # (see below). The reconcile below only runs when this
+                    # application has IGs, so a Company/Campus application approved
+                    # without any (e.g. an affiliation change whose IGs were all
+                    # inactive) would otherwise leave the old links active. IGs this
+                    # application keeps, or another approved one still claims, stay.
+                    released_ig_ids = {str(i) for i in (app_to_revoke.preferred_ig_ids or []) if i}
+                    released_ig_ids -= {str(i) for i in (instance.preferred_ig_ids or []) if i}
+                    if released_ig_ids:
+                        from .dash_mentor_helper import release_mentor_ig_links
+
+                        release_mentor_ig_links(
+                            app_to_revoke.user, released_ig_ids,
+                            exclude_application_id=app_to_revoke.id,
+                            actor_user_id=user_id,
+                        )
 
                 # Grant the tier being approved.
                 if instance.mentor_tier != MentorApplication.MentorTier.IG_MENTOR:
