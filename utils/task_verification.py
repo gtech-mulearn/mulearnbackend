@@ -122,7 +122,6 @@ def ig_lead_task_filter_q() -> Q:
         ig__isnull=False,
         submitted_by_company__isnull=True,
         event_fk__isnull=True,
-        requested_by__isnull=False,
     )
 
 
@@ -133,7 +132,6 @@ def is_ig_lead_submitted_task(task: TaskList) -> bool:
         or task.ig_id is None
         or task.submitted_by_company_id is not None
         or task.event_fk_id is not None
-        or task.requested_by_id is None
     ):
         return False
     return TaskList.objects.filter(id=task.id).filter(ig_lead_task_filter_q()).exists()
@@ -212,6 +210,11 @@ def notify_cluster_leads_for_task(task: TaskList, actor_user: User, is_resubmiss
         return
 
     cluster = (task.ig.category or "").strip().lower()
+    excluded_ids = {
+        str(uid)
+        for uid in (actor_user.id, task.created_by_id, task.requested_by_id)
+        if uid
+    }
     try:
         recipient_links = UserRoleLink.objects.filter(
             role__title__iexact=RoleType.IG_CLUSTER_LEAD_ROLE(cluster),
@@ -223,7 +226,7 @@ def notify_cluster_leads_for_task(task: TaskList, actor_user: User, is_resubmiss
         recipients = [
             link.user
             for link in recipient_links
-            if link.user_id and str(link.user_id) != str(actor_user.id)
+            if link.user_id and str(link.user_id) not in excluded_ids
         ]
 
         if not recipients:
@@ -236,7 +239,7 @@ def notify_cluster_leads_for_task(task: TaskList, actor_user: User, is_resubmiss
             recipients = [
                 link.user
                 for link in admin_links
-                if link.user_id and str(link.user_id) != str(actor_user.id)
+                if link.user_id and str(link.user_id) not in excluded_ids
             ]
     except Exception:
         logger.exception("Failed to resolve reviewer recipients for task %s", task.id)

@@ -149,7 +149,7 @@ def _apply_task_source_filter(task_queryset, task_source):
         task_queryset = task_queryset.filter(
             requested_by__isnull=False,
             requested_by__company_profile__isnull=False,
-        )
+        ).exclude(ig_lead_log_exists)
     elif task_source == "ig_mentor":
         from db.user import MentorScopeGrant, MentorApplication
         ig_mentor_user_ids = MentorScopeGrant.objects.filter(
@@ -457,8 +457,7 @@ class TaskListAPI(APIView):
         task_queryset = _build_task_queryset()
         task_queryset = _apply_task_source_filter(task_queryset, request.query_params.get("task_source"))
 
-        if not request.query_params.get("sortBy"):
-            task_queryset = task_queryset.order_by("-created_at")
+        task_queryset = task_queryset.order_by("-created_at", "pk")
 
         paginated_queryset = CommonUtils.get_paginated_queryset(
             task_queryset,
@@ -579,29 +578,43 @@ class TaskAPI(APIView):
         # Extract skill_ids before serializer processing
         skill_ids = _parse_skill_ids(mutable_data.pop("skill_ids", None), default=None)
 
-        try:
-            task = TaskList.objects.select_related("ig", "requested_by").get(pk=task_id, is_deleted=False)
-        except TaskList.DoesNotExist:
-            return CustomResponse(
-                general_message="Task not found."
-            ).get_failure_response(status_code=404, http_status_code=status.HTTP_404_NOT_FOUND)
-
-        serializer = TaskModifySerializer(
-            task, data=mutable_data, partial=True, context={"request": request}
-        )
-
-        if not serializer.is_valid():
-            return CustomResponse(message=serializer.errors).get_failure_response()
-
-        if "event_fk_id" in serializer.validated_data:
-            event_fk_id = serializer.validated_data.get("event_fk_id")
-            if event_fk_id and not _is_event_accessible(request, event_fk_id):
+        with transaction.atomic():
+            task = (
+                TaskList.objects
+                .select_for_update()
+                .select_related("ig", "requested_by")
+                .filter(pk=task_id, is_deleted=False)
+                .first()
+            )
+            if not task:
                 return CustomResponse(
-                    message={"event_id": ["Selected event does not exist or is not accessible."]}
+                    general_message="Task not found."
+                ).get_failure_response(status_code=404, http_status_code=status.HTTP_404_NOT_FOUND)
+
+            serializer = TaskModifySerializer(
+                task, data=mutable_data, partial=True, context={"request": request}
+            )
+
+            if not serializer.is_valid():
+                return CustomResponse(message=serializer.errors).get_failure_response()
+
+            if "event_fk_id" in serializer.validated_data:
+                event_fk_id = serializer.validated_data.get("event_fk_id")
+                if event_fk_id and not _is_event_accessible(request, event_fk_id):
+                    return CustomResponse(
+                        message={"event_id": ["Selected event does not exist or is not accessible."]}
+                    ).get_failure_response()
+
+            if (
+                serializer.validated_data.get("active") is True
+                and is_ig_lead_submitted_task(task)
+                and task.approval_status != "approved"
+            ):
+                return CustomResponse(
+                    general_message="Pending or unapproved IG Lead tasks cannot be activated outside verification."
                 ).get_failure_response()
 
-        old_data = build_task_snapshot(task)
-        with transaction.atomic():
+            old_data = build_task_snapshot(task)
             task = serializer.save()
 
             # Handle skill links if provided
@@ -634,19 +647,23 @@ class TaskAPI(APIView):
     )
     def delete(self, request, task_id):  # soft delete
         user_id = JWTUtils.fetch_user_id(request)
-        task = TaskList.objects.select_related("ig", "requested_by").filter(
-            id=task_id, is_deleted=False
-        ).first()
-        if not task:
-            return CustomResponse(
-                general_message="Task not found."
-            ).get_failure_response(status_code=404, http_status_code=status.HTTP_404_NOT_FOUND)
-
         actor_user = User.every.filter(id=user_id).first()
-        old_data = build_task_snapshot(task)
         now = DateTimeUtils.get_current_utc_time()
 
         with transaction.atomic():
+            task = (
+                TaskList.objects
+                .select_for_update()
+                .select_related("ig", "requested_by")
+                .filter(id=task_id, is_deleted=False)
+                .first()
+            )
+            if not task:
+                return CustomResponse(
+                    general_message="Task not found."
+                ).get_failure_response(status_code=404, http_status_code=status.HTTP_404_NOT_FOUND)
+
+            old_data = build_task_snapshot(task)
             task.is_deleted = True
             task.active = False
             task.deleted_at = now
@@ -711,7 +728,7 @@ class TaskActiveListAPI(APIView):
                 OpenApiTypes.STR,
                 OpenApiParameter.QUERY,
                 required=False,
-                enum=["company", "ig_mentor", "campus_mentor", "platform"],
+                enum=["company", "ig_mentor", "campus_mentor", "ig_lead", "platform"],
                 description="Filter tasks by creator type — same semantics as TaskListAPI.",
             ),
         ],
@@ -761,7 +778,7 @@ class TaskInactiveListAPI(APIView):
                 OpenApiTypes.STR,
                 OpenApiParameter.QUERY,
                 required=False,
-                enum=["company", "ig_mentor", "campus_mentor", "platform"],
+                enum=["company", "ig_mentor", "campus_mentor", "ig_lead", "platform"],
                 description="Filter tasks by creator type — same semantics as TaskListAPI.",
             ),
         ],
@@ -1486,6 +1503,10 @@ class AdminTaskApprovalAPI(APIView):
         jwt_roles = JWTUtils.fetch_role(request)
         admin_access = is_admin_user(user_id, jwt_roles)
         cluster_categories = get_user_cluster_lead_categories(user_id)
+        if not (admin_access or cluster_categories):
+            return CustomResponse(
+                general_message="You do not have permission to review this task."
+            ).get_unauthorized_response()
 
         if not admin_access and not cluster_categories:
             return CustomResponse(
@@ -1536,7 +1557,7 @@ class AdminTaskApprovalAPI(APIView):
             queryset = queryset.filter(
                 requested_by__isnull=False,
                 requested_by__user_role_link_user__role__title=RoleType.COMPANY.value,
-            )
+            ).exclude(ig_lead_log_exists)
         elif source == "ig_lead":
             queryset = queryset.filter(ig_lead_task_filter_q())
         elif source == "admin":
@@ -1621,6 +1642,10 @@ class AdminTaskApprovalAPI(APIView):
         jwt_roles = JWTUtils.fetch_role(request)
         admin_access = is_admin_user(user_id, jwt_roles)
         cluster_categories = get_user_cluster_lead_categories(user_id)
+        if not (admin_access or cluster_categories):
+            return CustomResponse(
+                general_message="You do not have permission to review this task."
+            ).get_unauthorized_response()
 
         action = request.data.get("action")
         if action not in ("approve", "reject", "request_changes"):
@@ -1676,10 +1701,15 @@ class AdminTaskApprovalAPI(APIView):
                 return CustomResponse(
                     general_message="expected_updated_at must be a valid ISO-8601 datetime."
                 ).get_failure_response()
-            if expected_dt.tzinfo is None:
-                expected_dt = expected_dt.replace(tzinfo=dt_timezone.utc)
-            else:
-                expected_dt = expected_dt.astimezone(dt_timezone.utc)
+            try:
+                if expected_dt.tzinfo is None:
+                    expected_dt = expected_dt.replace(tzinfo=dt_timezone.utc)
+                else:
+                    expected_dt = expected_dt.astimezone(dt_timezone.utc)
+            except OverflowError:
+                return CustomResponse(
+                    general_message="expected_updated_at must be a valid ISO-8601 datetime."
+                ).get_failure_response()
         reviewer_user = User.every.filter(id=user_id).first()
         now = tz.now()
 

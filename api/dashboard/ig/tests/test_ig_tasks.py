@@ -327,6 +327,28 @@ class IGTaskVerificationTests(UnmanagedDbTestCase):
             400,
         )
 
+        # Locked aliases (`event_id`, `id`), non-object body (`[]`), and signed INT karma overflow rejected cleanly
+        self.assertEqual(
+            self.client.patch(
+                f"/api/v1/dashboard/ig/tasks/{task_id}/",
+                {"event_id": str(uuid.uuid4())},
+                format="json",
+            ).status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.post("/api/v1/dashboard/ig/tasks/", [1], format="json").status_code,
+            400,
+        )
+        self.assertEqual(
+            self.client.patch(
+                f"/api/v1/dashboard/ig/tasks/{task_id}/",
+                {"karma": 2147483648},
+                format="json",
+            ).status_code,
+            400,
+        )
+
         h_resp = self.client.get(f"/api/v1/dashboard/ig/tasks/{task_id}/history/")
         self.assertEqual(h_resp.status_code, 200)
         entries = h_resp.json()["response"]["data"]
@@ -850,3 +872,68 @@ class IGTaskVerificationTests(UnmanagedDbTestCase):
         )
         ig_del_notif = Notification.objects.filter(user=self.webdev_colead, title="Task Deleted").latest("created_at")
         self.assertEqual(ig_del_notif.url, "/dashboard/ig/tasks/")
+
+        # Non-reviewer calling review endpoint on nonexistent task gets 403 (not 400 missing-task leak)
+        self._auth(self.student, [RoleType.STUDENT.value])
+        self.assertEqual(
+            self.client.patch(
+                f"/api/v1/dashboard/task/{uuid.uuid4()}/review/",
+                {"action": "approve"},
+                format="json",
+            ).status_code,
+            403,
+        )
+
+        # Fellow/Admin cannot activate an unapproved pending IG Lead task via staff PUT
+        self._auth(self.webdev_colead, [RoleType.IG_LEAD_ROLE("WEBDEV")])
+        ig_pending_id = self.client.post(
+            "/api/v1/dashboard/ig/tasks/",
+            {
+                "title": "Bypass Guard Task",
+                "hashtag": "#bypass-guard-ig",
+                "karma": 50,
+                "ig": str(self.webdev_ig.id),
+                "type": str(self.task_type.id),
+            },
+            format="json",
+        ).json()["response"]["id"]
+
+        self._auth(self.admin, [RoleType.ADMIN.value])
+        self.assertEqual(
+            self.client.put(
+                f"/api/v1/dashboard/task/{ig_pending_id}/",
+                {"active": True},
+                format="json",
+            ).status_code,
+            400,
+        )
+        # Surviving IG task remains discoverable even if requested_by becomes NULL
+        TaskList.objects.filter(id=ig_pending_id).update(requested_by=None)
+        self._auth(self.coder_cl, [RoleType.IG_CLUSTER_LEAD_ROLE("coder")])
+        cl_ids = [t["id"] for t in self.client.get("/api/v1/dashboard/task/pending/").json()["response"]["tasks"]]
+        self.assertIn(ig_pending_id, cl_ids)
+
+        # notify_cluster_leads_for_task excludes created_by so Admin fallback still runs if sole Cluster Lead was creator
+        self.coder_cl.user_role_link_user.all().delete()
+        from db.task import TaskList as TL
+        from utils.task_verification import notify_cluster_leads_for_task
+        sole_cl_role = Role.objects.get(title=RoleType.IG_CLUSTER_LEAD_ROLE("coder"))
+        UserRoleLink.objects.get_or_create(
+            user=self.webdev_lead, role=sole_cl_role, defaults={"verified": True, "created_by": self.admin}
+        )
+        Notification.objects.filter(title="IG Task Resubmitted").delete()
+        self._auth(self.webdev_lead, [RoleType.IG_LEAD_ROLE("WEBDEV")])
+        sole_id = self.client.post(
+            "/api/v1/dashboard/ig/tasks/",
+            {
+                "title": "Fallback Notify Task",
+                "hashtag": "#fallback-notify-ig",
+                "karma": 50,
+                "ig": str(self.webdev_ig.id),
+                "type": str(self.task_type.id),
+            },
+            format="json",
+        ).json()["response"]["id"]
+        notify_cluster_leads_for_task(TL.objects.get(id=sole_id), self.webdev_colead, is_resubmission=True)
+        self.assertFalse(Notification.objects.filter(user=self.webdev_lead, title="IG Task Resubmitted").exists())
+        self.assertTrue(Notification.objects.filter(user=self.admin, title="IG Task Resubmitted").exists())

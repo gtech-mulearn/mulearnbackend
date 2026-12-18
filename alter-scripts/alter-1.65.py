@@ -110,8 +110,28 @@ def seed_cluster_lead_roles():
         print(f"[alter-1.65] Created role '{title}'.")
 
 
+def _parse_version_tuple(version_str: str) -> tuple[int, ...]:
+    parts = []
+    for part in str(version_str).strip().split("."):
+        if not part.isdigit():
+            return ()
+        parts.append(int(part))
+    return tuple(parts)
+
+
+def bump_db_version():
+    existing = execute("SELECT value FROM `system_setting` WHERE `key` = 'db.version' LIMIT 1;")
+    target = (1, 65)
+    if existing and existing[0][0]:
+        current_ver = _parse_version_tuple(existing[0][0])
+        if current_ver and current_ver >= target:
+            print(f"[alter-1.65] db.version is '{existing[0][0]}' (>= 1.65). Skipping downgrade.")
+            return
+    execute("UPDATE system_setting SET value = '1.65', updated_at = now() WHERE `key` = 'db.version';")
+
+
 if __name__ == "__main__":
     extend_system_action_log_enum()
     seed_cluster_lead_roles()
-    execute("UPDATE system_setting SET value = '1.65', updated_at = now() WHERE `key` = 'db.version';")
+    bump_db_version()
     print("[alter-1.65] Database migration completed.")

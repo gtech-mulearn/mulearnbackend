@@ -98,7 +98,7 @@ class _BaseIGTaskWriteSerializer(serializers.ModelSerializer):
     excluded from writable fields and enforced server-side.
     """
 
-    karma = serializers.IntegerField(min_value=1, required=True)
+    karma = serializers.IntegerField(min_value=1, max_value=2147483647, required=True)
     skill_ids = serializers.ListField(
         child=serializers.CharField(max_length=36),
         required=False,
@@ -168,7 +168,7 @@ class IGTaskCreateSerializer(_BaseIGTaskWriteSerializer):
 class IGTaskUpdateSerializer(_BaseIGTaskWriteSerializer):
     """Update/resubmit serializer for IG Lead tasks (supports PUT and partial PATCH)."""
 
-    karma = serializers.IntegerField(min_value=1, required=False)
+    karma = serializers.IntegerField(min_value=1, max_value=2147483647, required=False)
 
 
 class IGTaskAuditLogSerializer(serializers.ModelSerializer):

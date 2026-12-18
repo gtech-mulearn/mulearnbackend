@@ -210,8 +210,7 @@ class InterestGroupAPI(APIView):
                         general_message="You do not have the required role to access this page."
                     ).get_unauthorized_response()
 
-            if not request.query_params.get("sortBy"):
-                ig_queryset = ig_queryset.order_by("name")
+            ig_queryset = ig_queryset.order_by("name")
 
             paginated_queryset = CommonUtils.get_paginated_queryset(
                 ig_queryset,

@@ -42,6 +42,9 @@ from .task_serializers import (
 VALID_APPROVAL_STATUSES = {choice[0] for choice in TaskList.APPROVAL_STATUS_CHOICES}
 
 LOCKED_IG_TASK_FIELDS = {
+    "id",
+    "created_at",
+    "updated_at",
     "usage_count",
     "variable_karma",
     "bonus_karma",
@@ -61,13 +64,16 @@ LOCKED_IG_TASK_FIELDS = {
     "updated_by_id",
     "is_deleted",
     "deleted_by",
+    "deleted_by_id",
     "deleted_at",
     "submitted_by_company",
     "submitted_by_company_id",
     "org",
     "org_id",
     "event",
+    "event_id",
     "event_fk",
+    "event_fk_id",
 }
 
 
@@ -97,7 +103,7 @@ def _sync_task_skills(task_id: str, skill_ids: list[str], user_id: str):
 
 
 def _normalize_task_payload(request_data):
-    """Return a mutable plain dict with `skill_ids` normalized from JSON/QueryDict."""
+    """Return `(mutable_dict, has_skill_ids, skill_ids, error_response)` from JSON/QueryDict."""
     if isinstance(request_data, QueryDict):
         normalized = {}
         for key in request_data.keys():
@@ -109,8 +115,12 @@ def _normalize_task_payload(request_data):
                     normalized[key] = values
             else:
                 normalized[key] = request_data.get(key)
-    else:
+    elif isinstance(request_data, dict):
         normalized = dict(request_data)
+    else:
+        return None, False, None, CustomResponse(
+            general_message="Request body must be a JSON object."
+        ).get_failure_response()
 
     has_skill_ids = "skill_ids" in normalized
     skill_ids = normalized.pop("skill_ids", None)
@@ -119,7 +129,7 @@ def _normalize_task_payload(request_data):
             skill_ids = json.loads(skill_ids)
         except (json.JSONDecodeError, TypeError):
             pass
-    return normalized, has_skill_ids, skill_ids
+    return normalized, has_skill_ids, skill_ids, None
 
 
 def _parse_filter_dt(value: str, is_end: bool = False):
@@ -230,8 +240,7 @@ class IGTaskListCreateAPI(APIView):
                     general_message="Invalid active filter. Use 'true' or 'false'."
                 ).get_failure_response()
 
-        if not request.query_params.get("sortBy"):
-            queryset = queryset.order_by("-created_at")
+        queryset = queryset.order_by("-created_at", "-pk")
 
         paginated = CommonUtils.get_paginated_queryset(
             queryset,
@@ -271,7 +280,25 @@ class IGTaskListCreateAPI(APIView):
             "until verified by an Admin or the corresponding Cluster IG Lead."
         ),
         request=IGTaskCreateSerializer,
-        responses={200: IGTaskSerializer},
+        responses={
+            200: inline_serializer(
+                "IGTaskCreateResponse",
+                fields={
+                    "id": s.CharField(),
+                    "hashtag": s.CharField(),
+                    "title": s.CharField(),
+                    "approval_status": s.CharField(),
+                    "active": s.BooleanField(),
+                    "ig_id": s.CharField(),
+                    "requested_by": s.CharField(allow_null=True),
+                    "requested_at": s.CharField(allow_null=True),
+                    "created_by": s.CharField(allow_null=True),
+                    "created_at": s.CharField(),
+                    "updated_by": s.CharField(allow_null=True),
+                    "updated_at": s.CharField(),
+                },
+            )
+        },
     )
     def post(self, request):
         user_id = JWTUtils.fetch_user_id(request)
@@ -286,7 +313,9 @@ class IGTaskListCreateAPI(APIView):
                 status_code=404, http_status_code=status.HTTP_404_NOT_FOUND
             )
 
-        mutable_data, has_skill_ids, skill_ids = _normalize_task_payload(request.data)
+        mutable_data, has_skill_ids, skill_ids, payload_error = _normalize_task_payload(request.data)
+        if payload_error:
+            return payload_error
         if error := _reject_locked_fields(mutable_data):
             return error
         if has_skill_ids:
@@ -422,7 +451,9 @@ class IGTaskDetailAPI(APIView):
                 status_code=404, http_status_code=status.HTTP_404_NOT_FOUND
             )
 
-        mutable_data, has_skill_ids, skill_ids = _normalize_task_payload(request.data)
+        mutable_data, has_skill_ids, skill_ids, payload_error = _normalize_task_payload(request.data)
+        if payload_error:
+            return payload_error
         if error := _reject_locked_fields(mutable_data):
             return error
         if has_skill_ids:
@@ -685,8 +716,7 @@ class IGTaskHistoryAPI(APIView):
                 ).get_failure_response()
             queryset = queryset.filter(created_at__lte=parsed_to)
 
-        if not request.query_params.get("sortBy"):
-            queryset = queryset.order_by("-created_at")
+        queryset = queryset.order_by("-created_at", "-pk")
 
         paginated = CommonUtils.get_paginated_queryset(
             queryset,
