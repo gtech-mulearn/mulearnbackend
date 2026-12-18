@@ -23,6 +23,7 @@ from utils.media_purposes import get_purpose
 from .dash_ig_serializer import (
     InterestGroupSerializer,
     InterestGroupCreateUpdateSerializer,
+    InterestGroupLeadSummarySerializer,
     InterestGroupRequestSerializer,
     InterestGroupRequestGetSerializer,
     PublicInterestGroupSerializer,
@@ -187,6 +188,43 @@ class InterestGroupAPI(APIView):
         responses={200: InterestGroupSerializer},
     )
     def get(self, request):
+        scope = request.query_params.get("scope")
+        if scope is not None:
+            if scope != "lead":
+                return CustomResponse(
+                    general_message="Invalid scope parameter. Allowed value: 'lead'."
+                ).get_failure_response()
+
+            from utils.task_verification import get_user_ig_lead_igs
+
+            user_id = JWTUtils.fetch_user_id(request)
+            ig_queryset = get_user_ig_lead_igs(user_id).select_related(
+                "created_by", "updated_by"
+            )
+            if not ig_queryset.exists():
+                # Distinguish "has no IG Lead roles" vs "led IG is inactive"
+                from utils.task_verification import get_user_ig_lead_codes
+
+                if not get_user_ig_lead_codes(user_id):
+                    return CustomResponse(
+                        general_message="You do not have the required role to access this page."
+                    ).get_unauthorized_response()
+
+            ig_queryset = ig_queryset.order_by("name")
+
+            paginated_queryset = CommonUtils.get_paginated_queryset(
+                ig_queryset,
+                request,
+                ["name", "code"],
+                {"name": "name", "code": "code"},
+            )
+            ig_serializer_data = InterestGroupLeadSummarySerializer(
+                paginated_queryset.get("queryset"), many=True
+            ).data
+            return CustomResponse().paginated_response(
+                data=ig_serializer_data, pagination=paginated_queryset.get("pagination")
+            )
+
         # Prefetching user_ig_link_ig loaded every member of every IG on the
         # page; the serializer only reads the active mentors.
         ig_queryset = (
