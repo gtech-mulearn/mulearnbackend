@@ -11,19 +11,23 @@ from unittest import mock
 
 import pytest
 from django.http import QueryDict
+from rest_framework.exceptions import ValidationError
 
 from api.dashboard.mentor import mentor_views
 from api.dashboard.mentor import serializers as mentor_serializers
 from api.dashboard.mentor.serializers import (
     CAMPUS_MENTOR_SELF_SERVICE_ERROR,
+    IG_UNAVAILABLE_ERROR,
     AdminAssignMentorSerializer,
+    MentorIgPreferenceSerializer,
     MentorRegisterSerializer,
     MentorUpdateSerializer,
     is_nominated_application,
 )
 from api.dashboard.roles.dash_roles_serializer import UserRoleCreateSerializer
 from db.organization import Organization
-from db.user import MentorApplication, User
+from db.user import MentorApplication, Role, User
+from utils.types import RoleType
 
 IG = MentorApplication.MentorTier.IG_MENTOR.value
 COMPANY = MentorApplication.MentorTier.COMPANY_MENTOR.value
@@ -47,9 +51,64 @@ def test_register_serializer_keeps_ig_and_company(tier):
 
 
 def test_register_serializer_ig_application_is_valid():
-    with mock.patch.object(mentor_serializers, "_existing_ig_ids", return_value={"ig-1"}):
+    with mock.patch.object(mentor_serializers, "_active_ig_ids", return_value={"ig-1"}):
         serializer = MentorRegisterSerializer(data={"mentor_tier": IG, "preferred_ig_ids": ["ig-1"]})
         assert serializer.is_valid(), serializer.errors
+
+
+@pytest.mark.parametrize(
+    "serializer_class", [MentorRegisterSerializer, MentorUpdateSerializer, MentorIgPreferenceSerializer]
+)
+def test_unavailable_ig_is_refused(serializer_class):
+    """Inactive and unknown IGs both miss the active lookup."""
+    with mock.patch.object(mentor_serializers, "_active_ig_ids", return_value={"ig-1"}):
+        with pytest.raises(ValidationError) as error:
+            serializer_class().validate_preferred_ig_ids(["ig-1", "ig-old"])
+    assert error.value.detail == [IG_UNAVAILABLE_ERROR]
+
+
+def test_ig_lookup_only_counts_active_igs():
+    with mock.patch.object(mentor_serializers, "InterestGroup") as ig_model:
+        ig_model.objects.filter.return_value.values_list.return_value = ["IG-1"]
+        assert mentor_serializers._active_ig_ids(["ig-1", "ig-old"]) == {"ig-1"}
+    ig_model.objects.filter.assert_called_once_with(id__in=["ig-1", "ig-old"], status="active")
+
+
+def _admin_assign_errors(tier, ig_ids):
+    with mock.patch.object(User, "objects") as users, \
+            mock.patch.object(Organization, "objects"), \
+            mock.patch.object(mentor_serializers, "_active_ig_ids", return_value={"ig-1"}):
+        users.filter.return_value = []
+        with pytest.raises(ValidationError) as error:
+            AdminAssignMentorSerializer().validate(
+                {"user_muids": [], "mentor_tier": tier, "org_id": "org-1", "ig_ids": ig_ids}
+            )
+    return error.value.detail
+
+
+def _role_assign_errors(tier, ig_ids):
+    with mock.patch.object(Role, "objects") as roles, \
+            mock.patch.object(Organization, "objects"), \
+            mock.patch.object(mentor_serializers, "_active_ig_ids", return_value={"ig-1"}):
+        roles.filter.return_value.first.return_value = mock.Mock(title=RoleType.MENTOR.value)
+        with pytest.raises(ValidationError) as error:
+            UserRoleCreateSerializer().validate(
+                {"role": {"id": "role-1"}, "mentor_tier": tier, "org_id": "org-1", "ig_ids": ig_ids}
+            )
+    return error.value.detail
+
+
+@pytest.mark.parametrize("assign_errors", [_admin_assign_errors, _role_assign_errors])
+@pytest.mark.parametrize("tier", [IG, COMPANY, CAMPUS])
+def test_admin_cannot_assign_an_unavailable_ig_for_any_tier(assign_errors, tier):
+    errors = assign_errors(tier, ["ig-1", "ig-old"])
+    assert list(errors) == ["ig_ids"]
+    assert str(errors["ig_ids"]).endswith("invalid or not active: ig-old")
+
+
+@pytest.mark.parametrize("assign_errors", [_admin_assign_errors, _role_assign_errors])
+def test_admin_must_still_pick_an_ig_for_an_ig_mentor(assign_errors):
+    assert "required" in str(assign_errors(IG, [])["ig_ids"])
 
 
 # ── MentorUpdateSerializer (PATCH /mentor/register/) ────────────────────────

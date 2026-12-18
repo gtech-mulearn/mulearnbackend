@@ -22,17 +22,26 @@ def is_nominated_application(application):
     return str(application.created_by_id) != str(application.user_id)
 
 
-def _existing_ig_ids(ig_ids):
+IG_UNAVAILABLE_ERROR = (
+    "One or more selected Interest Groups are no longer available. "
+    "Remove them and try again."
+)
+
+
+def _active_ig_ids(ig_ids):
     """
-    Lower-cased ids from `ig_ids` that name an InterestGroup, in one query
-    (validators used to run one exists() per id). The id column compares
-    case-insensitively, so callers compare lower-cased ids too.
+    Lower-cased ids from `ig_ids` that name an ACTIVE InterestGroup, in one
+    query. Active only, like the IG list the pickers load: any other IG could
+    be saved but never shown. The id column compares case-insensitively, so
+    callers compare lower-cased ids too.
     """
     if not ig_ids:
         return set()
     return {
         str(i).lower()
-        for i in InterestGroup.objects.filter(id__in=[str(i) for i in ig_ids]).values_list("id", flat=True)
+        for i in InterestGroup.objects.filter(
+            id__in=[str(i) for i in ig_ids], status=InterestGroupStatus.ACTIVE.value
+        ).values_list("id", flat=True)
     }
 
 
@@ -80,7 +89,7 @@ class PersonaSwitchSerializer(serializers.Serializer):
         return value
 
 from db.task import InterestGroup, UserIgLink
-from utils.types import RoleType, OrganizationType
+from utils.types import InterestGroupStatus, RoleType, OrganizationType
 from utils.utils import DateTimeUtils, get_user_mentor_profile
 from django.db import transaction
 from django.db.models import Q
@@ -164,11 +173,11 @@ class MentorRegisterSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 f"You can select at most {MAX_PREFERRED_IGS} Interest Groups."
             )
-        existing = _existing_ig_ids(value)
+        active = _active_ig_ids(value)
         for ig_id in value:
             validate_safe_text(str(ig_id))
-            if str(ig_id).lower() not in existing:
-                raise serializers.ValidationError(f"Invalid IG ID: {ig_id}")
+            if str(ig_id).lower() not in active:
+                raise serializers.ValidationError(IG_UNAVAILABLE_ERROR)
         return value
 
     def validate_linkedin(self, value):
@@ -401,11 +410,11 @@ class MentorUpdateSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError(
                     f"You can select at most {MAX_PREFERRED_IGS} Interest Groups."
                 )
-            existing = _existing_ig_ids(value)
+            active = _active_ig_ids(value)
             for ig_id in value:
                 validate_safe_text(str(ig_id))
-                if str(ig_id).lower() not in existing:
-                    raise serializers.ValidationError(f"Invalid IG ID: {ig_id}")
+                if str(ig_id).lower() not in active:
+                    raise serializers.ValidationError(IG_UNAVAILABLE_ERROR)
         return value
 
     def validate_linkedin(self, value):
@@ -547,11 +556,11 @@ class MentorIgPreferenceSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 f"You can select at most {MAX_PREFERRED_IGS} Interest Groups."
             )
-        existing = _existing_ig_ids(value)
+        active = _active_ig_ids(value)
         for ig_id in value:
             validate_safe_text(str(ig_id))
-            if str(ig_id).lower() not in existing:
-                raise serializers.ValidationError(f"Invalid IG ID: {ig_id}")
+            if str(ig_id).lower() not in active:
+                raise serializers.ValidationError(IG_UNAVAILABLE_ERROR)
         return value
 
 
@@ -912,14 +921,23 @@ class MentorVerifySerializer(serializers.Serializer):
                         revoked_at=now,
                     )
 
-                    # If the revoked application was an IG_MENTOR one, deactivate its UserIgLink assignments
-                    if app_to_revoke.mentor_tier == MentorApplication.MentorTier.IG_MENTOR and app_to_revoke.preferred_ig_ids:
-                        UserIgLink.objects.filter(
-                            user=app_to_revoke.user,
-                            ig_id__in=app_to_revoke.preferred_ig_ids,
-                            assignment_type=UserIgLink.AssignmentType.MENTOR,
-                            is_active=True
-                        ).update(is_active=False, unassigned_at=now)
+                    # Release the revoked application's MENTOR IG links, whatever its
+                    # tier: every tier saves preferred_ig_ids and gets links for them
+                    # (see below). The reconcile below only runs when this
+                    # application has IGs, so a Company/Campus application approved
+                    # without any (e.g. an affiliation change whose IGs were all
+                    # inactive) would otherwise leave the old links active. IGs this
+                    # application keeps, or another approved one still claims, stay.
+                    released_ig_ids = {str(i) for i in (app_to_revoke.preferred_ig_ids or []) if i}
+                    released_ig_ids -= {str(i) for i in (instance.preferred_ig_ids or []) if i}
+                    if released_ig_ids:
+                        from .dash_mentor_helper import release_mentor_ig_links
+
+                        release_mentor_ig_links(
+                            app_to_revoke.user, released_ig_ids,
+                            exclude_application_id=app_to_revoke.id,
+                            actor_user_id=user_id,
+                        )
 
                 # Grant the tier being approved.
                 if instance.mentor_tier != MentorApplication.MentorTier.IG_MENTOR:
@@ -1932,22 +1950,21 @@ class AdminAssignMentorSerializer(serializers.Serializer):
                 else:
                     attrs["_org"] = org
 
-        if tier == MentorApplication.MentorTier.IG_MENTOR:
-            ig_ids = attrs.get("ig_ids") or []
-            if not ig_ids:
-                errors["ig_ids"] = "ig_ids (non-empty list) is required for IG_MENTOR."
-            else:
-                existing = _existing_ig_ids(ig_ids)
-                invalid_igs = [ig_id for ig_id in ig_ids if str(ig_id).lower() not in existing]
-                if invalid_igs:
-                    errors["ig_ids"] = (
-                        f"The following IG IDs are invalid: {', '.join(invalid_igs)}"
-                    )
+        # Only IG_MENTOR needs ig_ids, but create() saves them for every tier.
+        ig_ids = attrs.get("ig_ids") or []
+        if ig_ids:
+            active = _active_ig_ids(ig_ids)
+            invalid_igs = [ig_id for ig_id in ig_ids if str(ig_id).lower() not in active]
+            if invalid_igs:
+                errors["ig_ids"] = (
+                    f"The following IG IDs are invalid or not active: {', '.join(invalid_igs)}"
+                )
+        elif tier == MentorApplication.MentorTier.IG_MENTOR:
+            errors["ig_ids"] = "ig_ids (non-empty list) is required for IG_MENTOR."
 
         # Assigning ig_ids must not push any resolved user past the global
         # active-IG cap once unioned with whatever they already hold via
         # other APPROVED applications (see get_effective_ig_ids).
-        ig_ids = attrs.get("ig_ids") or []
         if ig_ids and not errors.get("ig_ids"):
             from .dash_mentor_helper import get_effective_ig_ids, MAX_PREFERRED_IGS
 
