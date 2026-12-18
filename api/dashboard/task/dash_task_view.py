@@ -640,7 +640,7 @@ class TaskAPI(APIView):
         if not task:
             return CustomResponse(
                 general_message="Task not found."
-            ).get_failure_response(status_code=404, http_status_code=status.HTTP_404_NOT_FOUND)
+            ).get_failure_response()
 
         actor_user = User.every.filter(id=user_id).first()
         old_data = build_task_snapshot(task)
@@ -681,7 +681,7 @@ class TaskAPI(APIView):
                 title="Task Deleted",
                 description=f'Your task "{task.title}" was deleted by {actor_user.full_name}.',
                 button="View",
-                url="/dashboard/ig/tasks/",
+                url="/dashboard/ig/tasks/" if is_ig_lead_submitted_task(task) else None,
             )
 
         return CustomResponse(
@@ -1797,7 +1797,7 @@ class AdminTaskApprovalAPI(APIView):
                 title=notif_title,
                 description=notif_desc,
                 button="View",
-                url=f"/dashboard/ig/tasks/{task.id}/",
+                url=f"/dashboard/ig/tasks/{task.id}/" if is_ig_lead_submitted_task(task) else None,
             )
 
         return CustomResponse(

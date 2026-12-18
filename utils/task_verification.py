@@ -115,41 +115,14 @@ def ig_lead_submission_exists() -> Exists:
 
 def ig_lead_task_filter_q() -> Q:
     """
-    Match tasks submitted by IG Leads while excluding Company, Mentor,
-    Event, and Platform tasks (even when tagged with an IG).
+    Match tasks created through the IG Lead submission flow (audited with
+    submission_source='ig_lead'), excluding Company, Mentor, Event, and Platform tasks.
     """
-    has_ig_lead_role = Exists(
-        UserRoleLink.objects.filter(
-            user_id=OuterRef("requested_by_id"),
-            role__title__endswith=_IG_LEAD_SUFFIX,
-            is_active=True,
-            verified=True,
-            revoked_at__isnull=True,
-        )
-    )
-    has_mentor_role = Exists(
-        UserRoleLink.objects.filter(
-            user_id=OuterRef("requested_by_id"),
-            role__title=RoleType.MENTOR.value,
-        )
-    )
-    has_company_role = Exists(
-        UserRoleLink.objects.filter(
-            user_id=OuterRef("requested_by_id"),
-            role__title=RoleType.COMPANY.value,
-        )
-    )
-    return ig_lead_submission_exists() | (
-        Q(
-            ig__isnull=False,
-            submitted_by_company__isnull=True,
-            event_fk__isnull=True,
-            requested_by__isnull=False,
-            requested_by__company_profile__isnull=True,
-        )
-        & has_ig_lead_role
-        & ~has_mentor_role
-        & ~has_company_role
+    return ig_lead_submission_exists() & Q(
+        ig__isnull=False,
+        submitted_by_company__isnull=True,
+        event_fk__isnull=True,
+        requested_by__isnull=False,
     )
 
 
@@ -157,6 +130,7 @@ def is_ig_lead_submitted_task(task: TaskList) -> bool:
     """Return True only when `task` belongs to the IG Lead submission flow."""
     if (
         not task
+        or task.ig_id is None
         or task.submitted_by_company_id is not None
         or task.event_fk_id is not None
         or task.requested_by_id is None

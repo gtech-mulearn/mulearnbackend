@@ -503,9 +503,31 @@ class IGTaskVerificationTests(UnmanagedDbTestCase):
         pub_ids = [t["id"] for t in self.client.get("/api/v1/dashboard/task/list/").json()["response"]["become_expert"]]
         self.assertIn(task_id, pub_ids)
 
-        # IG Lead cannot delete an already-approved task
+        # IG Lead cannot delete, PATCH, or PUT an already-approved task
         self._auth(self.webdev_lead, [RoleType.IG_LEAD_ROLE("WEBDEV")])
         self.assertEqual(self.client.delete(f"/api/v1/dashboard/ig/tasks/{task_id}/").status_code, 400)
+        for bad_edit in (
+            self.client.patch(f"/api/v1/dashboard/ig/tasks/{task_id}/", {"title": "Post-Approval Edit"}, format="json"),
+            self.client.put(
+                f"/api/v1/dashboard/ig/tasks/{task_id}/",
+                {
+                    "title": "Post-Approval Edit",
+                    "hashtag": "#webdev-drf-flow",
+                    "description": "Updated",
+                    "karma": 100,
+                    "ig": str(self.webdev_ig.id),
+                    "type": str(self.task_type.id),
+                },
+                format="json",
+            ),
+        ):
+            self.assertEqual(bad_edit.status_code, 400)
+            self.assertEqual(
+                bad_edit.json()["message"]["general"],
+                ["Cannot edit an approved task."],
+            )
+        app_notif = Notification.objects.filter(user=self.webdev_lead, title="Task Approved").latest("created_at")
+        self.assertEqual(app_notif.url, f"/dashboard/ig/tasks/{task_id}/")
 
     def test_self_review_guard_provenance_and_soft_delete_visibility(self):
         # Give webdev_lead coder ClusterLead as well; give colead coder ClusterLead too
@@ -612,6 +634,24 @@ class IGTaskVerificationTests(UnmanagedDbTestCase):
         self.assertEqual(del_hist.status_code, 200)
         self.assertEqual(len(del_hist.json()["response"]["data"]), 1)
 
+        # Reusing a soft-deleted task's hashtag returns a specific deleted-task error
+        dup_deleted = self.client.post(
+            "/api/v1/dashboard/ig/tasks/",
+            {
+                "title": "Reuse Deleted Hashtag",
+                "hashtag": "#webdev-self-guard",
+                "karma": 50,
+                "ig": str(self.webdev_ig.id),
+                "type": str(self.task_type.id),
+            },
+            format="json",
+        )
+        self.assertEqual(dup_deleted.status_code, 400)
+        self.assertIn(
+            "This hashtag was used by a deleted task.",
+            dup_deleted.json()["message"]["hashtag"],
+        )
+
     def test_cluster_lead_isolated_from_company_mentor_and_event_tasks(self):
         company_user = make_user("company-user", {RoleType.COMPANY.value: True})
         company = Company.objects.create(
@@ -692,6 +732,21 @@ class IGTaskVerificationTests(UnmanagedDbTestCase):
             created_by=self.webdev_colead,
             updated_by=self.webdev_colead,
         )
+        # Role-only task created directly in DB without SystemActionLog submission_source="ig_lead"
+        # must NOT be inferred as an IG Lead submission solely from requested_by roles
+        role_only_task = TaskList.objects.create(
+            id=str(uuid.uuid4()),
+            hashtag="#role-only-webdev",
+            title="Role Only Legacy Row",
+            karma=100,
+            ig=self.webdev_ig,
+            type=self.task_type,
+            active=False,
+            approval_status="pending",
+            requested_by=self.webdev_colead,
+            created_by=self.webdev_colead,
+            updated_by=self.webdev_colead,
+        )
         # Genuine IG Lead task tagged to WEBDEV (via POST /ig/tasks/)
         self._auth(self.webdev_colead, [RoleType.IG_LEAD_ROLE("WEBDEV")])
         ig_resp = self.client.post(
@@ -718,7 +773,7 @@ class IGTaskVerificationTests(UnmanagedDbTestCase):
             q_src = self.client.get(f"/api/v1/dashboard/task/pending/?source={src}").json()["response"]["tasks"]
             self.assertEqual(q_src, [], src)
 
-        for non_ig_task in (company_task, mentor_task, dual_mentor_task, event_task):
+        for non_ig_task in (company_task, mentor_task, dual_mentor_task, event_task, role_only_task):
             self.assertEqual(
                 self.client.patch(
                     f"/api/v1/dashboard/task/{non_ig_task.id}/review/",
@@ -738,7 +793,7 @@ class IGTaskVerificationTests(UnmanagedDbTestCase):
         self._auth(self.webdev_colead, [RoleType.IG_LEAD_ROLE("WEBDEV")])
         ig_list = self.client.get("/api/v1/dashboard/ig/tasks/").json()["response"]["data"]
         self.assertEqual([t["id"] for t in ig_list], [legit_ig_task_id])
-        for non_ig_task in (company_task, mentor_task, dual_mentor_task, event_task):
+        for non_ig_task in (company_task, mentor_task, dual_mentor_task, event_task, role_only_task):
             self.assertEqual(
                 self.client.get(f"/api/v1/dashboard/ig/tasks/{non_ig_task.id}/").status_code,
                 403,
@@ -763,3 +818,26 @@ class IGTaskVerificationTests(UnmanagedDbTestCase):
             ).status_code,
             200,
         )
+        # Company task approval notification must NOT attach IG Lead frontend route URL
+        comp_notif = Notification.objects.filter(user=company_user, title="Task Approved").latest("created_at")
+        self.assertIsNone(comp_notif.url)
+
+        # Deleting a mentor task notifies without IG Lead route URL; deleting an IG task keeps IG URL;
+        # missing task returns 400 consistent with TaskAPI GET/PUT
+        self.assertEqual(
+            self.client.delete(f"/api/v1/dashboard/task/{mentor_task.id}/").status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.delete(f"/api/v1/dashboard/task/{mentor_task.id}/").status_code,
+            400,
+        )
+        mentor_notif = Notification.objects.filter(user=self.mentor_only, title="Task Deleted").latest("created_at")
+        self.assertIsNone(mentor_notif.url)
+
+        self.assertEqual(
+            self.client.delete(f"/api/v1/dashboard/task/{legit_ig_task_id}/").status_code,
+            200,
+        )
+        ig_del_notif = Notification.objects.filter(user=self.webdev_colead, title="Task Deleted").latest("created_at")
+        self.assertEqual(ig_del_notif.url, "/dashboard/ig/tasks/")

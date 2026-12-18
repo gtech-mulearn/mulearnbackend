@@ -134,7 +134,10 @@ class _BaseIGTaskWriteSerializer(serializers.ModelSerializer):
         qs = TaskList.objects.filter(hashtag__iexact=cleaned)
         if self.instance:
             qs = qs.exclude(pk=self.instance.pk)
-        if qs.exists():
+        existing = qs.values("is_deleted").first()
+        if existing:
+            if existing["is_deleted"]:
+                raise serializers.ValidationError("This hashtag was used by a deleted task.")
             raise serializers.ValidationError("A task with this hashtag already exists.")
         return cleaned
 

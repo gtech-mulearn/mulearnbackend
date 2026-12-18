@@ -445,6 +445,11 @@ class IGTaskDetailAPI(APIView):
                 if error:
                     return error
 
+                if task.approval_status == "approved":
+                    return CustomResponse(
+                        general_message="Cannot edit an approved task."
+                    ).get_failure_response()
+
                 serializer_cls = IGTaskUpdateSerializer if partial else IGTaskCreateSerializer
                 serializer = serializer_cls(task, data=mutable_data, partial=partial)
                 if not serializer.is_valid():
