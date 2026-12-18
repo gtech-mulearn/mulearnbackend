@@ -22,8 +22,10 @@ from utils.task_verification import (
     get_user_cluster_lead_categories,
     get_user_ig_lead_codes,
     get_user_ig_lead_igs,
+    ig_lead_task_filter_q,
     is_admin_user,
     is_ig_lead_for_ig,
+    is_ig_lead_submitted_task,
     log_task_action,
     notify_cluster_leads_for_task,
 )
@@ -78,22 +80,9 @@ def _reject_locked_fields(payload: dict):
     return CustomResponse(message=errors).get_failure_response()
 
 
-def _is_ig_lead_editable_task(task: TaskList, user_id: str) -> bool:
-    """True when `task` originated from IG Lead submission (or was submitted by caller), never Company/Platform tasks."""
-    if task.submitted_by_company_id is not None or task.requested_by_id is None:
-        return False
-    if str(task.requested_by_id) == str(user_id):
-        return True
-    return SystemActionLog.objects.filter(
-        entity_name="task_list",
-        entity_id=str(task.id),
-        action_type__in=[
-            SystemActionLog.ActionType.TASK_CREATE.value,
-            SystemActionLog.ActionType.TASK_UPDATE.value,
-            SystemActionLog.ActionType.TASK_RESUBMIT.value,
-        ],
-        new_data__submission_source="ig_lead",
-    ).exists()
+def _is_ig_lead_editable_task(task: TaskList) -> bool:
+    """True only when `task` belongs to the IG Lead submission flow (never Company, Mentor, Event, or Platform tasks)."""
+    return is_ig_lead_submitted_task(task)
 
 
 def _sync_task_skills(task_id: str, skill_ids: list[str], user_id: str):
@@ -201,9 +190,10 @@ class IGTaskListCreateAPI(APIView):
                 general_message="You do not have permission to access tasks for this Interest Group."
             ).get_unauthorized_response()
 
-        queryset = _base_ig_task_queryset().filter(
-            is_deleted=False,
-            ig_id__in=led_ig_ids,
+        queryset = (
+            _base_ig_task_queryset()
+            .filter(is_deleted=False, ig_id__in=led_ig_ids)
+            .filter(ig_lead_task_filter_q())
         )
 
         if ig_id:
@@ -413,7 +403,7 @@ class IGTaskDetailAPI(APIView):
             return None, CustomResponse(
                 general_message=f"You do not have permission to {action_label} this task."
             ).get_unauthorized_response()
-        if for_write and not _is_ig_lead_editable_task(task, user_id):
+        if not _is_ig_lead_editable_task(task):
             return None, CustomResponse(
                 general_message=f"You do not have permission to {action_label} this task."
             ).get_unauthorized_response()
@@ -657,8 +647,9 @@ class IGTaskHistoryAPI(APIView):
         admin_access = is_admin_user(user_id, jwt_roles)
         cluster_categories = get_user_cluster_lead_categories(user_id)
         ig_category = (task.ig.category or "").strip().lower() if task.ig else None
-        cluster_access = bool(ig_category and ig_category in cluster_categories)
-        ig_lead_access = bool(task.ig and is_ig_lead_for_ig(user_id, task.ig))
+        ig_lead_origin = is_ig_lead_submitted_task(task)
+        cluster_access = bool(ig_lead_origin and ig_category and ig_category in cluster_categories)
+        ig_lead_access = bool(ig_lead_origin and task.ig and is_ig_lead_for_ig(user_id, task.ig))
 
         if not (admin_access or cluster_access or ig_lead_access):
             return CustomResponse(

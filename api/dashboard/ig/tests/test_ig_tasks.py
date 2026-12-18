@@ -611,3 +611,155 @@ class IGTaskVerificationTests(UnmanagedDbTestCase):
         del_hist = self.client.get(f"/api/v1/dashboard/ig/tasks/{task_id}/history/?action_type=TASK_DELETE")
         self.assertEqual(del_hist.status_code, 200)
         self.assertEqual(len(del_hist.json()["response"]["data"]), 1)
+
+    def test_cluster_lead_isolated_from_company_mentor_and_event_tasks(self):
+        company_user = make_user("company-user", {RoleType.COMPANY.value: True})
+        company = Company.objects.create(
+            id=str(uuid.uuid4()),
+            company_user=company_user,
+            name="Acme Corp",
+            description="Test company",
+            slug="acme-corp",
+            status="active",
+        )
+        now = DateTimeUtils.get_current_utc_time()
+        event = Event.objects.create(
+            id=str(uuid.uuid4()),
+            title="Coder Hackathon",
+            description="Hackathon",
+            scope=Event.Scope.GLOBAL,
+            status=Event.Status.PUBLISHED,
+            start_datetime=now,
+            end_datetime=now + timedelta(days=1),
+            created_by=self.admin,
+            updated_by=self.admin,
+        )
+
+        # Pending Company task tagged to coder IG (WEBDEV)
+        company_task = TaskList.objects.create(
+            id=str(uuid.uuid4()),
+            hashtag="#company-webdev",
+            title="Company Webdev Task",
+            karma=100,
+            ig=self.webdev_ig,
+            type=self.task_type,
+            active=False,
+            approval_status="pending",
+            submitted_by_company=company,
+            requested_by=company_user,
+            created_by=company_user,
+            updated_by=company_user,
+        )
+        # Pending Mentor task tagged to WEBDEV (submitted by mentor_only AND by dual-role webdev_lead)
+        mentor_task = TaskList.objects.create(
+            id=str(uuid.uuid4()),
+            hashtag="#mentor-webdev",
+            title="Mentor Webdev Task",
+            karma=100,
+            ig=self.webdev_ig,
+            type=self.task_type,
+            active=False,
+            approval_status="pending",
+            requested_by=self.mentor_only,
+            created_by=self.mentor_only,
+            updated_by=self.mentor_only,
+        )
+        dual_mentor_task = TaskList.objects.create(
+            id=str(uuid.uuid4()),
+            hashtag="#dual-mentor-webdev",
+            title="Dual Role Mentor Task",
+            karma=100,
+            ig=self.webdev_ig,
+            type=self.task_type,
+            active=False,
+            approval_status="pending",
+            requested_by=self.webdev_lead,
+            created_by=self.webdev_lead,
+            updated_by=self.webdev_lead,
+        )
+        # Pending Event task tagged to WEBDEV
+        event_task = TaskList.objects.create(
+            id=str(uuid.uuid4()),
+            hashtag="#event-webdev",
+            title="Event Webdev Task",
+            karma=100,
+            ig=self.webdev_ig,
+            type=self.task_type,
+            event_fk=event,
+            active=False,
+            approval_status="pending",
+            requested_by=self.webdev_colead,
+            created_by=self.webdev_colead,
+            updated_by=self.webdev_colead,
+        )
+        # Genuine IG Lead task tagged to WEBDEV (via POST /ig/tasks/)
+        self._auth(self.webdev_colead, [RoleType.IG_LEAD_ROLE("WEBDEV")])
+        ig_resp = self.client.post(
+            "/api/v1/dashboard/ig/tasks/",
+            {
+                "title": "Legit IG Lead Task",
+                "hashtag": "#legit-ig-task",
+                "karma": 100,
+                "ig": str(self.webdev_ig.id),
+                "type": str(self.task_type.id),
+            },
+            format="json",
+        )
+        self.assertEqual(ig_resp.status_code, 200)
+        legit_ig_task_id = ig_resp.json()["response"]["id"]
+
+        # coder ClusterLead MUST only see the legitimate IG Lead task, and CANNOT review or view history for company/mentor/event tasks
+        self._auth(self.coder_cl, [RoleType.IG_CLUSTER_LEAD_ROLE("coder")])
+        queue = self.client.get("/api/v1/dashboard/task/pending/").json()["response"]["tasks"]
+        self.assertEqual([t["id"] for t in queue], [legit_ig_task_id])
+
+        # Even explicit source=company or source=mentor leaks nothing to Cluster Lead
+        for src in ("company", "mentor", "admin"):
+            q_src = self.client.get(f"/api/v1/dashboard/task/pending/?source={src}").json()["response"]["tasks"]
+            self.assertEqual(q_src, [], src)
+
+        for non_ig_task in (company_task, mentor_task, dual_mentor_task, event_task):
+            self.assertEqual(
+                self.client.patch(
+                    f"/api/v1/dashboard/task/{non_ig_task.id}/review/",
+                    {"action": "approve"},
+                    format="json",
+                ).status_code,
+                403,
+                non_ig_task.hashtag,
+            )
+            self.assertEqual(
+                self.client.get(f"/api/v1/dashboard/ig/tasks/{non_ig_task.id}/history/").status_code,
+                403,
+                non_ig_task.hashtag,
+            )
+
+        # IG Lead task list & detail also exclude company/mentor/event tasks even when linked to WEBDEV
+        self._auth(self.webdev_colead, [RoleType.IG_LEAD_ROLE("WEBDEV")])
+        ig_list = self.client.get("/api/v1/dashboard/ig/tasks/").json()["response"]["data"]
+        self.assertEqual([t["id"] for t in ig_list], [legit_ig_task_id])
+        for non_ig_task in (company_task, mentor_task, dual_mentor_task, event_task):
+            self.assertEqual(
+                self.client.get(f"/api/v1/dashboard/ig/tasks/{non_ig_task.id}/").status_code,
+                403,
+                non_ig_task.hashtag,
+            )
+
+        # Admin CAN still see and approve Company, Mentor, Event, and IG Lead tasks
+        self._auth(self.admin, [RoleType.ADMIN.value])
+        admin_queue_ids = {
+            t["id"] for t in self.client.get("/api/v1/dashboard/task/pending/").json()["response"]["tasks"]
+        }
+        self.assertTrue(
+            {company_task.id, mentor_task.id, dual_mentor_task.id, event_task.id, legit_ig_task_id}.issubset(
+                admin_queue_ids
+            )
+        )
+        self.assertEqual(
+            self.client.patch(
+                f"/api/v1/dashboard/task/{company_task.id}/review/",
+                {"action": "approve"},
+                format="json",
+            ).status_code,
+            200,
+        )

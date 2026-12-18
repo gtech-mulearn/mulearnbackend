@@ -4,6 +4,8 @@ audit logging (SystemActionLog), and task verification notifications.
 """
 import logging
 
+from django.db.models import Exists, OuterRef, Q
+
 from api.notification.notifications_utils import NotificationUtils
 from db.mentor import SystemActionLog
 from db.skill import TaskSkillLink
@@ -93,6 +95,74 @@ def is_admin_user(user_id: str, jwt_roles=None) -> bool:
         revoked_at__isnull=True,
         role__title=RoleType.ADMIN.value,
     ).exists()
+
+
+def ig_lead_submission_exists() -> Exists:
+    """Exists subquery matching tasks logged with submission_source='ig_lead'."""
+    return Exists(
+        SystemActionLog.objects.filter(
+            entity_name="task_list",
+            entity_id=OuterRef("id"),
+            action_type__in=[
+                SystemActionLog.ActionType.TASK_CREATE.value,
+                SystemActionLog.ActionType.TASK_UPDATE.value,
+                SystemActionLog.ActionType.TASK_RESUBMIT.value,
+            ],
+            new_data__submission_source="ig_lead",
+        )
+    )
+
+
+def ig_lead_task_filter_q() -> Q:
+    """
+    Match tasks submitted by IG Leads while excluding Company, Mentor,
+    Event, and Platform tasks (even when tagged with an IG).
+    """
+    has_ig_lead_role = Exists(
+        UserRoleLink.objects.filter(
+            user_id=OuterRef("requested_by_id"),
+            role__title__endswith=_IG_LEAD_SUFFIX,
+            is_active=True,
+            verified=True,
+            revoked_at__isnull=True,
+        )
+    )
+    has_mentor_role = Exists(
+        UserRoleLink.objects.filter(
+            user_id=OuterRef("requested_by_id"),
+            role__title=RoleType.MENTOR.value,
+        )
+    )
+    has_company_role = Exists(
+        UserRoleLink.objects.filter(
+            user_id=OuterRef("requested_by_id"),
+            role__title=RoleType.COMPANY.value,
+        )
+    )
+    return ig_lead_submission_exists() | (
+        Q(
+            ig__isnull=False,
+            submitted_by_company__isnull=True,
+            event_fk__isnull=True,
+            requested_by__isnull=False,
+            requested_by__company_profile__isnull=True,
+        )
+        & has_ig_lead_role
+        & ~has_mentor_role
+        & ~has_company_role
+    )
+
+
+def is_ig_lead_submitted_task(task: TaskList) -> bool:
+    """Return True only when `task` belongs to the IG Lead submission flow."""
+    if (
+        not task
+        or task.submitted_by_company_id is not None
+        or task.event_fk_id is not None
+        or task.requested_by_id is None
+    ):
+        return False
+    return TaskList.objects.filter(id=task.id).filter(ig_lead_task_filter_q()).exists()
 
 
 def build_task_snapshot(task: TaskList, submission_source: str = None) -> dict:

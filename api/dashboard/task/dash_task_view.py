@@ -19,7 +19,10 @@ from utils.task_verification import (
     build_task_snapshot,
     get_user_cluster_lead_categories,
     has_any_ig_lead_role,
+    ig_lead_submission_exists,
+    ig_lead_task_filter_q,
     is_admin_user,
+    is_ig_lead_submitted_task,
     log_task_action,
     notify_task_submitter,
 )
@@ -139,54 +142,9 @@ def _with_gainer_counts(tasks):
     return tasks
 
 
-def _ig_lead_submission_exists():
-    return Exists(
-        SystemActionLog.objects.filter(
-            entity_name="task_list",
-            entity_id=OuterRef("id"),
-            action_type__in=[
-                SystemActionLog.ActionType.TASK_CREATE.value,
-                SystemActionLog.ActionType.TASK_UPDATE.value,
-                SystemActionLog.ActionType.TASK_RESUBMIT.value,
-            ],
-            new_data__submission_source="ig_lead",
-        )
-    )
-
-
-def _ig_lead_source_q():
-    """Correlated Exists filter for IG Lead tasks without M2M role join multiplication."""
-    from db.user import UserRoleLink
-
-    has_ig_lead_role = Exists(
-        UserRoleLink.objects.filter(
-            user_id=OuterRef("requested_by_id"),
-            role__title__endswith=RoleType.IG_LEAD_ROLE(""),
-            is_active=True,
-            verified=True,
-            revoked_at__isnull=True,
-        )
-    )
-    has_mentor_role = Exists(
-        UserRoleLink.objects.filter(
-            user_id=OuterRef("requested_by_id"),
-            role__title=RoleType.MENTOR.value,
-        )
-    )
-    return _ig_lead_submission_exists() | (
-        Q(
-            ig__isnull=False,
-            submitted_by_company__isnull=True,
-            requested_by__isnull=False,
-        )
-        & has_ig_lead_role
-        & ~has_mentor_role
-    )
-
-
 def _apply_task_source_filter(task_queryset, task_source):
     """task_source branching shared by TaskListAPI/TaskActiveListAPI/TaskInactiveListAPI."""
-    ig_lead_log_exists = _ig_lead_submission_exists()
+    ig_lead_log_exists = ig_lead_submission_exists()
     if task_source == "company":
         task_queryset = task_queryset.filter(
             requested_by__isnull=False,
@@ -215,7 +173,7 @@ def _apply_task_source_filter(task_queryset, task_source):
             requested_by_id__in=campus_mentor_user_ids,
         ).exclude(ig_lead_log_exists).distinct()
     elif task_source == "ig_lead":
-        task_queryset = task_queryset.filter(_ig_lead_source_q())
+        task_queryset = task_queryset.filter(ig_lead_task_filter_q())
     elif task_source == "platform":
         task_queryset = task_queryset.filter(requested_by__isnull=True)
     return task_queryset
@@ -1553,13 +1511,17 @@ class AdminTaskApprovalAPI(APIView):
             cluster_q = Q()
             for category in cluster_categories:
                 cluster_q |= Q(ig__category__iexact=category)
-            queryset = queryset.filter(ig__isnull=False).filter(cluster_q)
+            queryset = (
+                queryset.filter(ig__isnull=False)
+                .filter(cluster_q)
+                .filter(ig_lead_task_filter_q())
+            )
 
         approval_status = request.query_params.get("approval_status", "pending")
         if approval_status:
             queryset = queryset.filter(approval_status=approval_status)
 
-        ig_lead_log_exists = _ig_lead_submission_exists()
+        ig_lead_log_exists = ig_lead_submission_exists()
 
         # "source" is what this app sends today; "role" is kept as an alias for
         # any other existing caller.
@@ -1576,7 +1538,7 @@ class AdminTaskApprovalAPI(APIView):
                 requested_by__user_role_link_user__role__title=RoleType.COMPANY.value,
             )
         elif source == "ig_lead":
-            queryset = queryset.filter(_ig_lead_source_q())
+            queryset = queryset.filter(ig_lead_task_filter_q())
         elif source == "admin":
             queryset = queryset.filter(requested_by__isnull=True)
 
@@ -1738,10 +1700,14 @@ class AdminTaskApprovalAPI(APIView):
                 ).get_failure_response(status_code=404, http_status_code=status.HTTP_404_NOT_FOUND)
 
             ig_category = (task.ig.category or "").strip().lower() if task.ig else None
-            cluster_access = bool(ig_category and ig_category in cluster_categories)
+            cluster_access = bool(
+                ig_category
+                and ig_category in cluster_categories
+                and is_ig_lead_submitted_task(task)
+            )
             if not (admin_access or cluster_access):
                 return CustomResponse(
-                    general_message="You do not have permission to review tasks for this Interest Group cluster."
+                    general_message="You do not have permission to review this task."
                 ).get_unauthorized_response()
 
             if (task.requested_by_id and str(task.requested_by_id) == str(user_id)) or (
