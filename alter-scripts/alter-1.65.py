@@ -27,11 +27,11 @@ REQUIRED_ACTION_TYPES = [
 ]
 
 CLUSTER_ROLES = [
-    ("coder ClusterLead", "Coder Cluster Interest Group Lead"),
-    ("creative ClusterLead", "Creative Cluster Interest Group Lead"),
-    ("maker ClusterLead", "Maker Cluster Interest Group Lead"),
-    ("manager ClusterLead", "Manager Cluster Interest Group Lead"),
-    ("others ClusterLead", "Others Cluster Interest Group Lead"),
+    ("coder ClusterLead", "Coder Cluster IG Lead"),
+    ("creative ClusterLead", "Creative Cluster IG Lead"),
+    ("maker ClusterLead", "Maker Cluster IG Lead"),
+    ("manager ClusterLead", "Manager Cluster IG Lead"),
+    ("others ClusterLead", "Others Cluster IG Lead"),
 ]
 
 
@@ -70,9 +70,19 @@ def extend_system_action_log_enum():
 
 def seed_cluster_lead_roles():
     for title, description in CLUSTER_ROLES:
-        existing = execute(f"SELECT id FROM `role` WHERE `title` = '{title}' LIMIT 1;")
+        existing = execute(f"SELECT id, description FROM `role` WHERE `title` = '{title}' LIMIT 1;")
         if existing:
-            print(f"[alter-1.65] Role '{title}' already exists. Skipping.")
+            if existing[0][1] != description:
+                execute(
+                    f"""
+                    UPDATE `role`
+                    SET `description` = '{description}', `updated_by` = '{SYSTEM_ADMIN_ID}', `updated_at` = NOW()
+                    WHERE `id` = '{existing[0][0]}';
+                    """
+                )
+                print(f"[alter-1.65] Updated description for role '{title}'.")
+            else:
+                print(f"[alter-1.65] Role '{title}' already exists. Skipping.")
             continue
 
         role_id = str(uuid.uuid4())

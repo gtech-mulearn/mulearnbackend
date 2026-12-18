@@ -268,7 +268,7 @@ class IGTaskListCreateAPI(APIView):
         description=(
             "Create a new task for an Interest Group assigned to the IG Lead. "
             "New tasks are saved inactive (active=False, approval_status='pending') "
-            "until verified by an Admin or the corresponding IG Cluster Lead."
+            "until verified by an Admin or the corresponding Cluster IG Lead."
         ),
         request=IGTaskCreateSerializer,
         responses={200: IGTaskSerializer},

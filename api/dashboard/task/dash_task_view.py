@@ -1384,7 +1384,7 @@ class TaskTypeCrudAPI(APIView):
 
 
 # ---------------------------------------------------------------------------
-# Admin & IG Cluster Lead: Task Approval Workflow
+# Admin & Cluster IG Lead: Task Approval Workflow
 # ---------------------------------------------------------------------------
 
 _MYSQL_INT32_MAX = 2147483647
@@ -1460,12 +1460,12 @@ def _parse_admin_approval_overrides(data):
 
 class AdminTaskApprovalAPI(APIView):
     """
-    GET   /api/v1/dashboard/task/pending/          — list tasks awaiting review (Admin or IG Cluster Lead)
+    GET   /api/v1/dashboard/task/pending/          — list tasks awaiting review (Admin or Cluster IG Lead)
     PATCH /api/v1/dashboard/task/<task_id>/review/ — approve, reject, or request changes on a pending task
     """
     authentication_classes = [CustomizePermission]
 
-    @extend_schema(tags=['Dashboard - Task'], description="Retrieve Admin / IG Cluster Lead Task Approval Queue.",
+    @extend_schema(tags=['Dashboard - Task'], description="Retrieve Admin / Cluster IG Lead Task Approval Queue.",
         parameters=[
             OpenApiParameter("approval_status", OpenApiTypes.STR, OpenApiParameter.QUERY, required=False),
             OpenApiParameter("source", OpenApiTypes.STR, OpenApiParameter.QUERY, required=False),
@@ -1481,7 +1481,7 @@ class AdminTaskApprovalAPI(APIView):
         })},
     )
     def get(self, request):
-        """List non-deleted tasks for Admin or matching IG Cluster Lead."""
+        """List non-deleted tasks for Admin or matching Cluster IG Lead."""
         user_id = JWTUtils.fetch_user_id(request)
         jwt_roles = JWTUtils.fetch_role(request)
         admin_access = is_admin_user(user_id, jwt_roles)
@@ -1596,7 +1596,7 @@ class AdminTaskApprovalAPI(APIView):
             response={"tasks": data, "pagination": paginated["pagination"]},
         ).get_success_response()
 
-    @extend_schema(tags=['Dashboard - Task'], description="Review and verify a pending task (Admin or matching IG Cluster Lead).",
+    @extend_schema(tags=['Dashboard - Task'], description="Review and verify a pending task (Admin or matching Cluster IG Lead).",
         responses={200: inline_serializer("TaskAdminApprovalActionResponse", fields={
             "task_id": s.CharField(),
             "approval_status": s.CharField(),

@@ -230,8 +230,8 @@ def log_task_action(
 
 def notify_cluster_leads_for_task(task: TaskList, actor_user: User, is_resubmission: bool = False):
     """
-    Notify active IG Cluster Leads for `task.ig.category` when an IG task is
-    submitted or resubmitted. Falls back to notifying Admins if no Cluster Lead
+    Notify active Cluster IG Leads for `task.ig.category` when an IG task is
+    submitted or resubmitted. Falls back to notifying Admins if no Cluster IG Lead
     is assigned to that cluster yet.
     """
     if not task.ig or not actor_user:
