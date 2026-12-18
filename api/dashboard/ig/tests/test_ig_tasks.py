@@ -530,7 +530,8 @@ class IGTaskVerificationTests(UnmanagedDbTestCase):
         self.assertEqual(app_notif.url, f"/dashboard/ig/tasks/{task_id}/")
 
     def test_self_review_guard_provenance_and_soft_delete_visibility(self):
-        # Give webdev_lead coder ClusterLead as well; give colead coder ClusterLead too
+        # Give webdev_lead coder ClusterIGLead as well; verify naming matches IGLead convention
+        self.assertEqual(RoleType.IG_CLUSTER_LEAD_ROLE("coder"), "coder ClusterIGLead")
         cl_role = Role.objects.get(title=RoleType.IG_CLUSTER_LEAD_ROLE("coder"))
         UserRoleLink.objects.create(user=self.webdev_lead, role=cl_role, verified=True, created_by=self.admin)
 
@@ -763,7 +764,7 @@ class IGTaskVerificationTests(UnmanagedDbTestCase):
         self.assertEqual(ig_resp.status_code, 200)
         legit_ig_task_id = ig_resp.json()["response"]["id"]
 
-        # coder ClusterLead MUST only see the legitimate IG Lead task, and CANNOT review or view history for company/mentor/event tasks
+        # coder ClusterIGLead MUST only see the legitimate IG Lead task, and CANNOT review or view history for company/mentor/event tasks
         self._auth(self.coder_cl, [RoleType.IG_CLUSTER_LEAD_ROLE("coder")])
         queue = self.client.get("/api/v1/dashboard/task/pending/").json()["response"]["tasks"]
         self.assertEqual([t["id"] for t in queue], [legit_ig_task_id])

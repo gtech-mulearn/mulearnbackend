@@ -68,7 +68,7 @@ def has_any_ig_lead_role(user_id: str, jwt_roles=None) -> bool:
 
 
 def get_user_cluster_lead_categories(user_id: str) -> list[str]:
-    """Return lowercase IG cluster categories for which `user_id` holds `{cluster} ClusterLead`."""
+    """Return lowercase IG cluster categories for which `user_id` holds `{cluster} ClusterIGLead`."""
     titles = UserRoleLink.objects.filter(
         user_id=user_id,
         is_active=True,

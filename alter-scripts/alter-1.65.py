@@ -27,11 +27,11 @@ REQUIRED_ACTION_TYPES = [
 ]
 
 CLUSTER_ROLES = [
-    ("coder ClusterLead", "Coder Cluster IG Lead"),
-    ("creative ClusterLead", "Creative Cluster IG Lead"),
-    ("maker ClusterLead", "Maker Cluster IG Lead"),
-    ("manager ClusterLead", "Manager Cluster IG Lead"),
-    ("others ClusterLead", "Others Cluster IG Lead"),
+    ("coder ClusterIGLead", "Coder Cluster IG Lead"),
+    ("creative ClusterIGLead", "Creative Cluster IG Lead"),
+    ("maker ClusterIGLead", "Maker Cluster IG Lead"),
+    ("manager ClusterIGLead", "Manager Cluster IG Lead"),
+    ("others ClusterIGLead", "Others Cluster IG Lead"),
 ]
 
 
@@ -83,6 +83,21 @@ def seed_cluster_lead_roles():
                 print(f"[alter-1.65] Updated description for role '{title}'.")
             else:
                 print(f"[alter-1.65] Role '{title}' already exists. Skipping.")
+            continue
+
+        legacy_title = title.replace(" ClusterIGLead", " ClusterLead")
+        legacy_existing = execute(
+            f"SELECT id FROM `role` WHERE `title` = '{legacy_title}' LIMIT 1;"
+        )
+        if legacy_existing:
+            execute(
+                f"""
+                UPDATE `role`
+                SET `title` = '{title}', `description` = '{description}', `updated_by` = '{SYSTEM_ADMIN_ID}', `updated_at` = NOW()
+                WHERE `id` = '{legacy_existing[0][0]}';
+                """
+            )
+            print(f"[alter-1.65] Renamed role '{legacy_title}' -> '{title}'.")
             continue
 
         role_id = str(uuid.uuid4())

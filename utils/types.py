@@ -66,7 +66,7 @@ class RoleType(Enum):
 
     @classmethod
     def IG_CLUSTER_LEAD_ROLE(cls, cluster: str):
-        return f"{cluster} ClusterLead"
+        return f"{cluster} ClusterIGLead"
 
 
 # Roles named on activity-log entries (api/notification/audit.py). Not an
