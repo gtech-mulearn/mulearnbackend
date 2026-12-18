@@ -640,7 +640,7 @@ class TaskAPI(APIView):
         if not task:
             return CustomResponse(
                 general_message="Task not found."
-            ).get_failure_response()
+            ).get_failure_response(status_code=404, http_status_code=status.HTTP_404_NOT_FOUND)
 
         actor_user = User.every.filter(id=user_id).first()
         old_data = build_task_snapshot(task)
@@ -1697,7 +1697,7 @@ class AdminTaskApprovalAPI(APIView):
                 return CustomResponse(
                     general_message="Task not found.",
                     message={"error_code": "TASK_NOT_FOUND"},
-                ).get_failure_response(status_code=404, http_status_code=status.HTTP_404_NOT_FOUND)
+                ).get_failure_response()
 
             ig_category = (task.ig.category or "").strip().lower() if task.ig else None
             cluster_access = bool(

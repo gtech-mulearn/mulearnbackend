@@ -824,13 +824,21 @@ class IGTaskVerificationTests(UnmanagedDbTestCase):
         self.assertIsNone(comp_notif.url)
 
         # Deleting a mentor task notifies without IG Lead route URL; deleting an IG task keeps IG URL;
-        # missing task returns 400 consistent with TaskAPI GET/PUT
+        # missing task on TaskAPI retains 404 (matching GET/PUT/upstream dev); missing task on review retains 400
         self.assertEqual(
             self.client.delete(f"/api/v1/dashboard/task/{mentor_task.id}/").status_code,
             200,
         )
         self.assertEqual(
             self.client.delete(f"/api/v1/dashboard/task/{mentor_task.id}/").status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.patch(
+                f"/api/v1/dashboard/task/{mentor_task.id}/review/",
+                {"action": "approve"},
+                format="json",
+            ).status_code,
             400,
         )
         mentor_notif = Notification.objects.filter(user=self.mentor_only, title="Task Deleted").latest("created_at")
