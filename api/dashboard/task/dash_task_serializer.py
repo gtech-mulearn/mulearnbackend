@@ -258,24 +258,38 @@ class TaskTypeCreateUpdateSerializer(serializers.ModelSerializer):
 
 
 class TaskAdminApprovalSerializer(serializers.ModelSerializer):
-    """Mirrors the response shape AdminTaskApprovalAPI.get previously built by hand,
-    so that endpoint goes through a ModelSerializer like every other read endpoint
-    in this domain."""
+    """Mirrors the response shape AdminTaskApprovalAPI.get returns, including
+    IG cluster metadata, review feedback, and actor audit fields."""
     id = serializers.CharField()
     ig = serializers.SerializerMethodField()
     type = serializers.SerializerMethodField()
     company_name = serializers.SerializerMethodField()
     requested_by = serializers.SerializerMethodField()
+    reviewed_by = serializers.SerializerMethodField()
+    created_by = serializers.SerializerMethodField()
+    updated_by = serializers.SerializerMethodField()
 
     class Meta:
         model = TaskList
         fields = [
-            "id", "title", "hashtag", "description", "karma", "approval_status",
-            "ig", "type", "company_name", "requested_by", "requested_at", "created_at",
+            "id", "title", "hashtag", "description", "karma",
+            "approval_status", "rejection_reason",
+            "ig", "type", "company_name",
+            "requested_by", "requested_at",
+            "reviewed_by", "reviewed_at",
+            "created_by", "created_at",
+            "updated_by", "updated_at",
         ]
 
     def get_ig(self, obj):
-        return {"id": str(obj.ig.id), "name": obj.ig.name} if obj.ig else None
+        if not obj.ig:
+            return None
+        return {
+            "id": str(obj.ig.id),
+            "name": obj.ig.name,
+            "code": obj.ig.code,
+            "category": obj.ig.category,
+        }
 
     def get_type(self, obj):
         return {"id": str(obj.type.id), "title": obj.type.title} if obj.type else None
@@ -288,3 +302,12 @@ class TaskAdminApprovalSerializer(serializers.ModelSerializer):
         if not obj.requested_by:
             return None
         return {"id": str(obj.requested_by.id), "full_name": obj.requested_by.full_name}
+
+    def get_reviewed_by(self, obj):
+        return obj.reviewed_by_admin.full_name if obj.reviewed_by_admin_id and obj.reviewed_by_admin else None
+
+    def get_created_by(self, obj):
+        return obj.created_by.full_name if obj.created_by_id and obj.created_by else None
+
+    def get_updated_by(self, obj):
+        return obj.updated_by.full_name if obj.updated_by_id and obj.updated_by else None
