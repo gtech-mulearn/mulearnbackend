@@ -456,6 +456,27 @@ class InterestGroupRequestGetSerializer(InterestGroupSerializer):
         return None
 
 
+class InterestGroupLeadSummarySerializer(serializers.ModelSerializer):
+    """Lightweight serializer for ?scope=lead Interest Group listing."""
+
+    created_by = serializers.CharField(source="created_by.full_name", read_only=True)
+    updated_by = serializers.CharField(source="updated_by.full_name", read_only=True)
+
+    class Meta:
+        model = InterestGroup
+        fields = [
+            "id",
+            "name",
+            "code",
+            "category",
+            "status",
+            "created_by",
+            "created_at",
+            "updated_by",
+            "updated_at",
+        ]
+
+
 def _strip_emails(entries):
     """Drop the 'email' key from each resolved muid/mentor dict.
     This endpoint is unauthenticated (public/ig/list/), so member emails
@@ -522,4 +543,3 @@ class PublicInterestGroupSerializer(serializers.ModelSerializer):
         ))
 
         return data
-

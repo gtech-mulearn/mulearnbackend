@@ -1,17 +1,31 @@
 import json
 import uuid
+from datetime import timezone as dt_timezone
 from django.db import transaction
 from django.db.models import Count, Exists, OuterRef, Q
+from django.utils.dateparse import parse_datetime
 
 from rest_framework import status
 from rest_framework.views import APIView
 
+from db.mentor import SystemActionLog
 from db.organization import Organization, UserOrganizationLink
 from db.task import Channel, InterestGroup, KarmaActivityLog, Level, TaskList, TaskType, UserIgLink
-from db.user import UserMentor
+from db.user import User, UserMentor
 from db.skill import Skill, TaskSkillLink
 from utils.permission import CustomizePermission, JWTUtils, OptionalAuthentication, role_required
 from utils.response import CustomResponse
+from utils.task_verification import (
+    build_task_snapshot,
+    get_user_cluster_lead_categories,
+    has_any_ig_lead_role,
+    ig_lead_submission_exists,
+    ig_lead_task_filter_q,
+    is_admin_user,
+    is_ig_lead_submitted_task,
+    log_task_action,
+    notify_task_submitter,
+)
 from utils.types import Events, OrganizationType, RoleType
 from utils.utils import CommonUtils, DateTimeUtils, ImportCSV
 from .dash_task_serializer import (
@@ -130,11 +144,12 @@ def _with_gainer_counts(tasks):
 
 def _apply_task_source_filter(task_queryset, task_source):
     """task_source branching shared by TaskListAPI/TaskActiveListAPI/TaskInactiveListAPI."""
+    ig_lead_log_exists = ig_lead_submission_exists()
     if task_source == "company":
         task_queryset = task_queryset.filter(
             requested_by__isnull=False,
             requested_by__company_profile__isnull=False,
-        )
+        ).exclude(ig_lead_log_exists)
     elif task_source == "ig_mentor":
         from db.user import MentorScopeGrant, MentorApplication
         ig_mentor_user_ids = MentorScopeGrant.objects.filter(
@@ -145,7 +160,7 @@ def _apply_task_source_filter(task_queryset, task_source):
         task_queryset = task_queryset.filter(
             requested_by__isnull=False,
             requested_by_id__in=ig_mentor_user_ids,
-        ).distinct()
+        ).exclude(ig_lead_log_exists).distinct()
     elif task_source == "campus_mentor":
         from db.user import MentorScopeGrant, MentorApplication
         campus_mentor_user_ids = MentorScopeGrant.objects.filter(
@@ -156,7 +171,9 @@ def _apply_task_source_filter(task_queryset, task_source):
         task_queryset = task_queryset.filter(
             requested_by__isnull=False,
             requested_by_id__in=campus_mentor_user_ids,
-        ).distinct()
+        ).exclude(ig_lead_log_exists).distinct()
+    elif task_source == "ig_lead":
+        task_queryset = task_queryset.filter(ig_lead_task_filter_q())
     elif task_source == "platform":
         task_queryset = task_queryset.filter(requested_by__isnull=True)
     return task_queryset
@@ -278,7 +295,7 @@ class TaskPublicListAPI(APIView):
         base_queryset = TaskList.objects.select_related(
             "channel", "type", "level", "ig", "org", "event_fk",
             "requested_by", "requested_by__company_profile",
-        ).filter(active=True)
+        ).filter(active=True, is_deleted=False)
 
         # --- Visibility filtering ---
         # Determine which orgs/IGs the current user belongs to (if authenticated).
@@ -420,12 +437,13 @@ class TaskListAPI(APIView):
                 OpenApiTypes.STR,
                 OpenApiParameter.QUERY,
                 required=False,
-                enum=["company", "ig_mentor", "campus_mentor", "platform"],
+                enum=["company", "ig_mentor", "campus_mentor", "ig_lead", "platform"],
                 description=(
                     "Filter tasks by creator type: "
                     "'company' = tasks submitted by a verified company user, "
                     "'ig_mentor' = tasks submitted by an approved IG mentor, "
                     "'campus_mentor' = tasks submitted by an approved campus mentor, "
+                    "'ig_lead' = tasks submitted by an IG Lead, "
                     "'platform' = tasks created by platform admins."
                 ),
             ),
@@ -438,6 +456,8 @@ class TaskListAPI(APIView):
     def get(self, request):
         task_queryset = _build_task_queryset()
         task_queryset = _apply_task_source_filter(task_queryset, request.query_params.get("task_source"))
+
+        task_queryset = task_queryset.order_by("-created_at", "pk")
 
         paginated_queryset = CommonUtils.get_paginated_queryset(
             task_queryset,
@@ -496,6 +516,18 @@ class TaskListAPI(APIView):
             if skill_ids:
                 _save_task_skills(task.id, skill_ids, user_id)
 
+            actor_user = User.every.filter(id=user_id).first()
+            if actor_user:
+                log_task_action(
+                    action_type=SystemActionLog.ActionType.TASK_CREATE.value,
+                    task=task,
+                    actor_user=actor_user,
+                    subject_user=actor_user,
+                    old_data=None,
+                    new_data=build_task_snapshot(task, submission_source="platform"),
+                    remarks="Task created by platform staff",
+                )
+
         return CustomResponse(
             general_message="Task Created Successfully"
         ).get_success_response()
@@ -518,7 +550,7 @@ class TaskAPI(APIView):
     )
     def get(self, request, task_id):
         try:
-            task_queryset = TaskList.objects.get(pk=task_id)
+            task_queryset = TaskList.objects.get(pk=task_id, is_deleted=False)
         except TaskList.DoesNotExist:
             return CustomResponse(
                 general_message="Task not found."
@@ -546,33 +578,60 @@ class TaskAPI(APIView):
         # Extract skill_ids before serializer processing
         skill_ids = _parse_skill_ids(mutable_data.pop("skill_ids", None), default=None)
 
-        try:
-            task = TaskList.objects.get(pk=task_id)
-        except TaskList.DoesNotExist:
-            return CustomResponse(
-                general_message="Task not found."
-            ).get_failure_response(status_code=404, http_status_code=status.HTTP_404_NOT_FOUND)
-
-        serializer = TaskModifySerializer(
-            task, data=mutable_data, partial=True, context={"request": request}
-        )
-
-        if not serializer.is_valid():
-            return CustomResponse(message=serializer.errors).get_failure_response()
-
-        if "event_fk_id" in serializer.validated_data:
-            event_fk_id = serializer.validated_data.get("event_fk_id")
-            if event_fk_id and not _is_event_accessible(request, event_fk_id):
+        with transaction.atomic():
+            task = (
+                TaskList.objects
+                .select_for_update()
+                .select_related("ig", "requested_by")
+                .filter(pk=task_id, is_deleted=False)
+                .first()
+            )
+            if not task:
                 return CustomResponse(
-                    message={"event_id": ["Selected event does not exist or is not accessible."]}
+                    general_message="Task not found."
+                ).get_failure_response(status_code=404, http_status_code=status.HTTP_404_NOT_FOUND)
+
+            serializer = TaskModifySerializer(
+                task, data=mutable_data, partial=True, context={"request": request}
+            )
+
+            if not serializer.is_valid():
+                return CustomResponse(message=serializer.errors).get_failure_response()
+
+            if "event_fk_id" in serializer.validated_data:
+                event_fk_id = serializer.validated_data.get("event_fk_id")
+                if event_fk_id and not _is_event_accessible(request, event_fk_id):
+                    return CustomResponse(
+                        message={"event_id": ["Selected event does not exist or is not accessible."]}
+                    ).get_failure_response()
+
+            if (
+                serializer.validated_data.get("active") is True
+                and is_ig_lead_submitted_task(task)
+                and task.approval_status != "approved"
+            ):
+                return CustomResponse(
+                    general_message="Pending or unapproved IG Lead tasks cannot be activated outside verification."
                 ).get_failure_response()
 
-        with transaction.atomic():
-            serializer.save()
+            old_data = build_task_snapshot(task)
+            task = serializer.save()
 
             # Handle skill links if provided
             if skill_ids is not None:
                 _save_task_skills(task_id, skill_ids, user_id)
+
+            actor_user = User.every.filter(id=user_id).first()
+            if actor_user:
+                log_task_action(
+                    action_type=SystemActionLog.ActionType.TASK_UPDATE.value,
+                    task=task,
+                    actor_user=actor_user,
+                    subject_user=task.requested_by or actor_user,
+                    old_data=old_data,
+                    new_data=build_task_snapshot(task),
+                    remarks="Task updated via Dashboard Task API",
+                )
 
         return CustomResponse(general_message=serializer.data).get_success_response()
 
@@ -586,16 +645,61 @@ class TaskAPI(APIView):
     @extend_schema(tags=['Dashboard - Task'], description="Delete Task.",
         responses={200: TaskModifySerializer},
     )
-    def delete(self, request, task_id):  # delete
-        try:
-            task = TaskList.objects.get(id=task_id)
-        except TaskList.DoesNotExist:
-            return CustomResponse(
-                general_message="Task not found."
-            ).get_failure_response(status_code=404, http_status_code=status.HTTP_404_NOT_FOUND)
+    def delete(self, request, task_id):  # soft delete
+        user_id = JWTUtils.fetch_user_id(request)
+        actor_user = User.every.filter(id=user_id).first()
+        now = DateTimeUtils.get_current_utc_time()
 
         with transaction.atomic():
-            task.delete()
+            task = (
+                TaskList.objects
+                .select_for_update()
+                .select_related("ig", "requested_by")
+                .filter(id=task_id, is_deleted=False)
+                .first()
+            )
+            if not task:
+                return CustomResponse(
+                    general_message="Task not found."
+                ).get_failure_response(status_code=404, http_status_code=status.HTTP_404_NOT_FOUND)
+
+            old_data = build_task_snapshot(task)
+            task.is_deleted = True
+            task.active = False
+            task.deleted_at = now
+            task.deleted_by = actor_user
+            if actor_user:
+                task.updated_by = actor_user
+            task.save(
+                update_fields=[
+                    "is_deleted",
+                    "active",
+                    "deleted_at",
+                    "deleted_by",
+                    "updated_by",
+                    "updated_at",
+                ]
+            )
+            if actor_user:
+                log_task_action(
+                    action_type=SystemActionLog.ActionType.TASK_DELETE.value,
+                    task=task,
+                    actor_user=actor_user,
+                    subject_user=task.requested_by or actor_user,
+                    old_data=old_data,
+                    new_data=build_task_snapshot(task),
+                    remarks="Task soft-deleted by staff",
+                )
+
+        if actor_user and task.requested_by_id and str(task.requested_by_id) != str(actor_user.id):
+            notify_task_submitter(
+                task=task,
+                actor_user=actor_user,
+                title="Task Deleted",
+                description=f'Your task "{task.title}" was deleted by {actor_user.full_name}.',
+                button="View",
+                url="/dashboard/ig/tasks/" if is_ig_lead_submitted_task(task) else None,
+            )
 
         return CustomResponse(
             general_message="Task deleted successfully"
@@ -624,7 +728,7 @@ class TaskActiveListAPI(APIView):
                 OpenApiTypes.STR,
                 OpenApiParameter.QUERY,
                 required=False,
-                enum=["company", "ig_mentor", "campus_mentor", "platform"],
+                enum=["company", "ig_mentor", "campus_mentor", "ig_lead", "platform"],
                 description="Filter tasks by creator type — same semantics as TaskListAPI.",
             ),
         ],
@@ -674,7 +778,7 @@ class TaskInactiveListAPI(APIView):
                 OpenApiTypes.STR,
                 OpenApiParameter.QUERY,
                 required=False,
-                enum=["company", "ig_mentor", "campus_mentor", "platform"],
+                enum=["company", "ig_mentor", "campus_mentor", "ig_lead", "platform"],
                 description="Filter tasks by creator type — same semantics as TaskListAPI.",
             ),
         ],
@@ -997,18 +1101,34 @@ class ImportTaskListCSV(APIView):
         ).get_success_response()
 
 
+_DROPDOWN_STATIC_ROLES = {
+    RoleType.ADMIN.value,
+    RoleType.FELLOW.value,
+    RoleType.ASSOCIATE.value,
+    RoleType.COMPANY.value,
+    RoleType.MENTOR.value,
+    RoleType.IG_LEAD.value,
+}
+
+
+def _require_task_dropdown_access(request):
+    """Allow static task roles plus dynamic IG Leads (`{code} IGLead`) and Cluster Leads."""
+    user_id = JWTUtils.fetch_user_id(request)
+    jwt_roles = JWTUtils.fetch_role(request)
+    if _DROPDOWN_STATIC_ROLES.intersection(jwt_roles):
+        return None
+    if has_any_ig_lead_role(user_id, jwt_roles):
+        return None
+    if get_user_cluster_lead_categories(user_id):
+        return None
+    return CustomResponse(
+        general_message="You do not have the required role to access this page."
+    ).get_unauthorized_response()
+
+
 class ChannelDropdownAPI(APIView):
     authentication_classes = [CustomizePermission]
 
-    @role_required(
-        [
-            RoleType.ADMIN.value,
-            RoleType.FELLOW.value,
-            RoleType.ASSOCIATE.value,
-            RoleType.COMPANY.value,
-            RoleType.MENTOR.value,
-        ]
-    )
     @extend_schema(tags=['Dashboard - Task'], description="Retrieve Channel Dropdown.",
         responses={200: inline_serializer("TaskChannelDropdownResponse", fields={
             "id": s.CharField(),
@@ -1016,6 +1136,8 @@ class ChannelDropdownAPI(APIView):
         })},
     )
     def get(self, request):
+        if error := _require_task_dropdown_access(request):
+            return error
         channels = _fetch_task_reference_data(keys=["channels"])["channels"]
 
         return CustomResponse(response=channels).get_success_response()
@@ -1024,15 +1146,6 @@ class ChannelDropdownAPI(APIView):
 class IGDropdownAPI(APIView):
     authentication_classes = [CustomizePermission]
 
-    @role_required(
-        [
-            RoleType.ADMIN.value,
-            RoleType.FELLOW.value,
-            RoleType.ASSOCIATE.value,
-            RoleType.COMPANY.value,
-            RoleType.MENTOR.value,
-        ]
-    )
     @extend_schema(tags=['Dashboard - Task'], description="Retrieve I G Dropdown.",
         responses={200: inline_serializer("TaskIGDropdownResponse", fields={
             "id": s.CharField(),
@@ -1040,6 +1153,8 @@ class IGDropdownAPI(APIView):
         })},
     )
     def get(self, request):
+        if error := _require_task_dropdown_access(request):
+            return error
         igs = _fetch_task_reference_data(keys=["igs"])["igs"]
         return CustomResponse(response=igs).get_success_response()
 
@@ -1047,15 +1162,6 @@ class IGDropdownAPI(APIView):
 class OrganizationDropdownAPI(APIView):
     authentication_classes = [CustomizePermission]
 
-    @role_required(
-        [
-            RoleType.ADMIN.value,
-            RoleType.FELLOW.value,
-            RoleType.ASSOCIATE.value,
-            RoleType.COMPANY.value,
-            RoleType.MENTOR.value,
-        ]
-    )
     @extend_schema(tags=['Dashboard - Task'], description="Retrieve Organization Dropdown.",
         responses={200: inline_serializer("TaskOrganizationDropdownResponse", fields={
             "id": s.CharField(),
@@ -1063,6 +1169,8 @@ class OrganizationDropdownAPI(APIView):
         })},
     )
     def get(self, request):
+        if error := _require_task_dropdown_access(request):
+            return error
         # Reference data is fetched with "code" too (for TaskBaseTemplateAPI/import,
         # which key organizations by code) — strip it here so this endpoint's
         # response shape (id, title) is unchanged.
@@ -1076,15 +1184,6 @@ class OrganizationDropdownAPI(APIView):
 class LevelDropdownAPI(APIView):
     authentication_classes = [CustomizePermission]
 
-    @role_required(
-        [
-            RoleType.ADMIN.value,
-            RoleType.FELLOW.value,
-            RoleType.ASSOCIATE.value,
-            RoleType.COMPANY.value,
-            RoleType.MENTOR.value,
-        ]
-    )
     @extend_schema(tags=['Dashboard - Task'], description="Retrieve Level Dropdown.",
         responses={200: inline_serializer("TaskLevelDropdownResponse", fields={
             "id": s.CharField(),
@@ -1093,6 +1192,8 @@ class LevelDropdownAPI(APIView):
         })},
     )
     def get(self, request):
+        if error := _require_task_dropdown_access(request):
+            return error
         # level_order is the numeric rank used by downstream consumers (e.g. job
         # eligibility "Min/Max Level" rules, which compare against a user's
         # level_order). Returning it lets clients store the order rather than an
@@ -1104,19 +1205,12 @@ class LevelDropdownAPI(APIView):
 class TaskTypesDropDownAPI(APIView):
     authentication_classes = [CustomizePermission]
 
-    @role_required(
-        [
-            RoleType.ADMIN.value,
-            RoleType.FELLOW.value,
-            RoleType.ASSOCIATE.value,
-            RoleType.COMPANY.value,
-            RoleType.MENTOR.value,
-        ]
-    )
     @extend_schema(tags=['Dashboard - Task'], description="Retrieve Task Types Drop Down.",
         responses={200: TasktypeSerializer},
     )
     def get(self, request):
+        if error := _require_task_dropdown_access(request):
+            return error
         task_types = _fetch_task_reference_data(keys=["types"])["types"]
         return CustomResponse(response=task_types).get_success_response()
 
@@ -1307,69 +1401,190 @@ class TaskTypeCrudAPI(APIView):
 
 
 # ---------------------------------------------------------------------------
-# Admin: Task Approval Workflow (for company-submitted tasks)
+# Admin & Cluster IG Lead: Task Approval Workflow
 # ---------------------------------------------------------------------------
+
+_MYSQL_INT32_MAX = 2147483647
+
+
+def _parse_strict_int(val, field_name: str, minimum: int):
+    """Parse an integer (or base-10 integer string), rejecting booleans, floats, and out-of-range ints."""
+    if isinstance(val, bool) or isinstance(val, float):
+        return None, f"{field_name} must be an integer >= {minimum}."
+    if isinstance(val, str):
+        stripped = val.strip()
+        digits = stripped[1:] if stripped[:1] in "+-" else stripped
+        if not stripped or not digits.isdigit():
+            return None, f"{field_name} must be an integer >= {minimum}."
+        try:
+            parsed = int(stripped)
+        except ValueError:
+            return None, f"{field_name} must be an integer >= {minimum}."
+    elif isinstance(val, int):
+        parsed = val
+    else:
+        return None, f"{field_name} must be an integer >= {minimum}."
+    if parsed < minimum or parsed > _MYSQL_INT32_MAX:
+        return None, f"{field_name} must be between {minimum} and {_MYSQL_INT32_MAX}."
+    return parsed, None
+
+
+def _parse_admin_approval_overrides(data):
+    """Validate optional Admin-only configuration fields passed during approval."""
+    overrides = {}
+    if "usage_count" in data:
+        parsed, err = _parse_strict_int(data.get("usage_count"), "usage_count", 1)
+        if err:
+            return None, err
+        overrides["usage_count"] = parsed
+
+    if "variable_karma" in data:
+        val = data.get("variable_karma")
+        if isinstance(val, bool):
+            overrides["variable_karma"] = val
+        elif isinstance(val, str) and val.strip().lower() in ("true", "false"):
+            overrides["variable_karma"] = val.strip().lower() == "true"
+        else:
+            return None, "variable_karma must be a boolean."
+
+    if "bonus_karma" in data:
+        val = data.get("bonus_karma")
+        if val is None:
+            overrides["bonus_karma"] = 0
+        else:
+            parsed, err = _parse_strict_int(val, "bonus_karma", 0)
+            if err:
+                return None, err
+            overrides["bonus_karma"] = parsed
+
+    if "bonus_time" in data:
+        val = data.get("bonus_time")
+        if val is None or val == "":
+            overrides["bonus_time"] = None
+        else:
+            try:
+                parsed_dt = parse_datetime(str(val))
+            except ValueError:
+                parsed_dt = None
+            if parsed_dt is None:
+                return None, "bonus_time must be a valid ISO-8601 datetime."
+            if parsed_dt.tzinfo is None:
+                parsed_dt = parsed_dt.replace(tzinfo=dt_timezone.utc)
+            overrides["bonus_time"] = parsed_dt
+
+    return overrides, None
+
 
 class AdminTaskApprovalAPI(APIView):
     """
-    GET  /dashboard/task/pending/              — list all tasks awaiting admin review
-    PATCH /dashboard/task/<task_id>/approve/   — approve a pending task (goes live)
-    PATCH /dashboard/task/<task_id>/reject/    — reject with a reason
-
-    All actions require the Admin role.
+    GET   /api/v1/dashboard/task/pending/          — list tasks awaiting review (Admin or Cluster IG Lead)
+    PATCH /api/v1/dashboard/task/<task_id>/review/ — approve, reject, or request changes on a pending task
     """
     authentication_classes = [CustomizePermission]
 
-    @role_required([RoleType.ADMIN.value])
-    @extend_schema(tags=['Dashboard - Task'], description="Retrieve Admin Task Approval.",
+    @extend_schema(tags=['Dashboard - Task'], description="Retrieve Admin / Cluster IG Lead Task Approval Queue.",
+        parameters=[
+            OpenApiParameter("approval_status", OpenApiTypes.STR, OpenApiParameter.QUERY, required=False),
+            OpenApiParameter("source", OpenApiTypes.STR, OpenApiParameter.QUERY, required=False),
+            OpenApiParameter("ig_id", OpenApiTypes.STR, OpenApiParameter.QUERY, required=False),
+            OpenApiParameter("cluster", OpenApiTypes.STR, OpenApiParameter.QUERY, required=False),
+            OpenApiParameter("level_id", OpenApiTypes.STR, OpenApiParameter.QUERY, required=False),
+            OpenApiParameter("type_id", OpenApiTypes.STR, OpenApiParameter.QUERY, required=False),
+            OpenApiParameter("requested_by", OpenApiTypes.STR, OpenApiParameter.QUERY, required=False),
+        ],
         responses={200: inline_serializer("TaskAdminApprovalListResponse", fields={
             "tasks": s.ListField(child=s.DictField()),
             "pagination": s.DictField(),
         })},
     )
     def get(self, request):
-        """List tasks with filtering."""
+        """List non-deleted tasks for Admin or matching Cluster IG Lead."""
+        user_id = JWTUtils.fetch_user_id(request)
+        jwt_roles = JWTUtils.fetch_role(request)
+        admin_access = is_admin_user(user_id, jwt_roles)
+        cluster_categories = get_user_cluster_lead_categories(user_id)
+        if not (admin_access or cluster_categories):
+            return CustomResponse(
+                general_message="You do not have permission to review this task."
+            ).get_unauthorized_response()
+
+        if not admin_access and not cluster_categories:
+            return CustomResponse(
+                general_message="You do not have the required role to access this page."
+            ).get_unauthorized_response()
         queryset = (
             TaskList.objects
-            .select_related("ig", "type", "requested_by", "requested_by__company_profile")
+            .select_related(
+                "ig",
+                "type",
+                "level",
+                "requested_by",
+                "requested_by__company_profile",
+                "reviewed_by_admin",
+                "created_by",
+                "updated_by",
+            )
+            .filter(is_deleted=False)
             .order_by("created_at")
         )
+
+        if not admin_access:
+            cluster_q = Q()
+            for category in cluster_categories:
+                cluster_q |= Q(ig__category__iexact=category)
+            queryset = (
+                queryset.filter(ig__isnull=False)
+                .filter(cluster_q)
+                .filter(ig_lead_task_filter_q())
+            )
 
         approval_status = request.query_params.get("approval_status", "pending")
         if approval_status:
             queryset = queryset.filter(approval_status=approval_status)
 
+        ig_lead_log_exists = ig_lead_submission_exists()
+
         # "source" is what this app sends today; "role" is kept as an alias for
-        # any other existing caller — dropping it silently would leave a request
-        # like ?role=mentor (no "source") matching no branch below and falling
-        # through to an unfiltered list, which looks like a valid filtered
-        # response but isn't. Don't remove this without confirming no caller
-        # (mobile app, other admin tooling) still sends "role".
+        # any other existing caller.
         source = request.query_params.get("source") or request.query_params.get("role")
 
         if source == "mentor":
             queryset = queryset.filter(
                 requested_by__isnull=False,
-                requested_by__user_role_link_user__role__title=RoleType.MENTOR.value
-            )
+                requested_by__user_role_link_user__role__title=RoleType.MENTOR.value,
+            ).exclude(ig_lead_log_exists)
         elif source == "company":
             queryset = queryset.filter(
                 requested_by__isnull=False,
-                requested_by__user_role_link_user__role__title=RoleType.COMPANY.value
-            )
+                requested_by__user_role_link_user__role__title=RoleType.COMPANY.value,
+            ).exclude(ig_lead_log_exists)
+        elif source == "ig_lead":
+            queryset = queryset.filter(ig_lead_task_filter_q())
         elif source == "admin":
             queryset = queryset.filter(requested_by__isnull=True)
 
-        company_name = request.query_params.get("company_name")
-        if company_name:
-            queryset = queryset.filter(requested_by__company_profile__name__icontains=company_name)
+        if ig_id := request.query_params.get("ig_id"):
+            queryset = queryset.filter(ig_id=ig_id)
+        if cluster := request.query_params.get("cluster"):
+            queryset = queryset.filter(ig__category__iexact=cluster.strip())
+        if level_id := request.query_params.get("level_id"):
+            queryset = queryset.filter(level_id=level_id)
+        if type_id := request.query_params.get("type_id"):
+            queryset = queryset.filter(type_id=type_id)
+        if requested_by_id := request.query_params.get("requested_by"):
+            queryset = queryset.filter(requested_by_id=requested_by_id)
 
-        mentor_name = request.query_params.get("mentor_name")
-        if mentor_name:
-            queryset = queryset.filter(
-                requested_by__full_name__icontains=mentor_name,
-                requested_by__user_role_link_user__role__title=RoleType.MENTOR.value
-            )
+        if admin_access:
+            company_name = request.query_params.get("company_name")
+            if company_name:
+                queryset = queryset.filter(requested_by__company_profile__name__icontains=company_name)
+
+            mentor_name = request.query_params.get("mentor_name")
+            if mentor_name:
+                queryset = queryset.filter(
+                    requested_by__full_name__icontains=mentor_name,
+                    requested_by__user_role_link_user__role__title=RoleType.MENTOR.value,
+                ).distinct()
 
         # The role-title filters above join through a reverse FK
         # (requested_by__user_role_link_user__role__title); a user with more than
@@ -1381,11 +1596,17 @@ class AdminTaskApprovalAPI(APIView):
             queryset,
             request,
             search_fields=[
-                "title", "hashtag",
+                "title",
+                "hashtag",
                 "requested_by__company_profile__name",
                 "requested_by__full_name",
+                "ig__name",
             ],
-            sort_fields={"createdAt": "created_at", "title": "title"},
+            sort_fields={
+                "createdAt": "created_at",
+                "title": "title",
+                "requestedAt": "requested_at",
+            },
             is_pagination=True,
         )
 
@@ -1396,8 +1617,7 @@ class AdminTaskApprovalAPI(APIView):
             response={"tasks": data, "pagination": paginated["pagination"]},
         ).get_success_response()
 
-    @role_required([RoleType.ADMIN.value])
-    @extend_schema(tags=['Dashboard - Task'], description="Partially update Admin Task Approval.",
+    @extend_schema(tags=['Dashboard - Task'], description="Review and verify a pending task (Admin or matching Cluster IG Lead).",
         responses={200: inline_serializer("TaskAdminApprovalActionResponse", fields={
             "task_id": s.CharField(),
             "approval_status": s.CharField(),
@@ -1405,14 +1625,27 @@ class AdminTaskApprovalAPI(APIView):
             "rejection_reason": s.CharField(allow_null=True),
             "reviewed_by": s.CharField(allow_null=True),
             "reviewed_at": s.CharField(allow_null=True),
+            "created_by": s.CharField(allow_null=True),
+            "created_at": s.CharField(),
+            "updated_by": s.CharField(allow_null=True),
+            "updated_at": s.CharField(),
         })},
     )
     def patch(self, request, task_id):
         """
-        Approve or reject a pending task.
-        Body: { "action": "approve" | "reject", "reason": "<string — required for reject>" }
+        Approve, reject, or request changes on a pending task.
+        Body: { "action": "approve" | "reject" | "request_changes", "reason": "<required for reject/request_changes>" }
         """
         from django.utils import timezone as tz
+
+        user_id = JWTUtils.fetch_user_id(request)
+        jwt_roles = JWTUtils.fetch_role(request)
+        admin_access = is_admin_user(user_id, jwt_roles)
+        cluster_categories = get_user_cluster_lead_categories(user_id)
+        if not (admin_access or cluster_categories):
+            return CustomResponse(
+                general_message="You do not have permission to review this task."
+            ).get_unauthorized_response()
 
         action = request.data.get("action")
         if action not in ("approve", "reject", "request_changes"):
@@ -1421,23 +1654,98 @@ class AdminTaskApprovalAPI(APIView):
                 message={"error_code": "INVALID_ACTION"},
             ).get_failure_response()
 
-        admin_user_id = JWTUtils.fetch_user_id(request)
-        from db.user import User as UserModel
-        admin_user = UserModel.objects.filter(id=admin_user_id).first()
+        admin_only_keys = {"usage_count", "variable_karma", "bonus_karma", "bonus_time"}
+        supplied_admin_keys = admin_only_keys.intersection(set(request.data.keys()))
+        if supplied_admin_keys and not admin_access:
+            return CustomResponse(
+                general_message="Only Admins can set usage_count, variable_karma, bonus_karma, or bonus_time."
+            ).get_unauthorized_response()
 
+        overrides = {}
+        if supplied_admin_keys:
+            if action != "approve":
+                return CustomResponse(
+                    general_message="Task configuration overrides can only be applied when approving."
+                ).get_failure_response()
+            overrides, override_error = _parse_admin_approval_overrides(request.data)
+            if override_error:
+                return CustomResponse(general_message=override_error).get_failure_response()
+
+        reason = ""
+        if action in ("reject", "request_changes"):
+            raw_reason = request.data.get("reason")
+            if raw_reason is None or not isinstance(raw_reason, str) or not raw_reason.strip():
+                err_msg = (
+                    "A rejection reason is required."
+                    if action == "reject"
+                    else "A reason describing the requested changes is required."
+                )
+                return CustomResponse(
+                    general_message=err_msg,
+                    message={"error_code": "REASON_REQUIRED"},
+                ).get_failure_response()
+            reason = raw_reason.strip()
+
+        expected_updated_at = request.data.get("expected_updated_at")
+        expected_dt = None
+        if expected_updated_at is not None and expected_updated_at != "":
+            if not isinstance(expected_updated_at, str):
+                return CustomResponse(
+                    general_message="expected_updated_at must be a valid ISO-8601 datetime."
+                ).get_failure_response()
+            try:
+                expected_dt = parse_datetime(expected_updated_at.strip())
+            except ValueError:
+                expected_dt = None
+            if expected_dt is None:
+                return CustomResponse(
+                    general_message="expected_updated_at must be a valid ISO-8601 datetime."
+                ).get_failure_response()
+            try:
+                if expected_dt.tzinfo is None:
+                    expected_dt = expected_dt.replace(tzinfo=dt_timezone.utc)
+                else:
+                    expected_dt = expected_dt.astimezone(dt_timezone.utc)
+            except OverflowError:
+                return CustomResponse(
+                    general_message="expected_updated_at must be a valid ISO-8601 datetime."
+                ).get_failure_response()
+        reviewer_user = User.every.filter(id=user_id).first()
         now = tz.now()
 
-        # select_for_update + atomic: without this, two concurrent PATCHes on the
-        # same pending task can both pass the "still pending" check below before
-        # either writes, double-processing the same task.
+        # select_for_update + atomic: prevent concurrent edits/deletes/reviews
+        # from bypassing authorization, status, or revision checks.
         with transaction.atomic():
-            try:
-                task = TaskList.objects.select_for_update().get(id=task_id)
-            except TaskList.DoesNotExist:
+            task = (
+                TaskList.objects
+                .select_for_update()
+                .select_related("ig", "requested_by", "created_by", "updated_by")
+                .filter(id=task_id, is_deleted=False)
+                .first()
+            )
+            if not task:
                 return CustomResponse(
                     general_message="Task not found.",
                     message={"error_code": "TASK_NOT_FOUND"},
                 ).get_failure_response()
+
+            ig_category = (task.ig.category or "").strip().lower() if task.ig else None
+            cluster_access = bool(
+                ig_category
+                and ig_category in cluster_categories
+                and is_ig_lead_submitted_task(task)
+            )
+            if not (admin_access or cluster_access):
+                return CustomResponse(
+                    general_message="You do not have permission to review this task."
+                ).get_unauthorized_response()
+
+            if (task.requested_by_id and str(task.requested_by_id) == str(user_id)) or (
+                task.created_by_id and str(task.created_by_id) == str(user_id)
+            ):
+                return CustomResponse(
+                    general_message="You cannot review your own submitted task."
+                ).get_unauthorized_response()
 
             if task.approval_status != "pending":
                 return CustomResponse(
@@ -1445,59 +1753,82 @@ class AdminTaskApprovalAPI(APIView):
                     message={"error_code": "INVALID_STATUS_TRANSITION"},
                 ).get_failure_response()
 
+            if expected_dt is not None:
+                task_updated_utc = (
+                    task.updated_at.replace(tzinfo=dt_timezone.utc)
+                    if task.updated_at.tzinfo is None
+                    else task.updated_at.astimezone(dt_timezone.utc)
+                )
+                if expected_dt != task_updated_utc:
+                    return CustomResponse(
+                        general_message="Task was modified after it was loaded for review. Please refresh and try again.",
+                        message={"error_code": "TASK_MODIFIED"},
+                    ).get_failure_response(status_code=409, http_status_code=status.HTTP_409_CONFLICT)
+
+            old_data = build_task_snapshot(task)
+
             if action == "approve":
                 task.approval_status = "approved"
                 task.active = True
                 task.rejection_reason = None
-                task.reviewed_by_admin = admin_user
-                task.reviewed_at = now
-                task.updated_by = admin_user
-                task.save(update_fields=[
-                    "approval_status", "active", "rejection_reason",
-                    "reviewed_by_admin", "reviewed_at", "updated_by", "updated_at",
-                ])
+                for field, value in overrides.items():
+                    setattr(task, field, value)
                 message = "Task approved and is now live."
+                notif_title = "Task Approved"
+                notif_desc = f'Your task "{task.title}" has been approved and is now live.'
+                remarks = "Task approved and activated"
             elif action == "reject":
-                reason = (request.data.get("reason") or "").strip()
-                if not reason:
-                    return CustomResponse(
-                        general_message="A rejection reason is required.",
-                        message={"error_code": "REASON_REQUIRED"},
-                    ).get_failure_response()
                 task.approval_status = "rejected"
                 task.active = False
                 task.rejection_reason = reason
-                task.reviewed_by_admin = admin_user
-                task.reviewed_at = now
-                task.updated_by = admin_user
-                task.save(update_fields=[
-                    "approval_status", "active", "rejection_reason",
-                    "reviewed_by_admin", "reviewed_at", "updated_by", "updated_at",
-                ])
                 message = "Task rejected."
+                notif_title = "Task Rejected"
+                notif_desc = f'Your task "{task.title}" was rejected: {reason}'
+                remarks = reason
             else:
-                # PRD §6.3 — a lightweight "request changes" state distinct from
-                # outright rejection: the submitter can amend and resubmit
-                # (task_views.py's edit endpoints already reset approval_status
-                # to 'pending' on any edit, so no further plumbing is needed
-                # there) instead of having to start over from a rejection.
-                reason = (request.data.get("reason") or "").strip()
-                if not reason:
-                    return CustomResponse(
-                        general_message="A reason describing the requested changes is required.",
-                        message={"error_code": "REASON_REQUIRED"},
-                    ).get_failure_response()
                 task.approval_status = "changes_requested"
                 task.active = False
                 task.rejection_reason = reason
-                task.reviewed_by_admin = admin_user
-                task.reviewed_at = now
-                task.updated_by = admin_user
-                task.save(update_fields=[
-                    "approval_status", "active", "rejection_reason",
-                    "reviewed_by_admin", "reviewed_at", "updated_by", "updated_at",
-                ])
                 message = "Changes requested."
+                notif_title = "Task Changes Requested"
+                notif_desc = f'Changes requested for "{task.title}": {reason}'
+                remarks = reason
+
+            task.reviewed_by_admin = reviewer_user
+            task.reviewed_at = now
+            task.updated_by = reviewer_user
+
+            update_fields = [
+                "approval_status",
+                "active",
+                "rejection_reason",
+                "reviewed_by_admin",
+                "reviewed_at",
+                "updated_by",
+                "updated_at",
+            ] + list(overrides.keys())
+            task.save(update_fields=update_fields)
+
+            if reviewer_user:
+                log_task_action(
+                    action_type=SystemActionLog.ActionType.TASK_REVIEW.value,
+                    task=task,
+                    actor_user=reviewer_user,
+                    subject_user=task.requested_by,
+                    old_data=old_data,
+                    new_data=build_task_snapshot(task),
+                    remarks=remarks,
+                )
+
+        if reviewer_user:
+            notify_task_submitter(
+                task=task,
+                actor_user=reviewer_user,
+                title=notif_title,
+                description=notif_desc,
+                button="View",
+                url=f"/dashboard/ig/tasks/{task.id}/" if is_ig_lead_submitted_task(task) else None,
+            )
 
         return CustomResponse(
             general_message=message,
@@ -1506,7 +1837,11 @@ class AdminTaskApprovalAPI(APIView):
                 "approval_status":  task.approval_status,
                 "active":           task.active,
                 "rejection_reason": task.rejection_reason,
-                "reviewed_by":      str(admin_user.id) if admin_user else None,
+                "reviewed_by":      str(reviewer_user.id) if reviewer_user else None,
                 "reviewed_at":      task.reviewed_at.isoformat() if task.reviewed_at else None,
+                "created_by":       task.created_by.full_name if task.created_by else None,
+                "created_at":       task.created_at.isoformat(),
+                "updated_by":       reviewer_user.full_name if reviewer_user else None,
+                "updated_at":       task.updated_at.isoformat(),
             },
         ).get_success_response()

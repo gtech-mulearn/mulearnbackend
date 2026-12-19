@@ -64,6 +64,10 @@ class RoleType(Enum):
     def IG_LEAD_ROLE(cls, ig_code: str):
         return f"{ig_code} IGLead"
 
+    @classmethod
+    def IG_CLUSTER_LEAD_ROLE(cls, cluster: str):
+        return f"{cluster} ClusterIGLead"
+
 
 # Roles named on activity-log entries (api/notification/audit.py). Not an
 # access rule: announcements, pushes and the activity log need a verified
@@ -127,6 +131,18 @@ class InterestGroupStatus(Enum):
     REQUESTED = "requested"
     CANCELLED = "cancelled"
     REJECTED = "rejected"
+
+
+class InterestGroupCluster(Enum):
+    MAKER = "maker"
+    CODER = "coder"
+    CREATIVE = "creative"
+    MANAGER = "manager"
+    OTHERS = "others"
+
+    @classmethod
+    def get_all_values(cls):
+        return [member.value for member in cls]
 
 
 class TasksTypesHashtag(Enum):
