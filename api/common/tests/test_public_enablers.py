@@ -10,9 +10,11 @@ Real tables in in-memory SQLite. Run with the SQLite environment only:
 from unittest import mock
 
 from django.test import override_settings
+from django.urls import path
 from django.utils import timezone
 from rest_framework.test import APIClient
 
+from api.common.common_views import PublicEnablerListAPI
 from db.task import InterestGroup
 from db.user import Role, User, UserRoleLink
 from utils.tests.unmanaged_db import UnmanagedDbTestCase, make_user
@@ -96,3 +98,28 @@ class PublicEnablerListTests(UnmanagedDbTestCase):
             make_user(f"u{i}", {ENABLER: True})
         with self.assertNumQueries(2):  # count + page
             self.fetch(perPage=8)
+
+    def test_documented_shape_matches_the_response(self):
+        from drf_spectacular.generators import SchemaGenerator
+
+        schema = SchemaGenerator(patterns=[
+            path("api/v1/public/enablers/", PublicEnablerListAPI.as_view())
+        ]).get_schema(request=None, public=True)
+
+        def resolve(node):
+            while "$ref" in node or "allOf" in node:
+                node = node["allOf"][0] if "allOf" in node else (
+                    schema["components"]["schemas"][node["$ref"].rsplit("/", 1)[1]]
+                )
+            return node
+
+        content = schema["paths"][URL]["get"]["responses"]["200"]["content"]
+        documented = resolve(resolve(content["application/json"]["schema"])["properties"]["response"])
+        make_user("asha", {ENABLER: True})
+        body = self.fetch()
+        self.assertEqual(documented["type"], "object")
+        self.assertEqual(set(documented["properties"]), set(body))
+        pagination = resolve(documented["properties"]["pagination"])
+        self.assertEqual(set(pagination["properties"]), set(body["pagination"]))
+        row = resolve(documented["properties"]["data"]["items"])
+        self.assertEqual(set(row["properties"]), set(body["data"][0]))
