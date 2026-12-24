@@ -820,7 +820,7 @@ class ListAllLevelInfo(APIView):
         # grouped here keeping the order the database returns them in.
         tasks_by_level = {}
         for task in TaskList.objects.filter(
-            level__isnull=False, active=True
+            level__isnull=False, active=True, is_deleted=False
         ).select_related("ig", "channel"):
             tasks_by_level.setdefault(task.level_id, []).append(task)
         response = []

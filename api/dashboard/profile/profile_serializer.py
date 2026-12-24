@@ -445,7 +445,7 @@ class UserLevelSerializer(serializers.ModelSerializer):
             self.tasks_by_level = {}
             # Ordered like the old per-level query read them (through the
             # level_id index, so by primary key within a level).
-            for task in TaskList.objects.filter(level__isnull=False).select_related(
+            for task in TaskList.objects.filter(level__isnull=False, is_deleted=False).select_related(
                 "ig", "channel"
             ).order_by("level_id", "id"):
                 self.tasks_by_level.setdefault(task.level_id, []).append(task)

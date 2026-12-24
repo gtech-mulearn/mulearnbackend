@@ -278,7 +278,7 @@ class TaskPublicListAPI(APIView):
         base_queryset = TaskList.objects.select_related(
             "channel", "type", "level", "ig", "org", "event_fk",
             "requested_by", "requested_by__company_profile",
-        ).filter(active=True)
+        ).filter(active=True, is_deleted=False)
 
         # --- Visibility filtering ---
         # Determine which orgs/IGs the current user belongs to (if authenticated).
@@ -518,7 +518,7 @@ class TaskAPI(APIView):
     )
     def get(self, request, task_id):
         try:
-            task_queryset = TaskList.objects.get(pk=task_id)
+            task_queryset = TaskList.objects.get(pk=task_id, is_deleted=False)
         except TaskList.DoesNotExist:
             return CustomResponse(
                 general_message="Task not found."
@@ -547,7 +547,7 @@ class TaskAPI(APIView):
         skill_ids = _parse_skill_ids(mutable_data.pop("skill_ids", None), default=None)
 
         try:
-            task = TaskList.objects.get(pk=task_id)
+            task = TaskList.objects.get(pk=task_id, is_deleted=False)
         except TaskList.DoesNotExist:
             return CustomResponse(
                 general_message="Task not found."
@@ -588,7 +588,7 @@ class TaskAPI(APIView):
     )
     def delete(self, request, task_id):  # delete
         try:
-            task = TaskList.objects.get(id=task_id)
+            task = TaskList.objects.get(id=task_id, is_deleted=False)
         except TaskList.DoesNotExist:
             return CustomResponse(
                 general_message="Task not found."
@@ -1331,6 +1331,7 @@ class AdminTaskApprovalAPI(APIView):
         """List tasks with filtering."""
         queryset = (
             TaskList.objects
+            .filter(is_deleted=False)
             .select_related("ig", "type", "requested_by", "requested_by__company_profile")
             .order_by("created_at")
         )
@@ -1432,7 +1433,7 @@ class AdminTaskApprovalAPI(APIView):
         # either writes, double-processing the same task.
         with transaction.atomic():
             try:
-                task = TaskList.objects.select_for_update().get(id=task_id)
+                task = TaskList.objects.select_for_update().get(id=task_id, is_deleted=False)
             except TaskList.DoesNotExist:
                 return CustomResponse(
                     general_message="Task not found.",
