@@ -5,9 +5,11 @@ from utils.utils import EXTERNAL_REQUEST_TIMEOUT
 from django.conf import settings
 from rest_framework.views import APIView
 from utils.response import CustomResponse
+from utils.exception import hidden_error
 from .serializers import IssueVCSerializer
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiResponse
 from rest_framework import serializers as s
+from utils.public_endpoint import public_endpoint
 
 
 BASE_URL = settings.QSEVERSE_BASE_URL
@@ -18,6 +20,10 @@ HEADERS = {
 }
 
 
+@public_endpoint(
+    reason="QSverse integration",
+    review="H8: partner proxy using muLearn's key with no login (P0.11, parked)",
+)
 class IssueVerifiableCredentialView(APIView):
     @extend_schema(
         tags=['Integrations - Qseverse'],
@@ -46,13 +52,17 @@ class IssueVerifiableCredentialView(APIView):
                 ).get_success_response()
             except requests.exceptions.RequestException as e:
                 return CustomResponse(
-                    response={"error": str(e)}
+                    response={"error": hidden_error("qseverse_proxy", "Partner service error. Please try again.")}
                 ).get_failure_response()
         return CustomResponse(
             response=serializer.errors
         ).get_failure_response()
 
 
+@public_endpoint(
+    reason="QSverse integration",
+    review="H8: partner proxy using muLearn's key with no login (P0.11, parked)",
+)
 class GetAllConnectedUsersView(APIView):
     @extend_schema(tags=['Integrations - Qseverse'], description="Retrieve Get All Connected Users.",
         responses={200: inline_serializer(
@@ -78,10 +88,14 @@ class GetAllConnectedUsersView(APIView):
             ).get_success_response()
         except requests.exceptions.RequestException as e:
             return CustomResponse(
-                response={"error": str(e)}
+                response={"error": hidden_error("qseverse_proxy", "Partner service error. Please try again.")}
             ).get_failure_response()
 
 
+@public_endpoint(
+    reason="QSverse integration",
+    review="H8: partner proxy using muLearn's key with no login (P0.11, parked)",
+)
 class GetConnectedUserView(APIView):
     @extend_schema(tags=['Integrations - Qseverse'], description="Retrieve Get Connected User.",
         responses={200: inline_serializer(
@@ -117,10 +131,14 @@ class GetConnectedUserView(APIView):
             ).get_success_response()
         except requests.exceptions.RequestException as e:
             return CustomResponse(
-                response={"error": str(e)}
+                response={"error": hidden_error("qseverse_proxy", "Partner service error. Please try again.")}
             ).get_failure_response()
 
 
+@public_endpoint(
+    reason="QSverse integration",
+    review="H8: partner proxy using muLearn's key with no login (P0.11, parked)",
+)
 class GetQSCredentialsView(APIView):
     @extend_schema(tags=['Integrations - Qseverse'], description="Retrieve Get Q S Credentials.",
         responses={200: inline_serializer(
@@ -148,5 +166,5 @@ class GetQSCredentialsView(APIView):
             ).get_success_response()
         except requests.exceptions.RequestException as e:
             return CustomResponse(
-                response={"error": str(e)}
+                response={"error": hidden_error("qseverse_proxy", "Partner service error. Please try again.")}
             ).get_failure_response()

@@ -10,8 +10,13 @@ from rest_framework.views import APIView
 from django.conf import settings
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiResponse
 from rest_framework import serializers as s
+from utils.public_endpoint import public_endpoint
 
 
+@public_endpoint(
+    reason="Wadhwani integration",
+    review="H8: returns a Wadhwani access token to anyone (P0.11, parked)",
+)
 class WadhwaniAuthToken(APIView):
     @extend_schema(tags=['Integrations - Wadhwani'], description="Create Wadhwani Auth Token.",
         responses={200: inline_serializer(
@@ -105,6 +110,10 @@ class WadhwaniUserLogin(APIView):
         return CustomResponse(response=response.json()).get_success_response()
 
 
+@public_endpoint(
+    reason="Wadhwani integration: course details with the caller's Wadhwani token",
+    review="H8: partner proxy using muLearn's key with no login (P0.11, parked)",
+)
 class WadhwaniCourseDetails(APIView):
     @extend_schema(tags=['Integrations - Wadhwani'], description="Create Wadhwani Course Details.",
         responses={200: inline_serializer(

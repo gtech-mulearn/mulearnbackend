@@ -7,8 +7,13 @@ from utils.response import CustomResponse
 from utils.types import CouponResponseKey, DiscountTypes
 from drf_spectacular.utils import extend_schema, inline_serializer
 from rest_framework import serializers as s
+from utils.public_endpoint import public_endpoint
 
 
+@public_endpoint(
+    reason="Coupon check at checkout",
+    review="M14: codes can be guessed, no throttle",
+)
 class CouponApi(APIView):
     @extend_schema(tags=['Dashboard - Coupon'], description="Create Coupon Api.",
         responses={200: inline_serializer(

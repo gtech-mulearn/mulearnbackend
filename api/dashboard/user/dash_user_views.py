@@ -23,11 +23,19 @@ from utils.permission import (
     verified_role_required,
 )
 from utils.response import CustomResponse
+from utils.exception import hidden_error
 from utils.types import InternActorRole, OrganizationType, RoleType, WebHookActions, WebHookCategory
 from utils.utils import CommonUtils, DateTimeUtils, DiscordWebhooks, send_template_mail
 from . import dash_user_serializer
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiResponse
 from rest_framework import serializers as s
+from utils.public_endpoint import public_endpoint
+from utils.password_reset import (
+    MAX_RESET_IDENTIFIER_LENGTH,
+    RESET_SENT_MESSAGE,
+    allow_reset_email,
+    queue_reset_email,
+)
 
 BE_DOMAIN_NAME = decouple_config("BE_DOMAIN_NAME")
 
@@ -94,14 +102,14 @@ class UserGetPatchDeleteAPI(APIView):
             return CustomResponse(
                 general_message="User deleted successfully"
             ).get_success_response()
-        except User.DoesNotExist as e:
-            return CustomResponse(general_message=str(e)).get_failure_response()
+        except User.DoesNotExist:
+            return CustomResponse(general_message="User not found.").get_failure_response()
         except (ProtectedError, IntegrityError) as e:
             return CustomResponse(
                 general_message="Cannot delete user as they are linked to other data."
             ).get_failure_response()
-        except Exception as e:
-            return CustomResponse(general_message=str(e)).get_failure_response()
+        except Exception:
+            return CustomResponse(general_message=hidden_error("user_delete")).get_failure_response()
 
     @role_required([RoleType.ADMIN.value])
     @extend_schema(
@@ -420,47 +428,59 @@ class UserVerificationCSV(APIView):
         return CommonUtils.generate_csv(serializer.data, "User")
 
 
+@public_endpoint(
+    reason="Password reset request: the user is logged out",
+    review="H4: no per-IP throttle yet (P1.5)",
+)
 class ForgotPasswordAPI(APIView):
+    """Start a password reset.
+
+    The answer is the same for every outcome (account found, not found,
+    suspended, capped, mail queue down), so it cannot be used to find out
+    who has an account (audit H4, P1.6). The mail goes through Celery after
+    the commit, so a real account is not slower to answer either.
+    """
+
     @extend_schema(tags=['Dashboard - User'], description="Create Forgot Password.",
-        responses={200: OpenApiResponse(description="Forgot-password email sent")},
+        responses={200: OpenApiResponse(description="Same answer whether or not the account exists")},
     )
     def post(self, request):
         email_muid = request.data.get("emailOrMuid")
-
-        if not (
-            user := User.objects.filter(
-                Q(muid=email_muid) | Q(email=email_muid)
-            ).first()
+        if isinstance(email_muid, str):
+            email_muid = email_muid.strip()
+        if (
+            not isinstance(email_muid, str)
+            or not email_muid
+            or len(email_muid) > MAX_RESET_IDENTIFIER_LENGTH
         ):
             return CustomResponse(
-                general_message="User not exist"
+                general_message="emailOrMuid is required"
             ).get_failure_response()
 
-        created_at = DateTimeUtils.get_current_utc_time()
-        expiry = created_at + timedelta(seconds=900)  # 15 minutes
+        user = User.objects.filter(
+            Q(muid=email_muid) | Q(email=email_muid)
+        ).first()
 
-        forget_user = ForgotPassword.objects.create(
-            id=uuid.uuid4(), user=user, expiry=expiry, created_at=created_at
-        )
-
-        receiver_mail = user.email
-        html_address = ["forgot_password.html"]
-        context = {
-            "email": receiver_mail,
-            "token": forget_user.id,
-        }
-
-        send_template_mail(
-            context=context,
-            subject="Password Reset Requested",
-            address=html_address,
-        )
+        if user and user.email and allow_reset_email("main", user.id):
+            created_at = DateTimeUtils.get_current_utc_time()
+            expiry = created_at + timedelta(seconds=900)  # 15 minutes
+            forget_user = ForgotPassword.objects.create(
+                id=uuid.uuid4(), user=user, expiry=expiry, created_at=created_at
+            )
+            queue_reset_email(
+                {"email": user.email, "token": forget_user.id},
+                "Password Reset Requested",
+                ["forgot_password.html"],
+                kind="main",
+                account_id=user.id,
+            )
 
         return CustomResponse(
-            general_message="Forgot Password Email Send Successfully"
+            general_message=RESET_SENT_MESSAGE
         ).get_success_response()
 
 
+@public_endpoint(reason="Password reset: check the emailed token")
 class ResetPasswordVerifyTokenAPI(APIView):
     @extend_schema(tags=['Dashboard - User'], description="Create Reset Password Verify Token.",
         responses={200: inline_serializer(
@@ -486,6 +506,10 @@ class ResetPasswordVerifyTokenAPI(APIView):
             ).get_failure_response()
 
 
+@public_endpoint(
+    reason="Password reset: set the password with the emailed token",
+    review="M15: reset token stored in plain text, older tokens stay valid",
+)
 class ResetPasswordConfirmAPI(APIView):
     @extend_schema(tags=['Dashboard - User'], description="Create Reset Password Confirm.",
         responses={200: OpenApiResponse(description="Password reset confirmation")},
@@ -658,6 +682,10 @@ class UserAddOrgAPI(APIView):
         return CustomResponse(response=serializer.data).get_success_response()
 
 
+@public_endpoint(
+    reason="User search used by public pages",
+    review="M11: anyone can list every user (id, name, muid, karma, orgs, IGs)",
+)
 class UserSearchAPI(APIView):
     @extend_schema(
         tags=['Dashboard - User'],

@@ -11,6 +11,7 @@ from utils.utils import CommonUtils
 from . import location_serializer
 from drf_spectacular.utils import extend_schema, inline_serializer
 from rest_framework import serializers as s
+from utils.public_endpoint import public_endpoint
 
 # Bounded, fixed key space: these three public list endpoints take no query
 # params, so each has exactly one possible cached result. Invalidated on any
@@ -479,6 +480,7 @@ class DistrictDataAPI(APIView):
         ).get_success_response()
 
 
+@public_endpoint(reason="Public location list")
 class CountryListApi(APIView):
     @extend_schema(tags=['Dashboard - Location'], description="Retrieve Country List Api.",
         responses={200: inline_serializer(
@@ -499,6 +501,7 @@ class CountryListApi(APIView):
         return CustomResponse(response=country).get_success_response()
 
 
+@public_endpoint(reason="Public location list")
 class StateListApi(APIView):
     @extend_schema(tags=['Dashboard - Location'], description="Retrieve State List Api.",
         responses={200: inline_serializer(
@@ -519,6 +522,7 @@ class StateListApi(APIView):
         return CustomResponse(response=state).get_success_response()
 
 
+@public_endpoint(reason="Public location list")
 class ZoneListApi(APIView):
     @extend_schema(tags=['Dashboard - Location'], description="Retrieve Zone List Api.",
         responses={200: inline_serializer(

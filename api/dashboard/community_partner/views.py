@@ -22,6 +22,7 @@ from utils.utils import CommonUtils
 from .serializers import CommunityPartnerReadSerializer, CommunityPartnerWriteSerializer
 
 from drf_spectacular.utils import extend_schema
+from utils.public_endpoint import public_endpoint
 
 
 class PublicGetMixin:
@@ -48,6 +49,10 @@ def _sync_ig_links(record, ig_ids, user_id):
     ])
 
 
+@public_endpoint(
+    "GET",
+    reason="Public community partners (PublicGetMixin: GET has no login; writes need one)",
+)
 class CommunityPartnerListCreateAPI(PublicGetMixin, APIView):
     """
     GET  /community-partner/  — Public paginated list of community partners.
@@ -114,6 +119,10 @@ class CommunityPartnerListCreateAPI(PublicGetMixin, APIView):
         ).get_success_response()
 
 
+@public_endpoint(
+    "GET",
+    reason="Public community partners (PublicGetMixin: GET has no login; writes need one)",
+)
 class CommunityPartnerDetailAPI(PublicGetMixin, APIView):
     """
     GET    /community-partner/<partner_id>/  — Public partner detail.

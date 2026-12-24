@@ -245,6 +245,15 @@ class UserLeaderboardSerializer(serializers.ModelSerializer):
 
 
 
+class PublicEnablerSerializer(serializers.ModelSerializer):
+    """Served without a login: keep it to these three fields."""
+    profile_pic = serializers.CharField(read_only=True, allow_null=True)
+
+    class Meta:
+        model = User
+        fields = ("full_name", "muid", "profile_pic")
+
+
 class OrgSerializer(serializers.ModelSerializer):
     class Meta:
         model = Organization

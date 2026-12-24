@@ -71,7 +71,7 @@ class EventTaskListCreateAPI(APIView):
 
         tasks = TaskList.objects.select_related(
             'type', 'ig', 'level', 'channel', 'org', 'created_by'
-        ).filter(event_fk=event)
+        ).filter(event_fk=event, is_deleted=False)
 
         paginated = CommonUtils.get_paginated_queryset(
             tasks,
@@ -148,10 +148,10 @@ class EventTaskDetailAPI(APIView):
     authentication_classes = [CustomizePermission]
 
     def _get_task(self, event, task_id):
-        """Get a task that belongs to the given event."""
+        """Get a non-deleted task that belongs to the given event."""
         return TaskList.objects.select_related(
             'type', 'ig', 'level', 'channel', 'org', 'created_by'
-        ).filter(id=task_id, event_fk=event).first()
+        ).filter(id=task_id, event_fk=event, is_deleted=False).first()
 
     @extend_schema(
         tags=['Dashboard - Events'],

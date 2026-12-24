@@ -408,7 +408,7 @@ class EventDetailSerializer(serializers.ModelSerializer):
         # which rejects a new `Event` object where old `Events` is expected.
         # prefetch the IG (one query) instead of one per task; prefetch, not
         # select_related, so the unordered task query and its order stay as is.
-        tasks = TaskList.objects.filter(event_fk_id=obj.id).prefetch_related('ig')
+        tasks = TaskList.objects.filter(event_fk_id=obj.id, is_deleted=False).prefetch_related('ig')
         return LinkedTaskSerializer(tasks, many=True).data
 
     def _get_viewer_info(self, obj):
