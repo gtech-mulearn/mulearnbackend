@@ -3,13 +3,15 @@ import json
 from django.db import transaction
 from django.db.models.signals import post_save, post_delete
 from django.dispatch import receiver
-from django.db.models import Count, Sum
+from django.db.models import Count, Q, Sum
 from django.db.models.functions import Coalesce
+from django.utils import timezone
 
 from channels.generic.websocket import WebsocketConsumer
 from channels.layers import get_channel_layer
 from asgiref.sync import async_to_sync
 
+from db.career_lab import Hiring
 from db.learning_circle import LearningCircle
 from db.learning_circle import UserCircleLink
 from db.organization import Organization
@@ -57,15 +59,25 @@ class LandingStats:
         karma_pow_count = KarmaActivityLog.objects.aggregate(karma_count=Coalesce(Sum('karma'), 0), pow_count=Count('id'))
         return karma_pow_count
 
+    def hiring_count(self):
+        # Same rule as the public Career Lab lists (PublicOngoingHiringAPI):
+        # a call is ongoing up to and including its last date.
+        today = timezone.now().date()
+        return Hiring.objects.aggregate(
+            ongoing=Count('id', filter=Q(lastdate__gte=today)),
+            total=Count('id'),
+        )
+
     # Each part of the landing-page payload is cached on its own under a fixed
-    # key (six keys in total, so the key space cannot grow). Every one of these
+    # key (one per part, so the key space cannot grow). Every one of these
     # is a full-table aggregate, and `karma_pow_count` scans all of
     # karma_activity_log, so they must not run once per websocket client.
     #
     # Invalidation: a create/delete of the model behind a part recomputes just
     # that part (see db_signals below). `karma_pow_count` has no signal on
     # purpose (karma is written far too often), so it is refreshed by TTL only
-    # and can lag by up to CACHE_TTL.
+    # and can lag by up to CACHE_TTL. `hiring_count` also changes when a last
+    # date passes at midnight, which no signal reports: the TTL covers that.
     CACHE_TTL = 60 * 5
     CACHE_PREFIX = "landing_stats:"
     PARTS = {
@@ -75,6 +87,7 @@ class LandingStats:
         'ig_count': 'interest_groups_count',
         'learning_circle_count': 'learning_circles_count',
         'karma_pow_count': 'karma_pow_count',
+        'hiring_count': 'hiring_count',
     }
     PART_FOR_SENDER = {
         User: 'members',
@@ -82,6 +95,7 @@ class LandingStats:
         UserRoleLink: 'enablers_mentors_count',
         InterestGroup: 'ig_count',
         LearningCircle: 'learning_circle_count',
+        Hiring: 'hiring_count',
     }
 
     def _compute(self, part):
@@ -167,6 +181,13 @@ def db_signals(sender, instance, created=None, *args, **kwargs):
         # is none): the count then includes the new row, and neither the COUNT
         # nor the Redis publish extends the writer's transaction and row locks.
         transaction.on_commit(lambda: _broadcast_landing_stats(sender))
+
+
+@receiver(post_save, sender=Hiring)
+@receiver(post_delete, sender=Hiring)
+def hiring_changed(sender, instance, **kwargs):
+    # Edits count too, unlike db_signals: a new last date opens or closes a call.
+    transaction.on_commit(lambda: _broadcast_landing_stats(sender))
 
 
 def _broadcast_landing_stats(sender):
