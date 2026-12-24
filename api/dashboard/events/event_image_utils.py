@@ -16,6 +16,8 @@ from decouple import config
 from django.conf import settings
 from PIL import Image
 
+from utils.exception import hidden_error
+
 MAX_BYTES = 5 * 1024 * 1024
 ALLOWED_EXT = frozenset({'png', 'jpg', 'jpeg', 'gif', 'webp'})
 FETCH_TIMEOUT = 15
@@ -187,8 +189,12 @@ def fetch_event_image_from_url(url: str, subdir: str) -> tuple[str | None, str |
                 allow_redirects=False,
                 headers={'User-Agent': 'mulearnbackend-event-image/1.0'},
             )
-        except requests.RequestException as exc:
-            return None, f'Failed to download image: {exc}'
+        except requests.RequestException:
+            # The caller sees a fixed message; the details (timeout, DNS, TLS)
+            # are logged for troubleshooting.
+            return None, hidden_error(
+                "event_image_fetch", 'Failed to download image: connection error'
+            )
 
         if resp.status_code in (301, 302, 303, 307, 308):
             loc = resp.headers.get('Location')

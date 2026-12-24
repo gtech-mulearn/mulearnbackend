@@ -95,7 +95,7 @@ class MentorTaskListCreateAPI(APIView):
 
         queryset = TaskList.objects.select_related(
             "channel", "type", "level", "ig", "org", "requested_by"
-        ).prefetch_related(task_skill_links_prefetch()).filter(requested_by_id=user_id)
+        ).prefetch_related(task_skill_links_prefetch()).filter(requested_by_id=user_id, is_deleted=False)
 
         approval_status = request.query_params.get("approval_status")
         if approval_status:
@@ -198,7 +198,7 @@ class MentorTaskDetailAPI(APIView):
 
         task = TaskList.objects.select_related(
             "channel", "type", "level", "ig", "org", "requested_by"
-        ).filter(id=task_id, requested_by_id=user_id).first()
+        ).filter(id=task_id, requested_by_id=user_id, is_deleted=False).first()
 
         if not task:
             return CustomResponse(
@@ -226,7 +226,7 @@ class MentorTaskDetailAPI(APIView):
         user_id = JWTUtils.fetch_user_id(request)
 
         task = TaskList.objects.filter(
-            id=task_id, requested_by_id=user_id
+            id=task_id, requested_by_id=user_id, is_deleted=False
         ).first()
 
         if not task:
@@ -283,7 +283,7 @@ class MentorTaskDetailAPI(APIView):
         user_id = JWTUtils.fetch_user_id(request)
 
         task = TaskList.objects.filter(
-            id=task_id, requested_by_id=user_id
+            id=task_id, requested_by_id=user_id, is_deleted=False
         ).first()
 
         if not task:

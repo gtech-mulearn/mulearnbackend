@@ -130,8 +130,9 @@ class PushAdminAuditTests(UnmanagedDbTestCase):
         with mock.patch(CHUNK), mock.patch(
             "api.notification.audit.record", side_effect=RuntimeError("boom")
         ):
-            with self.assertRaises(RuntimeError):
-                self.act(cid, "send")
+            response = self.act(cid, "send")
+        self.assertEqual(response.status_code, 500)
+        self.assertNotIn("boom", str(response.data))
         self.assertEqual(PushCampaign.objects.get(id=cid).status, "draft")
 
     def test_send_queues_the_chunk_only_after_commit(self):
@@ -153,8 +154,9 @@ class PushAdminAuditTests(UnmanagedDbTestCase):
         with mock.patch(CHUNK) as delay, mock.patch(
             "api.notification.audit.record", side_effect=RuntimeError("boom")
         ):
-            with self.assertRaises(RuntimeError):
-                self.act(cid, "send")
+            response = self.act(cid, "send")
+        self.assertEqual(response.status_code, 500)
+        self.assertNotIn("boom", str(response.data))
         delay.assert_not_called()
 
     def test_test_push_without_device_is_logged_with_outcome(self):

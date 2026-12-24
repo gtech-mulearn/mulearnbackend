@@ -33,7 +33,7 @@ class VerifiedRoleTests(UnmanagedDbTestCase):
     def test_token_fellow_but_only_student_verified_is_rejected(self):
         make_user("f2", {"Fellow": False, "Student": True})
         r = call(user="f2", roles=["Fellow", "Student"])
-        assert r.data["hasError"] is True and r.status_code == 400
+        assert r.data["hasError"] is True and r.status_code == 403
 
     def test_db_verified_fellow_without_token_role_passes(self):
         make_user("f3", {"Fellow": True})

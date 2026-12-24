@@ -16,7 +16,8 @@ from rest_framework.permissions import BasePermission
 
 from mulearnbackend.settings import SECRET_KEY
 from utils.permission import (
-    _decoded_payload,
+    token_error_message,
+    _signed_payload,
     _payload_cache_get,
     _payload_cache_set,
     check_token_family,
@@ -66,7 +67,7 @@ class LaunchpadJWTPermission(BasePermission):
 class LaunchpadJWTUtils:
     @staticmethod
     def fetch_user_type(request):
-        payload = _decoded_payload(request)
+        payload = _signed_payload(request)
         user_type = payload.get("user_type")
         if user_type is None:
             raise Exception(
@@ -76,7 +77,7 @@ class LaunchpadJWTUtils:
 
     @staticmethod
     def fetch_user_id(request):
-        payload = _decoded_payload(request)
+        payload = _signed_payload(request)
         user_id = payload.get("id")
         if user_id is None:
             raise Exception(
@@ -114,29 +115,14 @@ class LaunchpadJWTUtils:
             check_token_family(payload, "launchpad")
 
             return None, payload
-        except jwt.exceptions.InvalidSignatureError as e:
-            raise UnauthorizedAccessException(
-                {
-                    "hasError": True,
-                    "message": {"general": [str(e)]},
-                    "statusCode": 1000,
-                }
-            ) from e
-        except jwt.exceptions.DecodeError as e:
-            raise UnauthorizedAccessException(
-                {
-                    "hasError": True,
-                    "message": {"general": [str(e)]},
-                    "statusCode": 1000,
-                }
-            ) from e
         except AuthenticationFailed as e:
             raise UnauthorizedAccessException(str(e)) from e
         except Exception as e:
+            # Our own text or a generic one, never a library's (P1.4).
             raise UnauthorizedAccessException(
                 {
                     "hasError": True,
-                    "message": {"general": [str(e)]},
+                    "message": {"general": [token_error_message(e)]},
                     "statusCode": 1000,
                 }
             ) from e

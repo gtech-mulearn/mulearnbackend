@@ -5,6 +5,8 @@ from db.user import User
 from db.task import TaskList, KarmaActivityLog
 from utils.response import CustomResponse
 
+# Not routed since 2026-12-16 (audit H4/M5, P1.6): see urls.py. Without a
+# @public_endpoint label this view needs a login if it is ever routed again.
 class ExternalTaskVerificationAPI(APIView):
     def get(self, request):
         muid = request.query_params.get('muid')
@@ -20,7 +22,7 @@ class ExternalTaskVerificationAPI(APIView):
             return CustomResponse(general_message=["The user with the specified muid and email does not exist."]).get_failure_response(status_code=404, http_status_code=status.HTTP_404_NOT_FOUND)
 
         try:
-            task = TaskList.objects.get(hashtag=hashtag)
+            task = TaskList.objects.get(hashtag=hashtag, is_deleted=False)
         except TaskList.DoesNotExist:
             return CustomResponse(general_message=["The task with the specified hashtag does not exist."]).get_failure_response(status_code=404, http_status_code=status.HTTP_404_NOT_FOUND)
 

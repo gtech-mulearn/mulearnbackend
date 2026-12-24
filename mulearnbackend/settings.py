@@ -80,7 +80,21 @@ CORS_ALLOW_ALL_ORIGINS = True
 REST_FRAMEWORK = {
     "DEFAULT_RENDERER_CLASSES": ("rest_framework.renderers.JSONRenderer",),
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
+    # Security audit P1.4: one error envelope, correct status codes, no
+    # internal exception text in responses.
+    "EXCEPTION_HANDLER": "utils.exception.api_exception_handler",
+    # Security audit P1.2: closed by default. A view without its own classes
+    # needs a valid login unless it carries @public_endpoint
+    # (utils/public_endpoint.py).
+    "DEFAULT_AUTHENTICATION_CLASSES": ["utils.default_auth.DefaultJWTAuthentication"],
+    "DEFAULT_PERMISSION_CLASSES": ["utils.default_auth.RequireLogin"],
 }
+
+# "log": requests the default would refuse go through and are logged as
+# auth_default_would_deny (watch period). "enforce": they are refused.
+# Any other value enforces. Set here, not from the environment: switching to
+# "enforce" is a reviewed code change once the logs show nothing is missed.
+SECURITY_DEFAULT_AUTH_MODE = "log"
 
 SPECTACULAR_SETTINGS = {
     "TITLE": "muLearn API",
