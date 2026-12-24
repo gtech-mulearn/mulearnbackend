@@ -2,7 +2,7 @@ import json
 
 import requests
 from django.db import models
-from django.db.models import Case, When, Value, CharField, Count, Q, F, Sum
+from django.db.models import Case, When, Value, CharField, Count, Exists, Q, F, Sum
 from django.db.models import Subquery, OuterRef
 from django.db.models.functions import Coalesce
 from rest_framework.views import APIView
@@ -18,9 +18,9 @@ from utils.types import IntegrationType, ManagementType, OrganizationType, RoleT
 from utils.utils import CommonUtils
 from .serializer import StudentInfoSerializer, CollegeInfoSerializer, LearningCircleEnrollmentSerializer, \
     UserLeaderboardSerializer,OrgSerializer,DistrictSerializer,StateSerializer,CountrySerializer, LcDetailsSerializer, \
-    LcListSerializer
+    LcListSerializer, PublicEnablerSerializer
 from api.dashboard.ig.dash_ig_serializer import InterestGroupSerializer
-from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiResponse
+from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiParameter, OpenApiResponse
 from rest_framework import serializers as s
 from utils.public_endpoint import public_endpoint
 
@@ -1037,4 +1037,56 @@ class LcCountryAPI(APIView):
         ).get_success_response()
 
 
-
+@public_endpoint("GET", reason="Public list of enablers with a public profile: name, muid, picture only")
+class PublicEnablerListAPI(APIView):
+    @extend_schema(
+        tags=['Common'],
+        description=(
+            "Paginated public list of enablers (name, muid, profile picture). "
+            "Only active accounts with a public profile and a verified, active "
+            "Enabler role are listed."
+        ),
+        parameters=[
+            OpenApiParameter("pageIndex", int, description="Page number, from 1 (default 1)"),
+            OpenApiParameter("perPage", int, description="Rows per page (default 10)"),
+            OpenApiParameter("search", str, description="Matches full name or muid"),
+            OpenApiParameter("sortBy", str, description="full_name or muid; prefix with - for descending"),
+        ],
+        # The schema hook (utils/spectacular.py) adds the outer envelope.
+        responses={200: inline_serializer("PublicEnablerListData", fields={
+            "data": PublicEnablerSerializer(many=True),
+            "pagination": inline_serializer("PublicEnablerListPagination", fields={
+                "count": s.IntegerField(),
+                "totalPages": s.IntegerField(),
+                "isNext": s.BooleanField(),
+                "isPrev": s.BooleanField(),
+                "nextPage": s.IntegerField(allow_null=True),
+            }),
+        })},
+    )
+    def get(self, request):
+        # Anyone can pick Enabler at signup (stored unverified), so only
+        # verified links count. Exists() instead of a join: a user may hold
+        # the role more than once (per interest group) but is listed once.
+        enabler_links = UserRoleLink.objects.filter(
+            user_id=OuterRef("pk"),
+            role__title=RoleType.ENABLER.value,
+            verified=True,
+            is_active=True,
+        )
+        enablers = (
+            # No settings row means private, as on the profile pages.
+            User.objects.filter(Exists(enabler_links), user_settings_user__is_public=True)
+            .only("id", "full_name", "muid")
+            .order_by("full_name", "pk")
+        )
+        paginated = CommonUtils.get_paginated_queryset(
+            enablers,
+            request,
+            search_fields=["full_name", "muid"],
+            sort_fields={"full_name": "full_name", "muid": "muid"},
+        )
+        return CustomResponse().paginated_response(
+            data=PublicEnablerSerializer(paginated["queryset"], many=True).data,
+            pagination=paginated["pagination"],
+        )

@@ -43,6 +43,7 @@ urlpatterns = [
     path("list/district/", common_views.LcDistrictAPI.as_view()),
     path("list/state/", common_views.LcStateAPI.as_view()),
     path("list/country/", common_views.LcCountryAPI.as_view()),
+    path("enablers/", common_views.PublicEnablerListAPI.as_view(), name="public-enablers-list"),
     path("external/user/", ExternalUserDetailsAPI.as_view()),
     path('jobs/', job_views.PublicJobAPI.as_view(), name='public-jobs-list'),
     path('ig/list/', dash_ig_view.PublicInterestGroupListApi.as_view()),
