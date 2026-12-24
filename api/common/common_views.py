@@ -1051,7 +1051,17 @@ class PublicEnablerListAPI(APIView):
             OpenApiParameter("search", str, description="Matches full name or muid"),
             OpenApiParameter("sortBy", str, description="full_name or muid; prefix with - for descending"),
         ],
-        responses={200: PublicEnablerSerializer(many=True)},
+        # The schema hook (utils/spectacular.py) adds the outer envelope.
+        responses={200: inline_serializer("PublicEnablerListData", fields={
+            "data": PublicEnablerSerializer(many=True),
+            "pagination": inline_serializer("PublicEnablerListPagination", fields={
+                "count": s.IntegerField(),
+                "totalPages": s.IntegerField(),
+                "isNext": s.BooleanField(),
+                "isPrev": s.BooleanField(),
+                "nextPage": s.IntegerField(allow_null=True),
+            }),
+        })},
     )
     def get(self, request):
         # Anyone can pick Enabler at signup (stored unverified), so only
