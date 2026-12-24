@@ -9,11 +9,12 @@ Real tables in in-memory SQLite. Run with the SQLite environment only:
 """
 from unittest import mock
 
+from django.core.cache import cache
 from django.db.models.signals import post_delete
 from rest_framework.test import APIClient
 
 from api.common import common_consumer
-from api.common.common_consumer import LandingStats
+from api.common.common_consumer import GlobalCount, LandingStats, landing_stats
 from db.career_lab import Hiring
 from db.learning_circle import LearningCircle
 from db.organization import Organization
@@ -60,6 +61,24 @@ class LandingStatsActiveIgTests(UnmanagedDbTestCase):
         rows._raw_delete(rows.db)
         post_delete.send(sender=InterestGroup, instance=group, using=rows.db)
         self.assertEqual(self.sent(), [0, 1, 0, 1, 0])
+
+    def test_count_cached_by_the_old_code_is_not_served(self):
+        # What a server on the previous release leaves in Redis: all groups.
+        cache.set("landing_stats:ig_count", 99, 300)
+        self.ig("web", "active")
+        self.ig("old", "inactive")
+        self.assertEqual(landing_stats.snapshot()["ig_count"], 1)
+        response = APIClient().get("/api/v1/public/global-count/")
+        self.assertEqual(response.json()["response"]["ig_count"], 1)
+        # A server still on the old code can't overwrite the new value either.
+        cache.set("landing_stats:ig_count", 99, 300)
+        self.assertEqual(landing_stats.snapshot()["ig_count"], 1)
+
+    def test_broadcasts_stay_within_one_version(self):
+        self.ig("web", "active")
+        group = self.layer.group_send.await_args.args[0]
+        self.assertEqual(group, GlobalCount.group_name)
+        self.assertNotEqual(group, "landing_stats")  # the old code's group
 
     def test_global_count_api_shows_the_same_number(self):
         self.ig("web", "active")
