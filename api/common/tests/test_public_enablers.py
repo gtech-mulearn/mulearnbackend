@@ -16,17 +16,25 @@ from rest_framework.test import APIClient
 
 from api.common.common_views import PublicEnablerListAPI
 from db.task import InterestGroup
-from db.user import Role, User, UserRoleLink
-from utils.tests.unmanaged_db import UnmanagedDbTestCase, make_user
+from db.user import Role, User, UserRoleLink, UserSettings
+from utils.tests.unmanaged_db import UnmanagedDbTestCase
+from utils.tests.unmanaged_db import make_user as make_bare_user
 from utils.types import RoleType
 
 URL = "/api/v1/public/enablers/"
 ENABLER = RoleType.ENABLER.value
 
 
+def make_user(user_id, verified=None, is_public=True):
+    """A user with a settings row; public unless told otherwise."""
+    user = make_bare_user(user_id, verified)
+    UserSettings.objects.create(user=user, is_public=is_public, created_by=user, updated_by=user)
+    return user
+
+
 @override_settings(SECURITY_DEFAULT_AUTH_MODE="enforce")
 class PublicEnablerListTests(UnmanagedDbTestCase):
-    MODELS = [User, Role, UserRoleLink, InterestGroup]
+    MODELS = [User, Role, UserRoleLink, UserSettings, InterestGroup]
 
     def fetch(self, **params):
         response = APIClient().get(URL, params)
@@ -58,6 +66,23 @@ class PublicEnablerListTests(UnmanagedDbTestCase):
         make_user("suspended", {ENABLER: True})
         User.every.filter(id="suspended").update(suspended_at=timezone.now())
         self.assertEqual(self.names(), ["good"])
+
+    def test_private_profiles_are_hidden(self):
+        make_user("open", {ENABLER: True})
+        make_user("private", {ENABLER: True}, is_public=False)
+        make_bare_user("no_settings", {ENABLER: True})
+        body = self.fetch()
+        self.assertEqual([row["full_name"] for row in body["data"]], ["open"])
+        self.assertEqual(body["pagination"]["count"], 1)
+        # Search must not reveal them either.
+        self.assertEqual(self.names(search="private"), [])
+        self.assertEqual(self.names(search="no_settings@mulearn"), [])
+
+    def test_going_private_removes_the_user_at_once(self):
+        make_user("asha", {ENABLER: True})
+        self.assertEqual(self.names(), ["asha"])
+        UserSettings.objects.filter(user_id="asha").update(is_public=False)
+        self.assertEqual(self.names(), [])
 
     def test_holding_the_role_twice_lists_the_user_once(self):
         user = make_user("asha", {ENABLER: True})

@@ -1037,13 +1037,14 @@ class LcCountryAPI(APIView):
         ).get_success_response()
 
 
-@public_endpoint("GET", reason="Public list of enablers: name, muid and profile picture only")
+@public_endpoint("GET", reason="Public list of enablers with a public profile: name, muid, picture only")
 class PublicEnablerListAPI(APIView):
     @extend_schema(
         tags=['Common'],
         description=(
             "Paginated public list of enablers (name, muid, profile picture). "
-            "Only active accounts with a verified, active Enabler role are listed."
+            "Only active accounts with a public profile and a verified, active "
+            "Enabler role are listed."
         ),
         parameters=[
             OpenApiParameter("pageIndex", int, description="Page number, from 1 (default 1)"),
@@ -1074,7 +1075,8 @@ class PublicEnablerListAPI(APIView):
             is_active=True,
         )
         enablers = (
-            User.objects.filter(Exists(enabler_links))
+            # No settings row means private, as on the profile pages.
+            User.objects.filter(Exists(enabler_links), user_settings_user__is_public=True)
             .only("id", "full_name", "muid")
             .order_by("full_name", "pk")
         )
