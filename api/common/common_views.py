@@ -636,7 +636,7 @@ class GlobalCountAPI(APIView):
                     }),
                     help_text="Count of users with enabler / mentor roles",
                 ),
-                "ig_count": s.IntegerField(help_text="Total interest group count"),
+                "ig_count": s.IntegerField(help_text="Active interest group count"),
                 "learning_circle_count": s.IntegerField(help_text="Total learning circle count"),
             }),
         })},
