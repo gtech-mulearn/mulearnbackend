@@ -83,7 +83,14 @@ class LandingStats:
     # and can lag by up to CACHE_TTL. `hiring_count` also changes when a last
     # date passes at midnight, which no signal reports: the TTL covers that.
     CACHE_TTL = 60 * 5
-    CACHE_PREFIX = "landing_stats:"
+    # Raise VERSION whenever a part's meaning or format changes. Redis outlives
+    # a deploy, so without it the new code would serve values the old code
+    # stored, and servers still on the old code would overwrite the new ones or
+    # broadcast theirs to clients of the new code.
+    # v2: ig_count counts active interest groups only.
+    VERSION = "v2"
+    CACHE_PREFIX = f"landing_stats:{VERSION}:"
+    GROUP_NAME = f"landing_stats_{VERSION}"
     PARTS = {
         'members': 'members_count',
         'org_type_counts': 'org_type_counts',
@@ -143,7 +150,7 @@ landing_stats = LandingStats()
 
 class GlobalCount(WebsocketConsumer):
     data = {}
-    group_name = "landing_stats"
+    group_name = LandingStats.GROUP_NAME
 
     def connect(self):
         async_to_sync(self.channel_layer.group_add)(
@@ -199,7 +206,7 @@ def _broadcast_landing_stats(sender):
     try:
         landing_stats.get_data(sender)
         async_to_sync(channel_layer.group_send)(
-            "landing_stats",
+            LandingStats.GROUP_NAME,
             {"type": "send_data", "data": landing_stats.data}
         )
     except Exception:
