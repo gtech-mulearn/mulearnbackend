@@ -21,7 +21,7 @@ from db.organization import UserOrganizationLink
 from db.mentor import MentorshipSession
 from django.core.cache import cache
 
-from utils.types import IntegrationType, OrganizationType
+from utils.types import IntegrationType, InterestGroupStatus, OrganizationType
 
 class LandingStats:
     data = {}
@@ -48,7 +48,11 @@ class LandingStats:
         return enablers_mentors_count
 
     def interest_groups_count(self):
-        interest_groups_count = InterestGroup.objects.all().count()
+        # Active only: requested, rejected, cancelled and inactive IGs are not
+        # part of the platform's public list either (PublicInterestGroupListApi).
+        interest_groups_count = InterestGroup.objects.filter(
+            status=InterestGroupStatus.ACTIVE.value
+        ).count()
         return interest_groups_count
 
     def learning_circles_count(self):
@@ -167,12 +171,10 @@ channel_layer = get_channel_layer()
     
 @receiver(post_save, sender=User)
 @receiver(post_save, sender=LearningCircle)
-@receiver(post_save, sender=InterestGroup)
 @receiver(post_save, sender=UserRoleLink)
 @receiver(post_save, sender=Organization)
 @receiver(post_delete, sender=User)
 @receiver(post_delete, sender=LearningCircle)
-@receiver(post_delete, sender=InterestGroup)
 @receiver(post_delete, sender=UserRoleLink)
 @receiver(post_delete, sender=Organization)
 def db_signals(sender, instance, created=None, *args, **kwargs):
@@ -184,9 +186,12 @@ def db_signals(sender, instance, created=None, *args, **kwargs):
 
 
 @receiver(post_save, sender=Hiring)
+@receiver(post_save, sender=InterestGroup)
 @receiver(post_delete, sender=Hiring)
-def hiring_changed(sender, instance, **kwargs):
-    # Edits count too, unlike db_signals: a new last date opens or closes a call.
+@receiver(post_delete, sender=InterestGroup)
+def counted_by_state_changed(sender, instance, **kwargs):
+    # Edits count too, unlike db_signals: a new last date opens or closes a
+    # hiring call, and a new status adds or removes an active interest group.
     transaction.on_commit(lambda: _broadcast_landing_stats(sender))
 
 
