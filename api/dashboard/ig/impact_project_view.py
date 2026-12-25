@@ -12,6 +12,8 @@ from utils.permission import CustomizePermission, JWTUtils
 from utils.response import CustomResponse
 from utils.utils import CommonUtils
 
+from api.dashboard.campus.campus_score import guards as campus_score_guards
+
 from .dash_ig_view import _can_manage_ig
 from .impact_project_serializer import (
     ImpactProjectCreateUpdateSerializer,
@@ -20,6 +22,14 @@ from .impact_project_serializer import (
 from utils.public_endpoint import public_endpoint
 
 MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024  # 5 MB
+
+
+def ig_level_projects():
+    """Impact projects of the IG feature. Campus projects (org_id set) are created
+    and edited only through campus submissions: these endpoints rebuild a project's
+    team with is_lead alone, which would wipe a campus team's user_type and
+    contribution_type, and a campus draft must not show up on public pages."""
+    return ImpactProject.objects.filter(org__isnull=True)
 
 
 def _resolve_team(team_data):
@@ -82,7 +92,7 @@ class ImpactProjectListCreateAPI(APIView):
             return CustomResponse(general_message="Interest Group Does Not Exist").get_failure_response()
 
         projects = (
-            ImpactProject.objects.filter(ig=ig)
+            ig_level_projects().filter(ig=ig)
             .select_related("created_by", "updated_by")
             .prefetch_related("impact_project_user_link_project__user", "impact_project_link_project")
             .order_by("-created_at")
@@ -162,7 +172,7 @@ class ImpactProjectDetailAPI(APIView):
     authentication_classes = [CustomizePermission]
 
     def _get_project(self, ig_id, project_id):
-        return ImpactProject.objects.filter(id=project_id, ig_id=ig_id).first()
+        return ig_level_projects().filter(id=project_id, ig_id=ig_id).first()
 
     @extend_schema(
         tags=['Dashboard - Ig'],
@@ -241,6 +251,13 @@ class ImpactProjectDetailAPI(APIView):
         if not project:
             return CustomResponse(general_message="Impact Project Does Not Exist").get_failure_response()
 
+        # Campus projects are already filtered out above; this is a second line of
+        # defence, since deleting a linked project would silently empty its submission.
+        if campus_score_guards.impact_project_linked(project.id):
+            return campus_score_guards.conflict(
+                "This Impact Project belongs to a campus submission, so it can't be deleted here."
+            )
+
         fs = FileSystemStorage()
         image_path = f"impact_project/image/{project.id}.png"
         if fs.exists(image_path):
@@ -265,7 +282,7 @@ class PublicImpactProjectListAPI(APIView):
         responses={200: ImpactProjectSerializer},
     )
     def get(self, request):
-        projects = ImpactProject.objects.select_related("created_by", "updated_by").prefetch_related(
+        projects = ig_level_projects().select_related("created_by", "updated_by").prefetch_related(
             "impact_project_user_link_project__user", "impact_project_link_project"
         ).order_by("-created_at")
 
@@ -302,7 +319,7 @@ class ImpactProjectImageAPI(APIView):
                 general_message="You do not have permission to manage this Interest Group"
             ).get_failure_response()
 
-        project = ImpactProject.objects.filter(id=project_id, ig_id=ig_id).first()
+        project = ig_level_projects().filter(id=project_id, ig_id=ig_id).first()
         if not project:
             return CustomResponse(general_message="Impact Project Does Not Exist").get_failure_response()
 
