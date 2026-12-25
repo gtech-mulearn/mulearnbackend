@@ -264,6 +264,11 @@ class SystemActionLog(models.Model):
         PUSH_CAMPAIGN_CANCEL = 'PUSH_CAMPAIGN_CANCEL', 'Cancelled push campaign'
         PUSH_TEST_SEND = 'PUSH_TEST_SEND', 'Sent test push'
         PUSH_CONFIG_UPDATE = 'PUSH_CONFIG_UPDATE', 'Changed push settings'
+        # Campus Score (added to the MySQL ENUM by DB migration 1.97)
+        CAMPUS_SUB_SUBMIT = 'CAMPUS_SUB_SUBMIT', 'Campus Submission Submit'
+        CAMPUS_SUB_REVIEW = 'CAMPUS_SUB_REVIEW', 'Campus Submission Review'
+        CAMPUS_POINTS_REVERSE = 'CAMPUS_POINTS_REVERSE', 'Campus Points Reverse'
+        CVP_TASK_MANAGE = 'CVP_TASK_MANAGE', 'CVP Task Manage'
 
     id = models.CharField(primary_key=True, max_length=36, default=uuid.uuid4)
     action_type = models.CharField(max_length=25, choices=ActionType.choices)
