@@ -18,6 +18,7 @@ from utils.types import RoleType
 from api.notification.service import NotificationService
 from api.notification.types import NotificationType
 from api.notification.audience import Audience
+from api.dashboard.campus.campus_score import guards as campus_score_guards
 
 from .serializers import (
     EventListItemSerializer,
@@ -733,6 +734,11 @@ class ManageEventDetailAPI(APIView):
             return CustomResponse(
                 general_message='Event is already cancelled.'
             ).get_failure_response()
+
+        if campus_score_guards.event_claimed(event.id):
+            return campus_score_guards.conflict(
+                'This event is claimed by a campus submission, so it can\'t be cancelled.'
+            )
 
         old_status = event.status
         event.status = Event.Status.CANCELLED
