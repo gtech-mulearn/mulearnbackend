@@ -9,6 +9,7 @@ from django.shortcuts import redirect
 from rest_framework.views import APIView
 from api.notification.notifications_utils import NotificationUtils
 from api.notification.broadcast_utils import BroadcastUtils
+from api.dashboard.campus.campus_score import guards as campus_score_guards
 from db.learning_circle import (
     CircleMeetAttendeeReport,
     CircleMeetAttendees,
@@ -562,6 +563,10 @@ class LearningCircleDetailsApi(APIView):
         usr_circle_link.delete()
 
         if not UserCircleLink.objects.filter(circle__id=circle_id).exists():
+            # A circle whose session a campus submission claims is kept, even empty:
+            # deleting it would break that submission.
+            if campus_score_guards.circle_linked(circle_id):
+                return CustomResponse(general_message="Left").get_success_response()
             if learning_circle := LearningCircle.objects.filter(id=circle_id).first():
                 learning_circle.delete()
                 return CustomResponse(
