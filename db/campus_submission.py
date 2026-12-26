@@ -227,10 +227,10 @@ class CampusSubmission(models.Model):
             ),
         ]
         indexes = [
-            models.Index(fields=["cvp_task", "org"], name="idx_campus_submission_cvp_task_org"),
-            models.Index(fields=["org", "status"], name="idx_campus_submission_org_status"),
-            models.Index(fields=["status", "updated_at"], name="idx_campus_submission_status_updated"),
-            models.Index(fields=["submission_type", "status"], name="idx_campus_submission_type_status"),
+            models.Index(fields=["cvp_task", "org"], name="idx_campus_sub_cvp_task_org"),
+            models.Index(fields=["org", "status"], name="idx_campus_sub_org_status"),
+            models.Index(fields=["status", "updated_at"], name="idx_campus_sub_status_upd"),
+            models.Index(fields=["submission_type", "status"], name="idx_campus_sub_type_status"),
         ]
 
 
@@ -323,5 +323,5 @@ class CampusPointsLedger(models.Model):
                                     name="uq_campus_points_ledger_submission_entry"),
         ]
         indexes = [
-            models.Index(fields=["org", "submission_type"], name="idx_campus_points_ledger_org_type"),
+            models.Index(fields=["org", "submission_type"], name="idx_campus_pl_org_type"),
         ]
