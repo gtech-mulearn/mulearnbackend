@@ -3,6 +3,10 @@
 "Active" submission: not deleted and not REVOKED. A circle meeting or event can
 be claimed by one active submission only; a campus can have one active
 submission per CVP task.
+
+A DRAFT belongs to its campus's leads only: CAT and Admin endpoints read
+submissions through reviewer_submissions(), which leaves drafts out, so a
+draft is "not found" for them until it is submitted.
 """
 from django.db.models import Count, Q
 from django.utils import timezone
@@ -25,6 +29,10 @@ SUBMIT_TRANSITIONS = {
     Status.REJECTED: Status.RESUBMITTED,
 }
 UNDER_REVIEW_OR_APPROVED = [Status.SUBMITTED, Status.RESUBMITTED, Status.APPROVED]
+# Statuses CAT and Admin can see: everything once submitted.
+REVIEWER_VISIBLE_STATUSES = [s for s in Status.values if s != Status.DRAFT]
+# Submitted work that is still live (counted on CVP tasks).
+LIVE_SUBMITTED_STATUSES = [s for s in REVIEWER_VISIBLE_STATUSES if s != Status.REVOKED]
 
 # A workshop event counts once it has ended (end_datetime in the past) and is
 # in one of these statuses.
@@ -57,6 +65,11 @@ def detail_row(submission):
 
 def active_submissions():
     return CampusSubmission.objects.filter(deleted_at__isnull=True).exclude(status=Status.REVOKED)
+
+
+def reviewer_submissions():
+    """Submissions CAT and Admin may see: not deleted and not DRAFT."""
+    return CampusSubmission.objects.filter(deleted_at__isnull=True, status__in=REVIEWER_VISIBLE_STATUSES)
 
 
 def program_claimed(field, value, exclude_submission_id):

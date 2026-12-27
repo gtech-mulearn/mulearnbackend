@@ -3,9 +3,9 @@ system_action_log, in the same transaction."""
 from django.db import transaction
 from django.utils import timezone
 
-from db.campus_submission import CampusCvpTask, CampusSubmission
+from db.campus_submission import CampusCvpTask
 
-from .. import audit
+from .. import audit, queries
 from ..errors import SubmissionError
 
 Status = CampusCvpTask.Status
@@ -54,7 +54,9 @@ def update_task(task_id, actor, data):
 def delete_task(task_id, actor):
     with transaction.atomic():
         task = _lock(task_id)
-        if CampusSubmission.objects.filter(cvp_task=task, deleted_at__isnull=True).exists():
+        # Submitted work (REVOKED included) keeps the task: it is part of that
+        # submission's history. Drafts don't count; CAT and Admin can't see them.
+        if queries.reviewer_submissions().filter(cvp_task=task).exists():
             raise SubmissionError("This CVP task has submissions, so it can't be deleted. Close it instead.", 409)
         task.deleted_at = timezone.now()
         task.deleted_by = actor

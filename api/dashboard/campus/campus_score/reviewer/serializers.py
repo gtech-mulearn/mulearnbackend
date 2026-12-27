@@ -47,11 +47,13 @@ def _dates_and_igs(submission):
 
 
 def duplicate_warnings(submission):
-    """Other active submissions from the same campus and type that may be the
-    same work: same title, or (LC / Mument) overlapping dates and a shared IG.
+    """Other submitted, non-revoked submissions from the same campus and type
+    that may be the same work: same title, or (LC / Mument) overlapping dates
+    and a shared IG. Drafts are left out (reviewers can't see them).
     Warnings only; they block nothing."""
     others = (
-        queries.active_submissions()
+        queries.reviewer_submissions()
+        .filter(status__in=queries.LIVE_SUBMITTED_STATUSES)
         .filter(org_id=submission.org_id, submission_type=submission.submission_type)
         .exclude(id=submission.id)
     )

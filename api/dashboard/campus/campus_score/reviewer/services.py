@@ -63,9 +63,8 @@ def review_submission(submission_id, actor, action, note=None):
         raise SubmissionError("A note is required.", 400, {"note": "This field is required."})
 
     with transaction.atomic():
-        sub = CampusSubmission.objects.select_for_update().filter(
-            id=submission_id, deleted_at__isnull=True,
-        ).first()
+        # A DRAFT is invisible to reviewers, so it is "not found" here.
+        sub = queries.reviewer_submissions().select_for_update().filter(id=submission_id).first()
         if sub is None:
             raise SubmissionError("Submission not found.", 404)
         if sub.org_id in queries.reviewer_campus_ids(actor.id):

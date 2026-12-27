@@ -54,10 +54,10 @@ class CampusReviewQueueAPI(APIView):
         tags=TAGS,
         description=(
             "Submissions waiting for review, oldest first (default status SUBMITTED, RESUBMITTED). "
-            "can_review is false for submissions from your own campus."
+            "Drafts are never listed. can_review is false for submissions from your own campus."
         ),
         parameters=[
-            OpenApiParameter("status", str, description="Comma-separated statuses"),
+            OpenApiParameter("status", str, description="Comma-separated statuses; DRAFT isn't allowed"),
             OpenApiParameter("submission_type", str, description="LC, MUMENT, IP or CVP"),
             OpenApiParameter("org_id", str),
             OpenApiParameter("ig_id", str),
@@ -74,11 +74,11 @@ class CampusReviewQueueAPI(APIView):
         statuses = DEFAULT_QUEUE_STATUSES
         if params.get("status"):
             statuses = [s.strip() for s in params["status"].split(",") if s.strip()]
-            invalid = [s for s in statuses if s not in CampusSubmission.Status.values]
+            invalid = [s for s in statuses if s not in queries.REVIEWER_VISIBLE_STATUSES]
             if invalid:
                 return failure(f"Invalid status: {', '.join(invalid)}")
 
-        queryset = CampusSubmission.objects.filter(deleted_at__isnull=True, status__in=statuses)
+        queryset = queries.reviewer_submissions().filter(status__in=statuses)
 
         if submission_type := params.get("submission_type"):
             if submission_type not in CampusSubmission.SubmissionType.values:
@@ -115,11 +115,14 @@ class CampusReviewDetailAPI(APIView):
     @role_required(REVIEWER_ROLES)
     @extend_schema(
         tags=TAGS,
-        description="Full submission detail with campus, timeline, duplicate warnings and allowed actions.",
+        description=(
+            "Full submission detail with campus, timeline, duplicate warnings and allowed actions. "
+            "A DRAFT returns 404."
+        ),
     )
     def get(self, request, submission_id):
         submission = (
-            CampusSubmission.objects.filter(id=submission_id, deleted_at__isnull=True)
+            queries.reviewer_submissions().filter(id=submission_id)
             .select_related(*queries.DETAIL_FIELD.values(), "org", "reviewed_by", "created_by")
             .first()
         )

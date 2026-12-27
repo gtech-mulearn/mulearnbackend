@@ -26,7 +26,11 @@ def _actor(request):
 
 
 def _with_counts(queryset):
-    live = Q(**{f"{SUBMISSIONS}__deleted_at__isnull": True}) & ~Q(**{f"{SUBMISSIONS}__status": "REVOKED"})
+    # Submitted, non-revoked work only: drafts are hidden from CAT and Admin.
+    live = Q(**{
+        f"{SUBMISSIONS}__deleted_at__isnull": True,
+        f"{SUBMISSIONS}__status__in": queries.LIVE_SUBMITTED_STATUSES,
+    })
     return queryset.annotate(
         submission_count=Count(SUBMISSIONS, filter=live, distinct=True),
         approved_campus_count=Count(
@@ -86,14 +90,17 @@ class CvpTaskDetailAPI(APIView):
     @role_required(CVP_MANAGER_ROLES)
     @extend_schema(
         tags=TAGS,
-        description="A CVP task with each campus that has an active submission for it, and its status.",
+        description=(
+            "A CVP task with each campus that has submitted for it, and the submission's status "
+            "(REVOKED included, drafts left out). The counts leave out REVOKED."
+        ),
     )
     def get(self, request, task_id):
         task = _with_counts(CampusCvpTask.objects.filter(id=task_id, deleted_at__isnull=True)).first()
         if task is None:
             return not_found("CVP task")
         submissions = (
-            queries.active_submissions().filter(cvp_task=task)
+            queries.reviewer_submissions().filter(cvp_task=task)
             .select_related("org").order_by("org__title", "-updated_at")
         )
         campuses = [
@@ -131,7 +138,13 @@ class CvpTaskDetailAPI(APIView):
         return CustomResponse(general_message="CVP task updated.", response=task_data(task)).get_success_response()
 
     @role_required(CVP_MANAGER_ROLES)
-    @extend_schema(tags=TAGS, description="Soft-delete a CVP task that has no submissions (409 otherwise).")
+    @extend_schema(
+        tags=TAGS,
+        description=(
+            "Soft-delete a CVP task with no submitted submissions, REVOKED included (409 otherwise). "
+            "Drafts don't block it; their lead gets 'CVP task not found' on submit."
+        ),
+    )
     def delete(self, request, task_id):
         try:
             services.delete_task(task_id, _actor(request))

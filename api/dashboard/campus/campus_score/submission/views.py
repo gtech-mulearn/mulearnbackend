@@ -240,16 +240,22 @@ class CampusSubmissionSubmitAPI(APIView):
 
 
 class CampusSubmissionTimelineAPI(APIView):
-    """Status history. A Campus Lead sees their own campus; CAT and Admin any campus."""
+    """Status history. A Campus Lead sees their own campus, drafts included;
+    CAT and Admin see any campus's submissions except drafts."""
 
     authentication_classes = [CustomizePermission]
 
     @role_required([*CAMPUS_LEAD_ROLES, *REVIEWER_ROLES])
-    @extend_schema(tags=TAGS, description="Status history of a submission, oldest first.")
+    @extend_schema(
+        tags=TAGS,
+        description="Status history of a submission, oldest first. CAT and Admin get 404 for a DRAFT.",
+    )
     def get(self, request, submission_id):
+        submission = None
         if has_role(request, REVIEWER_ROLES):
-            submission = CampusSubmission.objects.filter(id=submission_id, deleted_at__isnull=True).first()
-        else:
+            submission = queries.reviewer_submissions().filter(id=submission_id).first()
+        # A lead (also a reviewer who is a lead) still sees their own campus's drafts.
+        if submission is None and has_role(request, CAMPUS_LEAD_ROLES):
             org, error = get_campus_context(request)
             if error:
                 return error
