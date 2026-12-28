@@ -164,7 +164,7 @@ class InternMonthlyReviewSerializer(serializers.ModelSerializer):
 
 
 class InternMonthlyReviewHistorySerializer(serializers.ModelSerializer):
-    # Approved leave days in the review month (WFH included), worked out on
+    # Approved leave days in the review month , worked out on
     # read. List views pass context['leave_days'] from leave_days_by_review.
     leave_days = serializers.SerializerMethodField()
     # The team the review was submitted in (null before teams) and who reviewed it.

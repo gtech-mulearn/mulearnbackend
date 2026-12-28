@@ -4,6 +4,7 @@ from . import interns_views
 urlpatterns = [
     path("reviews/", include("api.dashboard.intern.manage.reviews.urls")),
     path("tasks/", include("api.dashboard.intern.manage.tasks.urls")),
+    path("appraisal/", include("api.dashboard.intern.manage.appraisal.urls")),
     path("leave/", include("api.dashboard.intern.manage.leave.urls")),
     path("teams/", include("api.dashboard.intern.manage.teams.urls")),
     

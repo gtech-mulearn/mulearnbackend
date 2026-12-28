@@ -10,7 +10,7 @@ from utils.intern_permissions import (
 )
 from utils.permission import CustomizePermission, JWTUtils, role_required
 from utils.response import CustomResponse
-from utils.intern_karma import award_intern_karma
+from utils.intern_karma import award_intern_karma, revoke_monthly_review_karma
 from utils.types import RoleType, InternSubmissionStatus, InternHashtag, InternKarmaSource
 from db.intern import InternDailyTimesheet, InternMonthlyReview
 from utils.utils import CommonUtils
@@ -187,9 +187,9 @@ class InternTimesheetListAPI(APIView):
 def log_monthly_review_activity(review, actor_id: str):
     """
     Writes the #intern-monthly-review row in intern_karma_activity_log so an
-    approved review shows in the intern's Quest Log. Karma is
-    InternHashtag.MONTHLY_REVIEW_KARMA (currently 0); the wallet and a karma
-    notification are only touched when it is > 0.
+    approved review shows in the intern's Quest Log, and credits
+    InternHashtag.MONTHLY_REVIEW_KARMA. The row records its review, so a revert
+    takes back exactly what this approval gave.
     """
     award_intern_karma(
         user_id=review.user_id,
@@ -199,6 +199,7 @@ def log_monthly_review_activity(review, actor_id: str):
         actor_id=actor_id,
         reason="Monthly review approved",
         team_id=review.team_id,
+        monthly_review=review,
     )
 
 
@@ -215,8 +216,8 @@ class InternMonthlyReviewListAPI(APIView):
             "included); `include_former=true` also returns those of people who have left, and, for "
             "Admins, reviews from before teams. Optional filters: `status` "
             "(PENDING/APPROVED/REJECTED), `year`, `month` (1-12), `muid` (exact). `search` matches "
-            "name, muid and team name. `leave_days` is the intern's approved leave days (WFH "
-            "included) in the review month, worked out from leave requests."
+            "name, muid and team name. `leave_days` is the intern's approved leave days "
+            "in the review month, worked out from leave requests."
         ),
         parameters=[
             OpenApiParameter(name='team_id', description='Admin only: one team', required=False, type=str),
@@ -307,9 +308,10 @@ class InternMonthlyReviewReviewAPI(APIView):
     @extend_schema(
         tags=['Dashboard - Intern'],
         description=(
-            "Approve or reject a pending monthly review. Body: "
-            "`{\"action\": \"approve\" | \"reject\", \"review_note\": \"...\"}` "
-            "(review_note optional, max 300 characters). A rejected review can be "
+            "Approve or reject a pending monthly review, or revert an approved one. Body: "
+            "`{\"action\": \"approve\" | \"reject\" | \"revert\", \"review_note\": \"...\"}` "
+            "(review_note optional, max 300 characters). Approving gives 10 karma; reverting takes "
+            "it back and makes the review pending again. A rejected review can be "
             "resubmitted by the intern while its window is still open. Admin: any review. "
             "Intern Lead: reviews submitted in their team, not their own."
         ),
@@ -320,8 +322,12 @@ class InternMonthlyReviewReviewAPI(APIView):
         action = request.data.get("action")
         review_note = request.data.get("review_note")
 
-        if action not in ("approve", "reject"):
-            return CustomResponse(general_message="Invalid action. Must be 'approve' or 'reject'.").get_failure_response()
+        if action not in ("approve", "reject", "revert"):
+            return CustomResponse(
+                general_message="Invalid action. Must be 'approve', 'reject' or 'revert'."
+            ).get_failure_response()
+        # What the review must be now: only an approved one can be reverted.
+        expected = InternSubmissionStatus.APPROVED if action == "revert" else InternSubmissionStatus.PENDING
         if review_note is not None and not isinstance(review_note, str):
             return CustomResponse(general_message="review_note must be text.").get_failure_response()
         review_note = (review_note or "").strip() or None
@@ -334,7 +340,7 @@ class InternMonthlyReviewReviewAPI(APIView):
             review = (
                 # No select_related here: FOR UPDATE would also lock the joined user row.
                 scope_records(InternMonthlyReview.objects.select_for_update(), request)
-                .filter(id=review_id, status=InternSubmissionStatus.PENDING.value)
+                .filter(id=review_id, status=expected.value)
                 .first()
             )
             if review:
@@ -342,23 +348,27 @@ class InternMonthlyReviewReviewAPI(APIView):
                 if own:
                     return CustomResponse(general_message=own).get_failure_response()
             if not review:
-                return CustomResponse(general_message="Pending monthly review not found.").get_failure_response()
+                return CustomResponse(general_message=f"{expected.value.capitalize()} monthly review not found.").get_failure_response()
 
-            review.status = (
-                InternSubmissionStatus.APPROVED.value if action == "approve"
-                else InternSubmissionStatus.REJECTED.value
-            )
-            review.reviewed_by_id = admin_id
-            review.reviewed_at = now()
+            review.status = {
+                "approve": InternSubmissionStatus.APPROVED.value,
+                "reject": InternSubmissionStatus.REJECTED.value,
+                "revert": InternSubmissionStatus.PENDING.value,
+            }[action]
+            review.reviewed_by_id = None if action == "revert" else admin_id
+            review.reviewed_at = None if action == "revert" else now()
             review.review_note = review_note
             review.updated_by_id = admin_id
             review.save(update_fields=['status', 'reviewed_by', 'reviewed_at', 'review_note', 'updated_by', 'updated_at'])
 
             if action == "approve":
                 log_monthly_review_activity(review, admin_id)
+            elif action == "revert":
+                revoke_monthly_review_karma(review, admin_id)
 
+        done = {"approve": "approved", "reject": "rejected", "revert": "reverted"}[action]
         return CustomResponse(
-            general_message=f"Monthly review {action}d successfully.",
+            general_message=f"Monthly review {done} successfully.",
             response=ManageInternMonthlyReviewSerializer(review).data,
         ).get_success_response()
 

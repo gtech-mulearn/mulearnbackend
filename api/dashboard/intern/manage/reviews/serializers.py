@@ -6,7 +6,7 @@ from utils.intern_permissions import team_ref, user_ref
 class ManageInternMonthlyReviewSerializer(serializers.ModelSerializer):
     user_name = serializers.CharField(source='user.full_name', read_only=True)
     muid = serializers.CharField(source='user.muid', read_only=True)
-    # Approved leave days in the review month (WFH included), worked out on
+    # Approved leave days in the review month , worked out on
     # read. The list view passes context['leave_days'] from leave_days_by_review.
     leave_days = serializers.SerializerMethodField()
     # The team the review was submitted in (null before teams) and who reviewed it.

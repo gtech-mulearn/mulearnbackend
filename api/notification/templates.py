@@ -398,6 +398,28 @@ TEMPLATES: dict[tuple, dict] = {
         "body":  "{full_name}'s internship in {team_name} ended on {end_date}. Extend the end date or deactivate them.",
     },
 
+    # ── INTERN_TASK_ADJUSTED ──────────────────────────────────────────────────
+    # Who gets it: whoever verified the task. Context keys: task_title, note
+    ("INTERN_TASK_ADJUSTED", "IN_APP"): {
+        "title": "An Appraiser adjusted your review",
+        "body":  "'{task_title}' was approved with changes: {note}",
+    },
+
+    # ── INTERN_TASK_RETURNED ──────────────────────────────────────────────────
+    # Who gets it: whoever verified the task, else the team's Leads
+    # Context keys: task_title, note
+    ("INTERN_TASK_RETURNED", "IN_APP"): {
+        "title": "A task was returned to you",
+        "body":  "'{task_title}' needs another look before it can be appraised: {note}",
+    },
+
+    # ── INTERN_APPRAISAL_OVERDUE ──────────────────────────────────────────────
+    # Who gets it: every Appraiser, daily while tasks are overdue. Context keys: tasks
+    ("INTERN_APPRAISAL_OVERDUE", "IN_APP"): {
+        "title": "Intern tasks waiting for appraisal",
+        "body":  "{tasks} past the appraisal date. Interns get their karma only after you appraise.",
+    },
+
     # ── PUSH copy (activity pushes) ───────────────────────────────────────────
     # Each type has rotating versions; one is picked at random per push and
     # its "<TYPE>:<key>" goes to push_delivery_log.variant. Title <= 40,

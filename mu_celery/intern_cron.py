@@ -143,17 +143,57 @@ def intern_task_deadline_cron():
     """
     Cron job to evaluate intern tasks deadline.
     Rules:
-    - If deadline < today (IST) and status != COMPLETED and not verified -> OVERDUE
+    - If deadline < today (IST) and the task isn't submitted or verified -> OVERDUE.
+      A task that was submitted once (even if it was sent back) keeps its status:
+      how late it is depends on the first submission only.
     """
     today = DateTimeUtils.get_ist_today()
     overdue_tasks = InternTask.objects.filter(
         deadline__lt=today,
-        is_verified=False
-    ).exclude(status=InternTaskStatus.COMPLETED.value).exclude(status=InternTaskStatus.OVERDUE.value)
+        is_verified=False,
+        submitted_at__isnull=True,
+    ).exclude(status__in=[*InternTaskStatus.submitted(), InternTaskStatus.OVERDUE.value])
     
     for task in overdue_tasks:
-        task.status = InternTaskStatus.OVERDUE.value
-        task.save()
+        # Only if nothing changed since it was read: the intern may be submitting now.
+        InternTask.objects.filter(
+            id=task.id, status=task.status, deadline=task.deadline, submitted_at__isnull=True, is_verified=False
+        ).update(status=InternTaskStatus.OVERDUE.value, updated_at=DateTimeUtils.get_current_utc_time())
+
+
+@shared_task
+def intern_appraisal_overdue_cron():
+    """
+    Daily reminder to every Appraiser while tasks wait past the appraisal target
+    (3 days after the week they were submitted in ended). Each person is only told
+    about tasks they may appraise. One reminder per person per day: the dedupe key
+    has the date, so a re-run doesn't notify twice.
+    """
+    from api.notification.audience import Audience
+    from api.notification.service import NotificationService
+    from api.notification.types import NotificationType
+    from utils.intern_task_appraisal import PENDING, appraiser_ids
+    from utils.intern_task_karma import overdue_before
+
+    today = DateTimeUtils.get_ist_today()
+    overdue = list(
+        InternTask.objects.filter(appraisal_status=PENDING, submitted_at__lt=overdue_before(today))
+        .values_list('assigned_to_id', 'verified_by_id')
+    )
+    if not overdue:
+        return
+    for user_id in sorted(appraiser_ids()):
+        count = sum(1 for people in overdue if user_id not in map(str, people))
+        if not count:
+            continue
+        with transaction.atomic():
+            NotificationService.dispatch(
+                notif_type=NotificationType.INTERN_APPRAISAL_OVERDUE,
+                audience=Audience.user(user_id),
+                context={"tasks": "1 task is" if count == 1 else f"{count} tasks are"},
+                entity_id="appraisal",
+                occurrence=today.isoformat(),
+            )
 
 
 @shared_task

@@ -79,7 +79,7 @@ class InternMonthlyReviewPrefillAPI(APIView):
             "which month it is for, that month's tasks, and the intern's existing "
             "review for that month, if any. When the window is closed, the next "
             "window is returned with window_open=false. `leave_days` is the intern's "
-            "approved leave days (WFH included) in that month up to today; it is shown "
+            "approved leave days in that month up to today; it is shown "
             "on the form only and is not sent back on submit."
         ),
         responses={200: OpenApiResponse(description="Window state, month task snapshot and leave days so far.")},
