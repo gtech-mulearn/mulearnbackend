@@ -492,6 +492,9 @@ _ENTITY_TYPE_MAP: dict[str, str] = {
     NotificationType.INTERN_MONTHLY_REVIEW_OPEN:     "intern_monthly_review",
     NotificationType.INTERN_MONTHLY_REVIEW_LAST_DAY: "intern_monthly_review",
     NotificationType.INTERN_TENURE_ENDED:            "user_intern_team_link",
+    NotificationType.INTERN_TASK_ADJUSTED:           "intern_task",
+    NotificationType.INTERN_TASK_RETURNED:           "intern_task",
+    NotificationType.INTERN_APPRAISAL_OVERDUE:       "intern_task_appraisal",
 
     # Add more as modules are built:
     # NotificationType.SESSION_BOOKED:    "session",

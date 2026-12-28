@@ -3,9 +3,10 @@ from rest_framework.views import APIView
 from drf_spectacular.utils import extend_schema, OpenApiResponse
 
 from utils.intern_permissions import current_membership, members_only
+from utils.intern_task_karma import leave_spans, pending_karma, task_days_late
 from utils.permission import CustomizePermission, JWTUtils, role_required
 from utils.response import CustomResponse
-from utils.types import InternKarmaSource, RoleType
+from utils.types import InternKarmaSource, InternTaskAppraisalStatus, RoleType
 from utils.utils import CommonUtils
 from db.intern import InternKarmaActivityLog, InternTask, UserInternTeamLink
 
@@ -15,6 +16,7 @@ from api.dashboard.intern.leaderboard.scoring import ranked_members
 ACTIVITY_TITLES = {
     InternKarmaSource.DAILY_LOG.value: "Daily timesheet submitted",
     InternKarmaSource.MONTHLY_REVIEW.value: "Monthly review approved",
+    InternKarmaSource.TASK_APPRAISED.value: "Task appraised",
     InternKarmaSource.TASK_VERIFIED.value: "Task verified",  # the task was deleted or reassigned
 }
 
@@ -78,7 +80,8 @@ class InternOverviewActivityAPI(APIView):
         description=(
             "The intern's karma activity (Quest Log) from intern_karma_activity_log, newest first: "
             "verified tasks (the task's title and hashtag), daily timesheets and approved monthly "
-            "reviews. Search matches the hashtag or the task title."
+            "reviews. Search matches the hashtag or the task title. `pending_appraisal` lists the tasks "
+            "the Lead verified that still wait for an Appraiser, with about how much karma to expect."
         ),
         responses={200: OpenApiResponse(description="List of intern karma activity entries.")},
     )
@@ -101,8 +104,22 @@ class InternOverviewActivityAPI(APIView):
             "created_at": log.created_at
         } for log in paginated_queryset.get("queryset")]
         
+        # Not part of the pages: karma that is on its way but not credited yet.
+        waiting = list(InternTask.objects.filter(
+            assigned_to_id=user_id, appraisal_status=InternTaskAppraisalStatus.PENDING.value
+        ).order_by('submitted_at', 'id'))
+        spans = leave_spans([user_id]) if waiting else {}
+        pending = [{
+            "task_id": task.id,
+            "task_title": task.title,
+            "hashtag": task.hashtag,
+            "pending_karma": pending_karma(task, task_days_late(task, spans)),
+            "submitted_at": task.submitted_at,
+        } for task in waiting]
+
         return CustomResponse(
             response={
+                "pending_appraisal": pending,
                 "data": data,
                 "pagination": paginated_queryset.get("pagination")
             }

@@ -76,6 +76,9 @@ class NotificationType(str, Enum):
     INTERN_MONTHLY_REVIEW_OPEN     = "INTERN_MONTHLY_REVIEW_OPEN"      # interns: monthly review window opened
     INTERN_MONTHLY_REVIEW_LAST_DAY = "INTERN_MONTHLY_REVIEW_LAST_DAY"  # interns who haven't submitted: last day
     INTERN_TENURE_ENDED            = "INTERN_TENURE_ENDED"             # team Lead(s) + Admins: an intern's tenure ended
+    INTERN_TASK_ADJUSTED           = "INTERN_TASK_ADJUSTED"            # Lead: an Appraiser changed what they set
+    INTERN_TASK_RETURNED           = "INTERN_TASK_RETURNED"            # Lead: an Appraiser returned a verified task
+    INTERN_APPRAISAL_OVERDUE       = "INTERN_APPRAISAL_OVERDUE"        # Appraisers: tasks past the appraisal target
 
     # ── Add more modules below as they are built ──────────────────────────────
     # MENTORSHIP, INTERN, TASKS ...
@@ -383,6 +386,14 @@ TYPE_META: dict[str, TypeMeta] = {
         is_personal = True,
         eligible    = ["IN_APP", "WEBSOCKET"],
     ),
+    **{
+        notif_type: TypeMeta(category=Category.INTERN, is_personal=True, eligible=["IN_APP", "WEBSOCKET"])
+        for notif_type in (
+            NotificationType.INTERN_TASK_ADJUSTED,
+            NotificationType.INTERN_TASK_RETURNED,
+            NotificationType.INTERN_APPRAISAL_OVERDUE,
+        )
+    },
     # Sent to the team's Leads and Admins about someone else, so not personal.
     NotificationType.INTERN_TENURE_ENDED: TypeMeta(
         category    = Category.INTERN,

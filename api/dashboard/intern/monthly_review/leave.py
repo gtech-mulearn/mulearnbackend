@@ -1,7 +1,7 @@
 """
 Leave days for a monthly review, worked out on read — never stored.
 
-Counts APPROVED intern_leave_request rows (every leave type, WFH included),
+Counts APPROVED intern_leave_request rows (every leave type),
 each clipped to the period, in calendar days — the same unit the leave module
 uses for duration_days. A leave from Oct 30 to Nov 2 counts 2 days for
 October and 2 for November.

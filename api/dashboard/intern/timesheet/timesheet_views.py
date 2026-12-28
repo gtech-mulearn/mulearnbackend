@@ -11,6 +11,7 @@ from utils.response import CustomResponse
 from utils.types import RoleType, InternTaskStatus
 from utils.utils import CommonUtils, DateTimeUtils
 from db.intern import InternDailyTimesheet, InternTask
+from utils.intern_task_state import SUBMITTED_STATUSES, TaskStateError, apply_timesheet_statuses
 from utils.intern_permissions import ON_LEAVE, current_membership, timesheet_gate, working_membership_error
 from db.mentor import SystemActionLog
 
@@ -113,7 +114,8 @@ class InternTimesheetPrefillAPI(APIView):
             # Tasks of the current team; tasks from before teams have no team yet.
             Q(team_id=link.team_id) | Q(team__isnull=True)
         ).exclude(
-            status='COMPLETED', is_verified=True
+            # Verified in any status: a timesheet listing one would be refused.
+            is_verified=True
         ).order_by('deadline')
 
         data = [
@@ -287,15 +289,19 @@ class InternTimesheetAPI(APIView):
         with transaction.atomic():
             if 'task' in new_data:
                 old_task_ids = {t['task_id'] for t in (timesheet.task or [])}
-                new_task_ids = {t['task_id'] for t in new_data['task']}
+                new_task_ids = {t['task_id'] for t in new_data['task'] or []}
                 removed_task_ids = old_task_ids - new_task_ids
                 if removed_task_ids:
-                    InternTask.objects.filter(id__in=removed_task_ids, assigned_to_id=user_id, is_verified=False).update(status=InternTaskStatus.NOT_STARTED.value)
+                    InternTask.objects.filter(id__in=removed_task_ids, assigned_to_id=user_id, is_verified=False).exclude(
+                        # Taking a task off a timesheet doesn't take back its submission.
+                        status__in=SUBMITTED_STATUSES
+                    ).update(status=InternTaskStatus.NOT_STARTED.value)
 
-                for entry in new_data['task']:
-                    task_id = entry.get('task_id')
-                    new_status = entry.get('status')
-                    InternTask.objects.filter(id=task_id, assigned_to_id=user_id).update(status=new_status)
+                try:
+                    apply_timesheet_statuses(user_id, {str(e['task_id']): e['status'] for e in new_data['task'] or []})
+                except TaskStateError as error:
+                    transaction.set_rollback(True)
+                    return CustomResponse(general_message=str(error)).get_failure_response()
 
             for field, new_val in new_data.items():
                 setattr(timesheet, field, new_val)
