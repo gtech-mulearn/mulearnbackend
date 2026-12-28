@@ -3,6 +3,7 @@ import uuid, json
 from collections import defaultdict
 from django.conf import settings
 from django.core.mail import send_mail
+from django.db import transaction
 from django.db.models import Q
 from django.shortcuts import redirect
 from rest_framework.views import APIView
@@ -959,21 +960,30 @@ class CircleMeetAPI(APIView):
             return CustomResponse(
                 general_message="At least one task is required to create a meetup"
             ).get_failure_response()
+        # Unknown keys are rejected, so leave out "tasks"; it is validated below.
+        meet_data = {key: value for key, value in request.data.items() if key != "tasks"}
         serializer = CircleMeetSerializer(
-            data=request.data, context={"user_id": user, "circle_id": circle_id}
+            data=meet_data, context={"user_id": user, "circle_id": circle_id}
         )
-        if serializer.is_valid():
-            circle_meet_log = serializer.save()
-            task_serializer = CircleMeetTasksSerializer(
-                data=tasks, many=True, context={"meet_id": circle_meet_log.id}
-            )
-            if task_serializer.is_valid():
-                task_serializer.save()
-            return CustomResponse(
-                general_message=f"Meet scheduled at {circle_meet_log.meet_time}"
-            ).get_success_response()
+        if not serializer.is_valid():
+            return CustomResponse(message=serializer.errors).get_failure_response()
 
-        return CustomResponse(message=serializer.errors).get_failure_response()
+        meet_id = str(uuid.uuid4())
+        task_serializer = CircleMeetTasksSerializer(
+            data=tasks, many=True, context={"meet_id": meet_id}
+        )
+        if not task_serializer.is_valid():
+            # many=True gives a list of errors; CustomResponse needs a dict.
+            return CustomResponse(
+                message={"tasks": task_serializer.errors}
+            ).get_failure_response()
+
+        with transaction.atomic():
+            circle_meet_log = serializer.save(id=meet_id)
+            task_serializer.save()
+        return CustomResponse(
+            general_message=f"Meet scheduled at {circle_meet_log.meet_time}"
+        ).get_success_response()
 
     @extend_schema(
         tags=['Dashboard - Lc'],
