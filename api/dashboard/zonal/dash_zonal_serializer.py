@@ -45,7 +45,9 @@ class ZonalDetailsSerializer(serializers.ModelSerializer):
         if ranking is None:
             org_karma_dict = (
                 UserOrganizationLink.objects.filter(
-                    org__org_type=OrganizationType.COLLEGE.value)
+                    org__org_type=OrganizationType.COLLEGE.value,
+                    # Colleges without a district must not take up a rank.
+                    org__district__isnull=False)
                 .values("org__district__zone")
                 .annotate(total_karma=Sum("user__wallet_user__karma"))
             ).order_by("-total_karma", "org__created_at")
