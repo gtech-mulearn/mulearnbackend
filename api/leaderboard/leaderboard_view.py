@@ -303,6 +303,7 @@ class WadhwaniZonalLeaderboard(APIView):
         zone_leaderboard = (
             Organization.objects.filter(
                 org_type=OrganizationType.COLLEGE.value,
+                district__isnull=False,  # no district, no zone to rank
                 user_organization_link_org__user__user_role_link_user__role__title=RoleType.STUDENT.value,
                 user_organization_link_org__user__exist_in_guild=True,
                 user_organization_link_org__user__karma_activity_log_user__task__in=wadhwani_task_ids,

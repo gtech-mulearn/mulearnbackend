@@ -26,10 +26,10 @@ from utils.utils import DateTimeUtils
 
 class InstitutionSerializer(serializers.ModelSerializer):
     affiliation = serializers.ReadOnlyField(source="affiliation.title")
-    district = serializers.ReadOnlyField(source="district.name")
-    zone = serializers.ReadOnlyField(source="district.zone.name")
-    state = serializers.ReadOnlyField(source="district.zone.state.name")
-    country = serializers.ReadOnlyField(source="district.zone.state.country.name")
+    district = serializers.ReadOnlyField(source="district.name", allow_null=True)
+    zone = serializers.ReadOnlyField(source="district.zone.name", allow_null=True)
+    state = serializers.ReadOnlyField(source="district.zone.state.name", allow_null=True)
+    country = serializers.ReadOnlyField(source="district.zone.state.country.name", allow_null=True)
     # Read straight off the denormalised columns maintained by
     # mu_celery.org_aggregates_cron. Both keep their existing JSON keys - the
     # campus search page renders user_count as "N Members" and sorts on both -

@@ -7,7 +7,7 @@ from db.organization import Organization, EnablerCampusNote
 class EnablerCampusListSerializer(serializers.ModelSerializer):
     campus_code = serializers.ReadOnlyField(source="code")
     college_name = serializers.ReadOnlyField(source="title")
-    zone = serializers.ReadOnlyField(source="district.zone.name")
+    zone = serializers.ReadOnlyField(source="district.zone.name", allow_null=True)
 
     class Meta:
         model = Organization
