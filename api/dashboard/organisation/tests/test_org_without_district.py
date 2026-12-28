@@ -23,7 +23,7 @@ from api.dashboard.zonal.dash_zonal_serializer import ZonalDetailsSerializer
 from api.leaderboard.leaderboard_view import WadhwaniZonalLeaderboard
 from api.leaderboard.serializers import CampusDetailsSerializer as LeaderboardCampusSerializer
 from api.protected.organisation.serializer import InstitutesRetrivalSerializer, OrganisationSerializer
-from db.organization import Country, District, Organization, State, UserOrganizationLink, Zone
+from db.organization import Country, District, OrgAffiliation, Organization, State, UserOrganizationLink, Zone
 from db.task import KarmaActivityLog, TaskList, TaskType, Wallet
 from db.user import DynamicRole, Role, User, UserRoleLink
 from utils.tests.unmanaged_db import UnmanagedDbTestCase, bearer, make_user
@@ -105,6 +105,53 @@ class OrgWithoutDistrictTests(UnmanagedDbTestCase):
         self.org("B")
         for param, value in (("zone_id", "z1"), ("state_id", "kl"), ("country_id", "in")):
             self.assertEqual(self.codes(**{param: value}), (["A"], 1), param)
+
+    def edit(self, code, **data):
+        body = {"title": "Renamed", "code": code, "org_type": "Community", **data}
+        return self.client.put(
+            f"/api/v1/dashboard/organisation/institutes/edit/{code}/", body, format="json",
+            HTTP_AUTHORIZATION=bearer("admin", [RoleType.ADMIN.value]),
+        )
+
+    def test_edit_saves_without_a_district(self):
+        # Left out, null and "" (an empty form field) all mean no district.
+        for code, data in (("B1", {}), ("B2", {"district": None}), ("B3", {"district": ""})):
+            self.org(code)
+            response = self.edit(code, **data)
+            self.assertEqual(response.status_code, 200, (data, response.content))
+            org = Organization.objects.get(code=code)
+            self.assertEqual((org.title, org.district_id), ("Renamed", None), data)
+
+    def test_edit_can_add_a_district(self):
+        self.org("B")
+        self.assertEqual(self.edit("B", district="d1").status_code, 200)
+        self.assertEqual(Organization.objects.get(code="B").district_id, "d1")
+        self.org("C")
+        self.assertEqual(self.edit("C", district="nope").status_code, 400)
+
+    def test_edit_cannot_drop_an_existing_district(self):
+        self.org("A", district=self.district)
+        for data in ({}, {"district": None}, {"district": ""}):
+            self.assertEqual(self.edit("A", **data).status_code, 400, data)
+        org = Organization.objects.get(code="A")
+        self.assertEqual((org.title, org.district_id), ("Org A", "d1"))
+
+    def test_district_still_required_for_new_orgs_and_new_colleges(self):
+        response = self.client.post(
+            "/api/v1/dashboard/organisation/institutes/create/",
+            {"title": "New", "code": "N", "org_type": "Community"}, format="json",
+            HTTP_AUTHORIZATION=bearer("admin", [RoleType.ADMIN.value]),
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(Organization.objects.filter(code="N").exists())
+
+        affiliation = OrgAffiliation.objects.create(
+            id="af1", title="KTU", created_by=self.admin, updated_by=self.admin)
+        self.org("B")
+        response = self.edit("B", org_type="College", affiliation=affiliation.id)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("district", response.json()["message"])
+        self.assertEqual(Organization.objects.get(code="B").org_type, "Community")
 
     def test_info_prefill_and_csv_include_them(self):
         self.org("B")
