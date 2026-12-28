@@ -6,7 +6,7 @@ from drf_spectacular.utils import extend_schema, OpenApiResponse
 
 from utils.permission import CustomizePermission, JWTUtils, role_required
 from utils.response import CustomResponse
-from utils.types import RoleType, InternLeaveStatus
+from utils.types import RoleType, InternLeaveStatus, InternLeaveType
 from utils.utils import CommonUtils
 from db.intern import InternLeaveRequest
 
@@ -144,7 +144,7 @@ class InternLeaveBalanceAPI(APIView):
         user_id = JWTUtils.fetch_user_id(request)
         from django.db.models import Q, Sum
 
-        leave_types = ['SICK', 'CASUAL', 'WFH', 'EMERGENCY']
+        leave_types = [leave_type.value for leave_type in InternLeaveType]
         # One conditional aggregate instead of one SUM per leave type.
         totals = InternLeaveRequest.objects.filter(
             user_id=user_id,

@@ -2,7 +2,7 @@
 Intern karma: the only place that writes intern_karma_activity_log.
 
 Intern karma is logged in its own table (InternKarmaActivityLog), not in
-karma_activity_log, and is added to the normal wallet. Sources are a verified
+karma_activity_log, and is added to the normal wallet. Sources are an appraised
 intern task, a daily timesheet and an approved monthly review
 (InternKarmaSource). Callers run these inside their own transaction.atomic().
 """
@@ -38,7 +38,7 @@ def intern_hashtag_error(hashtag, team):
     return None
 
 
-def award_intern_karma(user_id, karma, source, hashtag, actor_id, reason, task=None, team_id=None):
+def award_intern_karma(user_id, karma, source, hashtag, actor_id, reason, task=None, team_id=None, monthly_review=None):
     """
     Log intern karma and add it to the wallet. A row is written even for 0
     karma (it shows in the intern's activity feed); the wallet and the
@@ -49,6 +49,7 @@ def award_intern_karma(user_id, karma, source, hashtag, actor_id, reason, task=N
         user_id=user_id,
         karma=karma,
         task=task,
+        monthly_review=monthly_review,
         hashtag=hashtag,
         source=source,
         team_id=team_id,
@@ -65,8 +66,50 @@ def award_intern_karma(user_id, karma, source, hashtag, actor_id, reason, task=N
     return log
 
 
+def _take_back(rows, actor_id, reason):
+    """
+    Delete the given log rows [(id, user_id, karma)], subtract each one's karma from
+    the wallet of the user on the row and notify them. Returns the karma taken back.
+    """
+    InternKarmaActivityLog.objects.filter(id__in=[row_id for row_id, _, _ in rows]).delete()
+    total = 0
+    for row_id, user_id, karma in rows:
+        if karma > 0:
+            change_wallet_karma(user_id, -karma, actor_id)
+            notify_karma_change(
+                _notification_types().KARMA_REMOVED, user_id, actor_id, reason, karma,
+                row_id, entity_type=INTERN_KARMA_ENTITY,
+            )
+            total += karma
+    return total
+
+
+def _rows(**filters):
+    """The matching log rows, read once so what is deleted is exactly what is taken back."""
+    return list(InternKarmaActivityLog.objects.filter(**filters).values_list('id', 'user_id', 'karma'))
+
+
+def revoke_task_appraisal_karma(task, actor_id):
+    """Take back the karma an Appraiser's approval gave for `task`. Returns the amount."""
+    return _take_back(
+        _rows(task_id=task.id, source=InternKarmaSource.TASK_APPRAISED.value), actor_id, task.title
+    )
+
+
+def revoke_monthly_review_karma(review, actor_id):
+    """
+    Take back what the approval of `review` gave. Reviews approved before the log
+    recorded its review gave 0 karma and have no matching row, so nothing is taken.
+    """
+    return _take_back(
+        _rows(monthly_review_id=review.id, source=InternKarmaSource.MONTHLY_REVIEW.value),
+        actor_id, "Monthly review approval reverted",
+    )
+
+
 def revoke_intern_task_karma(task, actor_id):
     """
+    For tasks verified in the old flow, where verifying gave the karma.
     Take back the karma given when task was verified: delete its log row(s),
     subtract from the wallet and notify. The karma comes off the wallet of the
     user on each log row, who may not be the task's current assignee if the
@@ -74,13 +117,7 @@ def revoke_intern_task_karma(task, actor_id):
     log table existed have their row in karma_activity_log instead; that row is
     found the old way and removed. Returns the karma taken back.
     """
-    # Read the rows once and delete exactly those, so the karma taken off the
-    # wallet always matches the rows removed.
-    rows = list(
-        InternKarmaActivityLog.objects.filter(
-            task_id=task.id, source=InternKarmaSource.TASK_VERIFIED.value
-        ).values_list('id', 'user_id', 'karma')
-    )
+    rows = _rows(task_id=task.id, source=InternKarmaSource.TASK_VERIFIED.value)
     if not rows:
         karma, log_id = _revoke_legacy_log(task)
         if karma > 0:
@@ -91,17 +128,7 @@ def revoke_intern_task_karma(task, actor_id):
             )
         return karma
 
-    InternKarmaActivityLog.objects.filter(id__in=[row_id for row_id, _, _ in rows]).delete()
-    total = 0
-    for row_id, user_id, karma in rows:
-        if karma > 0:
-            change_wallet_karma(user_id, -karma, actor_id)
-            notify_karma_change(
-                _notification_types().KARMA_REMOVED, user_id, actor_id, task.title, karma,
-                row_id, entity_type=INTERN_KARMA_ENTITY,
-            )
-            total += karma
-    return total
+    return _take_back(rows, actor_id, task.title)
 
 
 def _revoke_legacy_log(task):

@@ -4,6 +4,8 @@ from datetime import timedelta
 
 from db.intern import InternDailyTimesheet, InternTask
 from utils.intern_permissions import team_ref, user_ref
+from utils.intern_task_karma import leave_spans
+from utils.intern_task_state import TaskStateError, apply_timesheet_statuses, timesheet_entry_error
 from utils.types import InternTaskStatus
 from utils.utils import DateTimeUtils
 
@@ -30,6 +32,13 @@ class TaskUpdateEntrySerializer(serializers.Serializer):
         choices=[s.value for s in InternTaskStatus]
     )
     remark = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+
+
+def _check_task_status(task, status, spans):
+    """Raises a validation error if a timesheet can't set `task` to `status`."""
+    error = timesheet_entry_error(task, status, spans)
+    if error:
+        raise serializers.ValidationError({"task": error})
 
 
 class InternTimesheetSerializer(serializers.ModelSerializer):
@@ -93,6 +102,7 @@ class InternTimesheetSerializer(serializers.ModelSerializer):
         intern_tasks = {
             str(t.id): t for t in InternTask.objects.filter(id__in=task_ids, assigned_to_id=user_id)
         }
+        spans = leave_spans([user_id]) if intern_tasks else {}
 
         seen_task_ids = set()
         for entry in task_entries:
@@ -113,17 +123,8 @@ class InternTimesheetSerializer(serializers.ModelSerializer):
                     {"task": f"Task '{task_id}' is not assigned to you or does not exist."}
                 )
 
-            # Cannot modify verified task
-            if intern_task.is_verified:
-                raise serializers.ValidationError(
-                    {"task": f"Task '{intern_task.title}' is already verified and cannot be modified."}
-                )
-
-            # COMPLETED requires output_link to already be set
-            if status == InternTaskStatus.COMPLETED.value and not intern_task.output_link:
-                raise serializers.ValidationError(
-                    {"task": f"Task '{intern_task.title}' requires an output_link before marking COMPLETED. Use the task submit endpoint first."}
-                )
+            # Not verified; submitting needs a link and, past the deadline, the Tasks page.
+            _check_task_status(intern_task, status, spans)
 
             # Enrich entry with title for the snapshot
             entry['title'] = intern_task.title
@@ -136,11 +137,11 @@ class InternTimesheetSerializer(serializers.ModelSerializer):
         validated_data.pop('edit_reason', None)  # not stored on submit
 
         with transaction.atomic():
-            # Update InternTask.status for each entry
-            for entry in task_entries:
-                task_id = entry.get('task_id')
-                new_status = entry.get('status')
-                InternTask.objects.filter(id=task_id, assigned_to_id=user_id).update(status=new_status)
+            # Update InternTask.status for each entry (submitted tasks keep theirs)
+            try:
+                apply_timesheet_statuses(user_id, {str(e['task_id']): e['status'] for e in task_entries})
+            except TaskStateError as error:
+                raise serializers.ValidationError({"task": str(error)})
 
             # Store clean snapshot (task_id, title, status, remark)
             snapshot = [
@@ -256,7 +257,8 @@ class InternTimesheetEditSerializer(serializers.ModelSerializer):
             intern_tasks = {
                 str(t.id): t for t in InternTask.objects.filter(id__in=task_ids, assigned_to_id=user_id)
             }
-            
+            spans = leave_spans([user_id]) if intern_tasks else {}
+
             seen_task_ids = set()
             for entry in task_entries:
                 task_id = entry.get('task_id')
@@ -274,15 +276,7 @@ class InternTimesheetEditSerializer(serializers.ModelSerializer):
                         {"task": f"Task '{task_id}' is not assigned to you or does not exist."}
                     )
 
-                if intern_task.is_verified:
-                    raise serializers.ValidationError(
-                        {"task": f"Task '{intern_task.title}' is already verified and cannot be modified."}
-                    )
-
-                if status == InternTaskStatus.COMPLETED.value and not intern_task.output_link:
-                    raise serializers.ValidationError(
-                        {"task": f"Task '{intern_task.title}' requires an output_link before marking COMPLETED. Use the task submit endpoint first."}
-                    )
+                _check_task_status(intern_task, status, spans)
 
                 # Enrich entry with title for the snapshot
                 entry['title'] = intern_task.title
