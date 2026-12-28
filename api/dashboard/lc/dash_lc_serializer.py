@@ -904,7 +904,8 @@ class CircleMeetSerializer(CircleMeetTimeFieldsMixin, serializers.ModelSerialize
     is_verified = serializers.BooleanField(default=False, read_only=True)
 
     def create(self, validated_data):
-        validated_data["id"] = uuid.uuid4()
+        # Keep an id passed to save(): the meet's tasks are linked to it.
+        validated_data.setdefault("id", uuid.uuid4())
         validated_data["circle_id"] = self.context.get("circle_id")
         validated_data["created_by"] = self.context.get("user_id")
         validated_data["updated_by"] = self.context.get("user_id")
