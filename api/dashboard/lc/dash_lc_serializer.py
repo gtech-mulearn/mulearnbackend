@@ -815,7 +815,7 @@ class CircleMeetTasksSerializer(serializers.ModelSerializer):
     title = serializers.CharField(required=True)
     description = serializers.CharField(required=False, allow_null=True)
     task = serializers.PrimaryKeyRelatedField(
-        queryset=TaskList.objects.all(), required=False, allow_null=True
+        queryset=TaskList.objects.filter(is_deleted=False), required=False, allow_null=True
     )
     is_completed = serializers.SerializerMethodField()
 
