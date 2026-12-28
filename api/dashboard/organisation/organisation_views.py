@@ -216,7 +216,9 @@ class InstitutionAPI(APIView):
         org_queryset = (
             organisations
             .select_related("affiliation", "district__zone__state__country")
-            .order_by("-cached_total_karma")  # Sort by highest karma
+            # Highest karma first. Many organisations tie (often on 0), so pk
+            # keeps the order stable; without it pages can repeat or skip rows.
+            .order_by("-cached_total_karma", "-pk")
         )
 
         paginated_queryset = CommonUtils.get_paginated_queryset(

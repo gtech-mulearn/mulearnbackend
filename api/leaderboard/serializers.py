@@ -15,7 +15,7 @@ from utils.utils import DateTimeUtils
 class CampusDetailsSerializer(serializers.ModelSerializer):
     college_name = serializers.ReadOnlyField(source="org.title")
     campus_code = serializers.ReadOnlyField(source="org.code")
-    campus_zone = serializers.ReadOnlyField(source="org.district.zone.name")
+    campus_zone = serializers.ReadOnlyField(source="org.district.zone.name", allow_null=True)
     campus_lead = serializers.ReadOnlyField(source="user.full_name")
     total_karma = serializers.SerializerMethodField()
     total_members = serializers.SerializerMethodField()
