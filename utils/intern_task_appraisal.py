@@ -35,7 +35,11 @@ FLAG_LEAD_RATING = "LEAD_RATING_NOT_GOOD"
 
 
 class AppraisalError(Exception):
-    pass
+    """The task can't be appraised as asked."""
+
+
+class AppraisalForbidden(AppraisalError):
+    """This person may not appraise this task."""
 
 
 def appraiser_ids():
@@ -83,7 +87,7 @@ def _pending(task_id, user_id):
     task = _locked(task_id, PENDING, "This task isn't waiting for appraisal.")
     blocked = blocked_reason(task, user_id)
     if blocked:
-        raise AppraisalError(blocked)
+        raise AppraisalForbidden(blocked)
     return task
 
 
@@ -119,6 +123,12 @@ def approve(task_id, actor_id, rating, complexity=None, late_reason_status=None,
         if not decision:
             # E.g. the leave that covered the delay was cancelled after the Lead verified.
             raise AppraisalError("This task is late. Mark the reason for the delay as accepted or not accepted.")
+        # Same rule as for the Lead. Tasks from before the questionnaire had no field for a reason.
+        if (
+            decision == InternLateReasonStatus.ACCEPTED.value
+            and not task.late_reason and task.questionnaire_version
+        ):
+            raise AppraisalError("The intern gave no reason for the delay, so there is nothing to accept.")
 
     adjusted = (
         complexity != task.complexity

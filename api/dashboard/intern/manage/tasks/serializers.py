@@ -6,7 +6,7 @@ from utils.intern_permissions import (
     caller_team_id, current_membership, is_admin, team_ref, user_ref, working_membership_error,
 )
 from utils.intern_task_complexity import LEVELS, ComplexityError, evaluate
-from utils.intern_task_state import SUBMITTED_STATUSES, is_locked, is_submitted
+from utils.intern_task_state import SUBMITTED_STATUSES, is_locked, is_submitted, recorded_submission_time
 from utils.types import InternTaskStatus
 from utils.utils import DateTimeUtils
 from api.dashboard.intern.tasks.karma_fields import KARMA_FIELDS, TaskKarmaFields
@@ -294,6 +294,9 @@ class ManageInternTaskSerializer(TaskKarmaFields, serializers.ModelSerializer):
             # on each intern karma log row), or removes the old
             # karma_activity_log row for tasks verified before that table.
             revoke_intern_task_karma(instance, user_id)
+            # Lateness counts from the first submission, which the old flow only logged.
+            if not instance.submitted_at and instance.status in SUBMITTED_STATUSES and not self._reassigning(validated_data):
+                validated_data['submitted_at'] = recorded_submission_time(instance)
             validated_data['is_verified'] = False
             validated_data['verified_by_id'] = None
             validated_data['karma_awarded'] = 0

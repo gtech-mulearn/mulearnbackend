@@ -5,13 +5,13 @@ from drf_spectacular.utils import extend_schema, OpenApiParameter, OpenApiRespon
 from utils.intern_permissions import by_current_members, include_former, is_admin, scope_records
 from utils.intern_task_complexity import questionnaire
 from utils.intern_task_karma import task_days_late
-from utils.intern_task_state import is_submitted
+from utils.intern_task_state import fill_submitted_at, is_submitted
 from utils.permission import CustomizePermission, JWTUtils, role_required
 from utils.response import CustomResponse
 from utils.types import (
     InternLateReasonStatus, InternTaskAppraisalStatus, InternTaskRating, InternTaskStatus, RoleType,
 )
-from utils.utils import CommonUtils, DateTimeUtils
+from utils.utils import CommonUtils
 from db.intern import InternTask, InternTaskAppraisal
 from api.dashboard.intern.tasks.karma_fields import task_context
 from .serializers import REVIEW_FIELDS, ManageInternTaskSerializer
@@ -29,6 +29,10 @@ def scoped_tasks(request):
 
 def _bad(message):
     return CustomResponse(general_message=message).get_failure_response()
+
+
+def _forbidden(message):
+    return CustomResponse(general_message=message).get_unauthorized_response()
 
 
 def read_note(data, field, required=None, max_length=NOTE_MAX_LENGTH):
@@ -317,15 +321,13 @@ class ManageInternTaskVerifyAPI(APIView):
                 return _bad("Task not found.")
             own = own_task_error(task, admin_id)
             if own:
-                return _bad(own)
+                return _forbidden(own)
             if task.is_verified:
                 return _bad("Task is already verified.")
             if not is_submitted(task):
                 return _bad("The intern hasn't submitted this task yet.")
 
-            if not task.submitted_at:
-                # Verified and then revoked in the old flow, which didn't record it.
-                task.submitted_at = DateTimeUtils.get_current_utc_time()
+            fill_submitted_at(task)
             late = task_days_late(task) > 0
             if not late:
                 decision = None
@@ -391,12 +393,13 @@ class ManageInternTaskSendBackAPI(APIView):
                 return _bad("Task not found.")
             own = own_task_error(task, user_id)
             if own:
-                return _bad(own)
+                return _forbidden(own)
             if task.is_verified:
                 return _bad("Task is already verified, so it can't be sent back.")
             if not is_submitted(task):
                 return _bad("Only a submitted task can be sent back.")
 
+            fill_submitted_at(task)
             old_status = task.status
             task.status = InternTaskStatus.IN_PROGRESS.value
             task.remark = note

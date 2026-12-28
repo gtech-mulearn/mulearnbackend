@@ -8,7 +8,7 @@ from db.intern import InternTask, InternTaskAppraisal
 from db.user import User
 from utils.intern_permissions import user_ref
 from utils.intern_task_appraisal import (
-    GOOD, PENDING, REASON_MAX_LENGTH, AppraisalError, approve, complexity_change, return_to_lead, revert,
+    GOOD, PENDING, REASON_MAX_LENGTH, AppraisalError, AppraisalForbidden, approve, complexity_change, return_to_lead, revert,
 )
 from utils.intern_task_complexity import LEVELS
 from utils.intern_task_karma import overdue_before
@@ -28,6 +28,14 @@ PERIOD_PARAMS = (("year", 2000, 2100), ("month", 1, 12), ("week", 1, 5))
 
 def _bad(message):
     return CustomResponse(general_message=message).get_failure_response()
+
+
+def _refused(error):
+    """403 when this person may not appraise the task, 400 for anything else."""
+    response = CustomResponse(general_message=str(error))
+    if isinstance(error, AppraisalForbidden):
+        return response.get_unauthorized_response()
+    return response.get_failure_response()
 
 
 def _choice(data, field, allowed, required=False):
@@ -154,7 +162,7 @@ class InternAppraisalApproveAPI(APIView):
                     late_reason_status=decision, reason=reason,
                 )
         except AppraisalError as error:
-            return _bad(str(error))
+            return _refused(error)
         return CustomResponse(
             general_message=f"Task appraised. {row.karma} karma credited.",
             response={
@@ -184,7 +192,7 @@ class InternAppraisalReturnAPI(APIView):
             with transaction.atomic():
                 return_to_lead(task_id, JWTUtils.fetch_user_id(request), note)
         except AppraisalError as error:
-            return _bad(str(error))
+            return _refused(error)
         return CustomResponse(general_message="Task returned to the Lead.").get_success_response()
 
 
@@ -245,7 +253,7 @@ class InternAppraisalRevertAPI(APIView):
             with transaction.atomic():
                 taken = revert(task_id, JWTUtils.fetch_user_id(request), reason)
         except AppraisalError as error:
-            return _bad(str(error))
+            return _refused(error)
         return CustomResponse(
             general_message=f"Appraisal reverted. {taken} karma taken back.", response={"karma_removed": taken}
         ).get_success_response()

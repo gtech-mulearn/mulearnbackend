@@ -8,10 +8,12 @@ and the proof link can't be skipped by using another form.
 A task is "submitted" when its status is COMPLETED or WAITING_FOR_REVIEW. From
 then on only the Lead can move it: verify it or send it back.
 """
+import datetime
 from urllib.parse import urlsplit
 
 from db.intern import InternTask
-from utils.intern_task_karma import leave_spans, task_days_late
+from db.mentor import SystemActionLog
+from utils.intern_task_karma import ist_midnight, leave_spans, task_days_late
 from utils.types import InternTaskStatus
 from utils.utils import DateTimeUtils
 
@@ -35,6 +37,36 @@ def is_locked(task):
     can't change the deadline, the complexity or what "done" means any more.
     """
     return bool(task.submitted_at) or task.is_verified or task.status in SUBMITTED_STATUSES
+
+
+def recorded_submission_time(task):
+    """
+    When a task from before submitted_at was handed in: the assignee's first logged
+    submission. If none was logged (timesheets didn't), its last change, but never
+    after the deadline: nothing shows it was late, and the time a Lead takes to
+    review must not count against the intern.
+    """
+    logged = SystemActionLog.objects.filter(
+        entity_name="intern_task", entity_id=task.id, actor_user_id=task.assigned_to_id,
+        new_data__status__in=SUBMITTED_STATUSES,
+    ).order_by("created_at").values_list("created_at", flat=True).first()
+    if logged:
+        return logged
+    if not task.deadline:
+        return task.updated_at
+    deadline_ends = ist_midnight(task.deadline + datetime.timedelta(days=1)) - datetime.timedelta(seconds=1)
+    return min(task.updated_at, deadline_ends)
+
+
+def fill_submitted_at(task):
+    """
+    Sets submitted_at on a task that is submitted but has none, without saving.
+    Returns True if it was set. Every step that needs the time calls this first.
+    """
+    if task.submitted_at or not is_submitted(task):
+        return False
+    task.submitted_at = recorded_submission_time(task)
+    return True
 
 
 def link_error(link):
@@ -66,7 +98,7 @@ def apply_intern_status(task, status=None, output_link=None, late_reason=None):
             "This task is already submitted. Your Lead has to send it back before you can work on it again."
         )
 
-    fields = []
+    fields = ["submitted_at"] if fill_submitted_at(task) else []
     if output_link is not None:
         # An empty link is only fine while the task isn't submitted.
         if output_link != "" or submitting or is_submitted(task):

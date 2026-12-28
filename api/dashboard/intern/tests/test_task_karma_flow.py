@@ -60,6 +60,12 @@ class FlowCase(UnmanagedDbTestCase):
         self.assertEqual(response.status_code == 200, ok, (response.status_code, body))
         return body["response"] if ok else str(body)
 
+    def forbidden(self, who, path, data, says):
+        """Refused because of who is asking, so 403 and not 400."""
+        response = APIClient(HTTP_AUTHORIZATION=bearer(who, self.roles[who])).post(path, data, format="json")
+        self.assertEqual(response.status_code, 403, response.json())
+        self.assertIn(says, str(response.json()))
+
     def refused(self, who, method, path, data=None, says=""):
         text = self.call(who, method, path, data, ok=False)
         self.assertIn(says, text)
@@ -349,8 +355,8 @@ class LeadReviews(FlowCase):
         UserRoleLink.objects.create(user_id="meera", role=Role.objects.get(title=ADMIN), verified=True, created_by_id="admin")
         own = self.create(assigned_to="meera", who="admin")
         self.submit(own, who="meera")
-        self.assertIn("own task", self.verify(own, ok=False))
-        self.refused("meera", "post", f"{MANAGE}tasks/{own}/send-back/", {"note": "x"}, "own task")
+        self.forbidden("meera", f"{MANAGE}tasks/{own}/verify/", {}, "own task")
+        self.forbidden("meera", f"{MANAGE}tasks/{own}/send-back/", {"note": "x"}, "own task")
 
     def test_old_late_task_without_a_reason(self):
         task_id = self.create(late=5)
@@ -361,6 +367,56 @@ class LeadReviews(FlowCase):
         # A task from the new flow has no reason only if leave was cancelled later: nothing to accept.
         InternTask.objects.filter(id=task_id).update(is_verified=False, appraisal_status=None, questionnaire_version=1)
         self.verify(task_id, ok=False, late_reason_status="ACCEPTED")
+
+
+class SubmittedBeforeTheUpgrade(FlowCase):
+    """Tasks handed in before submitted_at existed: the review delay isn't the intern's."""
+
+    def old_submission(self, logged=None, status="COMPLETED", **fields):
+        """Deadline 10 days ago, last changed by the Lead today, submission time not on the task."""
+        task_id = self.create(late=10)
+        SystemActionLog.objects.all().delete()
+        InternTask.objects.filter(id=task_id).update(
+            status=status, output_link=LINK, questionnaire_version=None, submitted_at=None, **fields)
+        if logged is not None:
+            for days_after, new_status in ((-3, "IN_PROGRESS"), (logged, status), (logged + 4, status)):
+                log = SystemActionLog.objects.create(
+                    action_type="INTERN_TASK_UPDATE", actor_user_id="arjun", entity_name="intern_task",
+                    entity_id=task_id, new_data={"status": new_status})
+                SystemActionLog.objects.filter(id=log.id).update(
+                    created_at=DateTimeUtils.get_current_utc_time() - timedelta(days=10 - days_after))
+        return task_id
+
+    def days(self, task_id):
+        return self.call("meera", "get", f"{MANAGE}tasks/{task_id}/")["days_late"]
+
+    def test_verify_uses_the_logged_submission(self):
+        on_time, late = self.old_submission(logged=0), self.old_submission(logged=2)
+        for task_id, days in ((on_time, 0), (late, 2)):
+            self.verify(task_id)
+            self.assertEqual(self.days(task_id), days)
+
+    def test_without_a_log_it_is_not_late(self):
+        task_id = self.old_submission()
+        self.verify(task_id)
+        task = self.row(task_id)
+        self.assertEqual(ist_date(task.submitted_at), task.deadline)
+        self.assertEqual(self.approve(task_id, complexity="HIGH")["karma"], 150)
+
+    def test_send_back_and_a_new_link_keep_the_first_submission(self):
+        task_id = self.old_submission(logged=0)
+        self.submit(task_id, output_link=LINK + "2")
+        self.assertEqual(self.days(task_id), 0)
+        other = self.old_submission(logged=0, status="WAITING_FOR_REVIEW")
+        self.call("meera", "post", f"{MANAGE}tasks/{other}/send-back/", {"note": "x"})
+        self.submit(other)
+        self.assertEqual(self.days(other), 0)
+
+    def test_unverifying_an_old_task_keeps_the_first_submission(self):
+        task_id = self.old_submission(logged=0, is_verified=True, verified_by_id="meera")
+        self.call("meera", "patch", f"{MANAGE}tasks/{task_id}/", {"status": "IN_PROGRESS"})
+        self.submit(task_id)
+        self.assertEqual(self.days(task_id), 0)
 
 
 class Appraisal(FlowCase):
@@ -379,10 +435,10 @@ class Appraisal(FlowCase):
         task_id = self.create()
         self.submit(task_id)
         self.verify(task_id, who="both")
-        self.assertIn("another Appraiser", self.approve(task_id, who="both", ok=False))
-        self.refused("both", "post", f"{MANAGE}appraisal/{task_id}/return/", {"note": "x"}, "another Appraiser")
+        self.forbidden("both", f"{MANAGE}appraisal/{task_id}/approve/", {"rating": "GOOD"}, "another Appraiser")
+        self.forbidden("both", f"{MANAGE}appraisal/{task_id}/return/", {"note": "x"}, "another Appraiser")
         InternTask.objects.filter(id=task_id).update(assigned_to_id="anu")
-        self.assertIn("own task", self.approve(task_id, ok=False))
+        self.forbidden("anu", f"{MANAGE}appraisal/{task_id}/approve/", {"rating": "GOOD"}, "own task")
 
     def test_only_once(self):
         task_id = self.verified()
@@ -423,6 +479,8 @@ class Appraisal(FlowCase):
         task_id = self.verified()
         InternTask.objects.filter(id=task_id).update(deadline=self.today - timedelta(days=1))
         self.assertIn("accepted or not", self.approve(task_id, ok=False))
+        # Without a reason from the intern the cut can't be waived, as for the Lead.
+        self.assertIn("nothing to accept", self.approve(task_id, ok=False, late_reason_status="ACCEPTED"))
         self.assertEqual(self.approve(task_id, late_reason_status="NOT_ACCEPTED")["karma"], 135)
 
     def test_task_without_a_questionnaire_needs_a_complexity(self):
@@ -519,6 +577,14 @@ class MonthlyReview(FlowCase):
 
 
 class Crons(FlowCase):
+    def test_the_worker_knows_every_intern_job(self):
+        from django.conf import settings
+        from mulearnbackend.celery import app
+        jobs = {job["task"] for job in settings.CELERY_BEAT_SCHEDULE.values() if "intern_cron" in job["task"]}
+        self.assertEqual(len(jobs), 5)
+        self.assertIn("mu_celery.intern_cron", app.conf.include)
+        self.assertLessEqual(jobs, set(app.tasks))
+
     def test_submitted_tasks_never_become_overdue(self):
         waiting, sent_back, plain = self.create(), self.create(), self.create()
         for task_id in (waiting, sent_back):
