@@ -237,6 +237,8 @@ class SystemActionLog(models.Model):
         IG_CONTENT_UPDATE = 'IG_CONTENT_UPDATE', 'IG Content Update'
         OPPORTUNITY_POST = 'OPPORTUNITY_POST', 'Opportunity Post'
         INTERN_TASK_UPDATE = 'INTERN_TASK_UPDATE', 'Intern Task Update'
+        INTERN_TASK_APPRAISE = 'INTERN_TASK_APPRAISE', 'Intern Task Appraise'
+        INTERN_TASK_APPRAISE_REVERT = 'INTERN_TASK_APPRAISE_REVERT', 'Intern Task Appraise Revert'
         INTERN_LEAVE_REQUEST = 'INTERN_LEAVE_REQUEST', 'Intern Leave Request'
         INTERN_LEAVE_REVIEW = 'INTERN_LEAVE_REVIEW', 'Intern Leave Review'
         INTERN_TIMESHEET_EDIT = 'INTERN_TIMESHEET_EDIT', 'Intern Timesheet Edit'
@@ -271,7 +273,8 @@ class SystemActionLog(models.Model):
         CVP_TASK_MANAGE = 'CVP_TASK_MANAGE', 'CVP Task Manage'
 
     id = models.CharField(primary_key=True, max_length=36, default=uuid.uuid4)
-    action_type = models.CharField(max_length=25, choices=ActionType.choices)
+    # The column is an ENUM; max_length only has to fit the longest value.
+    action_type = models.CharField(max_length=30, choices=ActionType.choices)
     actor_user = models.ForeignKey(
         User, on_delete=models.CASCADE,
         db_column='actor_user_id', related_name='system_actions_as_actor'

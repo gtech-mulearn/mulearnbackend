@@ -419,6 +419,26 @@ TEMPLATES: dict[tuple, dict] = {
     ("CAMPUS_SUBMISSION_REVOKED", "IN_APP"): {
         "title": "Approval revoked",
         "body":  "The approval of \"{title}\" was revoked and {points} points were removed: {note}",
+    # ── INTERN_TASK_ADJUSTED ──────────────────────────────────────────────────
+    # Who gets it: whoever verified the task. Context keys: task_title, note
+    ("INTERN_TASK_ADJUSTED", "IN_APP"): {
+        "title": "An Appraiser adjusted your review",
+        "body":  "'{task_title}' was approved with changes: {note}",
+    },
+
+    # ── INTERN_TASK_RETURNED ──────────────────────────────────────────────────
+    # Who gets it: whoever verified the task, else the team's Leads
+    # Context keys: task_title, note
+    ("INTERN_TASK_RETURNED", "IN_APP"): {
+        "title": "A task was returned to you",
+        "body":  "'{task_title}' needs another look before it can be appraised: {note}",
+    },
+
+    # ── INTERN_APPRAISAL_OVERDUE ──────────────────────────────────────────────
+    # Who gets it: every Appraiser, daily while tasks are overdue. Context keys: tasks
+    ("INTERN_APPRAISAL_OVERDUE", "IN_APP"): {
+        "title": "Intern tasks waiting for appraisal",
+        "body":  "{tasks} past the appraisal date. Interns get their karma only after you appraise.",
     },
 
     # ── PUSH copy (activity pushes) ───────────────────────────────────────────

@@ -92,7 +92,11 @@ class Organization(models.Model):
     code = models.CharField(unique=True, max_length=12)
     org_type = models.CharField(max_length=25)
     affiliation = models.ForeignKey(OrgAffiliation, on_delete=models.CASCADE, blank=True, null=True, related_name='organization_affiliation')
-    district = models.ForeignKey(District, on_delete=models.CASCADE, related_name='organization_district')
+    # Nullable, like the column: many communities and companies have no district.
+    # Without null=True Django INNER JOINs district, which silently drops those
+    # rows from every query that reads it.
+    district = models.ForeignKey(District, on_delete=models.CASCADE, blank=True, null=True,
+                                 related_name='organization_district')
     updated_by = models.ForeignKey(User, on_delete=models.SET(settings.SYSTEM_ADMIN_ID), db_column='updated_by',
                                    related_name='organization_updated_by')
     updated_at = models.DateTimeField(auto_now=True)

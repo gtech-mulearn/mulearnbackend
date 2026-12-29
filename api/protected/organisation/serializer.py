@@ -46,7 +46,7 @@ class OrganisationSerializer(serializers.ModelSerializer):
 
 
 class InstitutesRetrivalSerializer(serializers.ModelSerializer):
-    district = serializers.CharField(source='district.name')
+    district = serializers.CharField(source='district.name', allow_null=True)
 
     class Meta:
         model = Organization

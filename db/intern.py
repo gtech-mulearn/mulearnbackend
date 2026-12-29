@@ -119,7 +119,31 @@ class InternTask(models.Model):
     deadline = models.DateField()
     iso_week = models.IntegerField()
     is_archived = models.BooleanField(default=False)
+    # The karma credited for this task: set when an Appraiser approves it.
     karma_awarded = models.IntegerField(default=0)
+    # First submission. Kept when the task is sent back and submitted again;
+    # cleared only when the task is given to someone else.
+    submitted_at = models.DateTimeField(null=True, blank=True)
+    # The deadline before the Lead first moved it (NULL if it never moved).
+    original_deadline = models.DateField(null=True, blank=True)
+    # "What does done look like?"
+    acceptance_criteria = models.TextField(null=True, blank=True)
+    # Complexity questionnaire (utils/intern_task_complexity.py). All NULL on
+    # tasks from before it. `complexity` is the level the Lead chose.
+    complexity_answers = models.JSONField(null=True, blank=True)
+    complexity_score = models.SmallIntegerField(null=True, blank=True)
+    suggested_complexity = models.CharField(max_length=10, null=True, blank=True)
+    complexity_override_reason = models.CharField(max_length=500, null=True, blank=True)
+    questionnaire_version = models.SmallIntegerField(null=True, blank=True)
+    late_reason = models.TextField(null=True, blank=True)
+    # InternLateReasonStatus, decided by the Lead when verifying a late task.
+    late_reason_status = models.CharField(max_length=15, null=True, blank=True)
+    # InternTaskRating and a note for the Appraiser, both optional.
+    lead_suggested_rating = models.CharField(max_length=20, null=True, blank=True)
+    lead_comment = models.TextField(null=True, blank=True)
+    # InternTaskAppraisalStatus, and the Appraiser's note when they return it.
+    appraisal_status = models.CharField(max_length=15, null=True, blank=True)
+    appraisal_note = models.TextField(null=True, blank=True)
     output_link = models.URLField(max_length=500, null=True, blank=True)
     remark = models.TextField(null=True, blank=True)
     is_verified = models.BooleanField(default=False)
@@ -132,6 +156,65 @@ class InternTask(models.Model):
     class Meta:
         managed = False
         db_table = 'intern_task'
+
+
+class InternTaskAppraisal(models.Model):
+    """
+    One row per appraisal of a task: what the Appraiser decided and how the karma
+    was worked out, frozen at that moment. An Admin's revert marks the row REVERTED
+    (it is kept as history) and the next appraisal adds a new row, so a task has at
+    most one APPROVED row. period_* is the week of the task's first submission.
+    """
+    id = models.CharField(primary_key=True, max_length=36, default=uuid.uuid4)
+    task = models.ForeignKey(
+        InternTask, on_delete=models.CASCADE, related_name='appraisals', db_column='task_id'
+    )
+    user = models.ForeignKey(
+        User, on_delete=models.CASCADE, related_name='intern_task_appraisals', db_column='user_id'
+    )
+    team = models.ForeignKey(
+        InternTeam, on_delete=models.PROTECT, null=True, blank=True,
+        related_name='task_appraisals', db_column='team_id'
+    )
+    # Who verified the task (the Lead or an Admin), for the Lead accuracy report.
+    lead = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='intern_task_appraisals_as_lead', db_column='lead_id'
+    )
+    period_year = models.SmallIntegerField()
+    period_month = models.SmallIntegerField()
+    period_week = models.SmallIntegerField()
+    lead_complexity = models.CharField(max_length=10)
+    complexity = models.CharField(max_length=10)
+    rating = models.CharField(max_length=20)
+    days_late = models.SmallIntegerField(default=0)
+    late_cut = models.SmallIntegerField(default=0)  # percent
+    late_reason_status = models.CharField(max_length=15, null=True, blank=True)
+    karma = models.IntegerField()
+    is_adjusted = models.BooleanField(default=False)
+    adjustment_reason = models.CharField(max_length=500, null=True, blank=True)
+    status = models.CharField(max_length=15, default='APPROVED')
+    # The karma log row; NULL again once the appraisal is reverted.
+    karma_log = models.ForeignKey(
+        'InternKarmaActivityLog', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='appraisals', db_column='karma_log_id'
+    )
+    appraised_by = models.ForeignKey(
+        User, on_delete=models.SET(settings.SYSTEM_ADMIN_ID),
+        related_name='intern_tasks_appraised', db_column='appraised_by'
+    )
+    reverted_by = models.ForeignKey(
+        User, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='intern_appraisals_reverted', db_column='reverted_by'
+    )
+    reverted_at = models.DateTimeField(null=True, blank=True)
+    revert_reason = models.CharField(max_length=500, null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        managed = False
+        db_table = 'intern_task_appraisal'
 
 
 class InternDailyTimesheet(models.Model):
@@ -344,7 +427,7 @@ class InternHistory(models.Model):
 class InternKarmaActivityLog(models.Model):
     """
     Intern karma log, kept apart from karma_activity_log. One row per award:
-    a verified task (task + its hashtag), a daily timesheet or an approved
+    an appraised task (task + its hashtag), a daily timesheet or an approved
     monthly review (no task; hashtag is the fixed #intern-daily-log /
     #intern-monthly-review). The karma itself is added to the normal wallet;
     this table only records where it came from. source is InternKarmaSource.
@@ -358,6 +441,12 @@ class InternKarmaActivityLog(models.Model):
         InternTask, on_delete=models.SET_NULL, null=True, blank=True,
         related_name='karma_logs', db_column='task_id'
     )
+    # The review a MONTHLY_REVIEW row is for, so a revert removes exactly that row.
+    # NULL on every other row, and on reviews approved before this column.
+    monthly_review = models.ForeignKey(
+        InternMonthlyReview, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='karma_logs', db_column='monthly_review_id'
+    )
     hashtag = models.CharField(max_length=75)
     source = models.CharField(max_length=20)
     # The team the karma was earned in.
@@ -365,7 +454,8 @@ class InternKarmaActivityLog(models.Model):
         InternTeam, on_delete=models.PROTECT, null=True, blank=True,
         related_name='karma_logs', db_column='team_id'
     )
-    # Who gave it: the Lead/Admin who verified or approved, or the intern for a daily log.
+    # Who gave it: the Appraiser of a task, the Lead/Admin who approved a review, or
+    # the intern for a daily log.
     awarded_by = models.ForeignKey(
         User, on_delete=models.SET_NULL, null=True, blank=True,
         related_name='intern_karma_awarded', db_column='awarded_by'

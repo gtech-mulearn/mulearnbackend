@@ -407,6 +407,11 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'mu_celery.intern_cron.intern_task_deadline_cron',
         'schedule': crontab(hour=0, minute=10),
     },
+    # 03:30 UTC = 09:00 IST: reminds Appraisers of tasks past the appraisal target.
+    'intern-appraisal-overdue-cron': {
+        'task': 'mu_celery.intern_cron.intern_appraisal_overdue_cron',
+        'schedule': crontab(hour=3, minute=30),
+    },
     # 18:35 UTC = 00:05 IST the next day, so it fires at the start of the IST
     # day the monthly review window opens / closes.
     'intern-monthly-review-window-cron': {

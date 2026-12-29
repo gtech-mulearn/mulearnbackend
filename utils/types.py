@@ -278,13 +278,16 @@ class SocialPlatformType(Enum):
 class InternHashtag(Enum):
     DAILY_LOG_KARMA = 0
     DAILY_LOG_HASHTAG = "#intern-daily-log"
-    MONTHLY_REVIEW_KARMA = 0
+    MONTHLY_REVIEW_KARMA = 10
     MONTHLY_REVIEW_HASHTAG = "#intern-monthly-review"
     TASK_VERIFIED_HASHTAG = "#intern-task-verified"
 
 class InternKarmaSource(Enum):
     """source in intern_karma_activity_log: what the karma was given for."""
+    # Old flow only: a Lead typed the karma while verifying. Nothing writes it now.
     TASK_VERIFIED = "TASK_VERIFIED"
+    # An Appraiser approved a verified task (utils/intern_task_karma.py).
+    TASK_APPRAISED = "TASK_APPRAISED"
     DAILY_LOG = "DAILY_LOG"
     MONTHLY_REVIEW = "MONTHLY_REVIEW"
 
@@ -312,6 +315,11 @@ class InternTaskStatus(Enum):
         return [cls.IN_PROGRESS.value, cls.COMPLETED.value, cls.ON_HOLD.value, cls.WAITING_FOR_REVIEW.value]
 
     @classmethod
+    def submitted(cls):
+        """Statuses that mean the work was handed in and waits for the Lead."""
+        return [cls.COMPLETED.value, cls.WAITING_FOR_REVIEW.value]
+
+    @classmethod
     def get_all_values(cls):
         return [member.value for member in cls]
 
@@ -320,6 +328,39 @@ class InternTaskComplexity(Enum):
     MEDIUM = ("MEDIUM", 2)
     HIGH = ("HIGH", 3)
     CRITICAL = ("CRITICAL", 5)
+
+class InternTaskRating(Enum):
+    """Quality rating of a task: suggested by the Lead, decided by the Appraiser."""
+    NEEDS_IMPROVEMENT = "NEEDS_IMPROVEMENT"
+    GOOD = "GOOD"
+    EXCELLENT = "EXCELLENT"
+
+    @classmethod
+    def get_all_values(cls):
+        return [member.value for member in cls]
+
+class InternLateReasonStatus(Enum):
+    """Whether the reason for a late submission was accepted (no late cut) or not."""
+    ACCEPTED = "ACCEPTED"
+    NOT_ACCEPTED = "NOT_ACCEPTED"
+
+    @classmethod
+    def get_all_values(cls):
+        return [member.value for member in cls]
+
+class InternTaskAppraisalStatus(Enum):
+    """
+    intern_task.appraisal_status. NULL until a Lead verifies the task, and on
+    tasks verified before appraisals existed.
+    """
+    PENDING = "PENDING"    # verified by the Lead, waiting for an Appraiser
+    APPROVED = "APPROVED"  # appraised, karma credited
+    RETURNED = "RETURNED"  # sent back to the Lead (is_verified is False again)
+
+class InternAppraisalRecordStatus(Enum):
+    """intern_task_appraisal.status."""
+    APPROVED = "APPROVED"
+    REVERTED = "REVERTED"
 
 class InternSubmissionStatus(Enum):
     PENDING = "PENDING"
@@ -331,7 +372,6 @@ class InternLeaveType(Enum):
     SICK = "SICK"
     CASUAL = "CASUAL"
     EMERGENCY = "EMERGENCY"
-    WFH = "WFH"
 
 class InternLeaveStatus(Enum):
     PENDING = "PENDING"
