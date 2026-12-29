@@ -14,6 +14,7 @@ from db.campus_submission import (
     CampusSubmissionIgLink,
     CampusSubmissionUserLink,
 )
+from db.events import Event
 from db.impact_project import ImpactProject, ImpactProjectUserLink
 
 from .. import audit, queries
@@ -55,6 +56,16 @@ def _lock(submission, allowed_statuses, action_label):
     if locked.status not in allowed_statuses:
         raise SubmissionError(f"A {locked.status} submission can't be {action_label}.", 409)
     return locked
+
+
+def _lock_event(event_id):
+    """Lock the event a draft is about to claim and check it's still there.
+    Cancelling takes the same lock, so a claim and a cancellation can't pass
+    each other. Call inside the write's transaction."""
+    event = Event.objects.select_for_update().filter(id=event_id, deleted_at__isnull=True).first()
+    if event is None:
+        message = "This event has been cancelled or removed."
+        raise SubmissionError(message, 409, {"event_id": [message]})
 
 
 def _apply(instance, values, actor):
@@ -159,6 +170,9 @@ def create_submission(org, actor, data):
     links = {}
 
     with transaction.atomic():
+        if submission_type == Type.LC and details.get("event_id"):
+            _lock_event(details["event_id"])
+
         # The parent points to the detail row, so the detail row comes first.
         if submission_type == Type.LC:
             links["campus_program"] = CampusProgram.objects.create(
@@ -224,6 +238,8 @@ def update_submission(submission, actor, data):
         sub = _lock(submission, queries.EDITABLE_STATUSES, "edited")
         details = data.get("details")
         members = data.get("members")
+        if sub.submission_type == Type.LC and details and details.get("event_id"):
+            _lock_event(details["event_id"])
 
         parent_values = _pick(data, ["title", "description", "drive_url"])
         for field in ("description", "drive_url"):

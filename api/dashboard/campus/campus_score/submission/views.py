@@ -122,7 +122,10 @@ class CampusSubmissionListCreateAPI(APIView):
         if not serializer.is_valid():
             return CustomResponse(message=serializer.errors).get_failure_response()
 
-        submission = services.create_submission(org, _actor(request), serializer.validated_data)
+        try:
+            submission = services.create_submission(org, _actor(request), serializer.validated_data)
+        except services.SubmissionError as e:
+            return _from_error(e)
         return CustomResponse(
             general_message="Submission saved as draft.",
             response={

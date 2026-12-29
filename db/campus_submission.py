@@ -18,6 +18,7 @@ filter `deleted_at__isnull=True` themselves.
 """
 import uuid
 
+from django.conf import settings
 from django.db import models
 from django.db.models import Q
 
@@ -48,9 +49,9 @@ class CampusCvpTask(models.Model):
     start_date = models.DateField()
     end_date = models.DateField()
     status = models.CharField(max_length=10, choices=Status.choices, default=Status.DRAFT)
-    created_by = models.ForeignKey(User, on_delete=models.PROTECT, db_column="created_by",
+    created_by = models.ForeignKey(User, on_delete=models.SET(settings.SYSTEM_ADMIN_ID), db_column="created_by",
                                    related_name="campus_cvp_task_created_by")
-    updated_by = models.ForeignKey(User, on_delete=models.PROTECT, db_column="updated_by",
+    updated_by = models.ForeignKey(User, on_delete=models.SET(settings.SYSTEM_ADMIN_ID), db_column="updated_by",
                                    related_name="campus_cvp_task_updated_by")
     deleted_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
                                    db_column="deleted_by", related_name="campus_cvp_task_deleted_by")
@@ -98,9 +99,9 @@ class CampusProgram(models.Model):
     participant_count = models.IntegerField(blank=True, null=True)
     # Comma-separated ProofType values.
     proof_types = models.CharField(max_length=100, blank=True, null=True)
-    created_by = models.ForeignKey(User, on_delete=models.PROTECT, db_column="created_by",
+    created_by = models.ForeignKey(User, on_delete=models.SET(settings.SYSTEM_ADMIN_ID), db_column="created_by",
                                    related_name="campus_program_created_by")
-    updated_by = models.ForeignKey(User, on_delete=models.PROTECT, db_column="updated_by",
+    updated_by = models.ForeignKey(User, on_delete=models.SET(settings.SYSTEM_ADMIN_ID), db_column="updated_by",
                                    related_name="campus_program_updated_by")
     deleted_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
                                    db_column="deleted_by", related_name="campus_program_deleted_by")
@@ -142,9 +143,9 @@ class CampusMument(models.Model):
     end_date = models.DateField(blank=True, null=True)
     project_count = models.IntegerField(blank=True, null=True)
     college_recognition = models.TextField(blank=True, null=True)
-    created_by = models.ForeignKey(User, on_delete=models.PROTECT, db_column="created_by",
+    created_by = models.ForeignKey(User, on_delete=models.SET(settings.SYSTEM_ADMIN_ID), db_column="created_by",
                                    related_name="campus_mument_created_by")
-    updated_by = models.ForeignKey(User, on_delete=models.PROTECT, db_column="updated_by",
+    updated_by = models.ForeignKey(User, on_delete=models.SET(settings.SYSTEM_ADMIN_ID), db_column="updated_by",
                                    related_name="campus_mument_updated_by")
     deleted_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
                                    db_column="deleted_by", related_name="campus_mument_deleted_by")
@@ -201,9 +202,9 @@ class CampusSubmission(models.Model):
                                     db_column="reviewed_by", related_name="campus_submission_reviewed_by")
     reviewed_at = models.DateTimeField(blank=True, null=True)
     review_note = models.CharField(max_length=500, blank=True, null=True)
-    created_by = models.ForeignKey(User, on_delete=models.PROTECT, db_column="created_by",
+    created_by = models.ForeignKey(User, on_delete=models.SET(settings.SYSTEM_ADMIN_ID), db_column="created_by",
                                    related_name="campus_submission_created_by")
-    updated_by = models.ForeignKey(User, on_delete=models.PROTECT, db_column="updated_by",
+    updated_by = models.ForeignKey(User, on_delete=models.SET(settings.SYSTEM_ADMIN_ID), db_column="updated_by",
                                    related_name="campus_submission_updated_by")
     deleted_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
                                    db_column="deleted_by", related_name="campus_submission_deleted_by")
@@ -242,9 +243,9 @@ class CampusSubmissionIgLink(models.Model):
                                    related_name="campus_submission_ig_link_submission")
     ig = models.ForeignKey(InterestGroup, on_delete=models.PROTECT, db_column="ig_id",
                            related_name="campus_submission_ig_link_ig")
-    created_by = models.ForeignKey(User, on_delete=models.PROTECT, db_column="created_by",
+    created_by = models.ForeignKey(User, on_delete=models.SET(settings.SYSTEM_ADMIN_ID), db_column="created_by",
                                    related_name="campus_submission_ig_link_created_by")
-    updated_by = models.ForeignKey(User, on_delete=models.PROTECT, db_column="updated_by",
+    updated_by = models.ForeignKey(User, on_delete=models.SET(settings.SYSTEM_ADMIN_ID), db_column="updated_by",
                                    related_name="campus_submission_ig_link_updated_by")
     deleted_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
                                    db_column="deleted_by", related_name="campus_submission_ig_link_deleted_by")
@@ -275,9 +276,9 @@ class CampusSubmissionUserLink(models.Model):
     user = models.ForeignKey(User, on_delete=models.CASCADE, db_column="user_id",
                              related_name="campus_submission_user_link_user")
     user_type = models.CharField(max_length=20, choices=UserType.choices)
-    created_by = models.ForeignKey(User, on_delete=models.PROTECT, db_column="created_by",
+    created_by = models.ForeignKey(User, on_delete=models.SET(settings.SYSTEM_ADMIN_ID), db_column="created_by",
                                    related_name="campus_submission_user_link_created_by")
-    updated_by = models.ForeignKey(User, on_delete=models.PROTECT, db_column="updated_by",
+    updated_by = models.ForeignKey(User, on_delete=models.SET(settings.SYSTEM_ADMIN_ID), db_column="updated_by",
                                    related_name="campus_submission_user_link_updated_by")
     deleted_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
                                    db_column="deleted_by", related_name="campus_submission_user_link_deleted_by")
@@ -332,7 +333,7 @@ class CampusPointsLedger(models.Model):
     points = models.IntegerField()
     formula_version = models.CharField(max_length=20)
     remarks = models.CharField(max_length=500, blank=True, null=True)
-    created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True,
+    created_by = models.ForeignKey(User, on_delete=models.SET(settings.SYSTEM_ADMIN_ID), null=True, blank=True,
                                    db_column="created_by", related_name="campus_points_ledger_created_by")
     created_at = models.DateTimeField(auto_now_add=True)
 
