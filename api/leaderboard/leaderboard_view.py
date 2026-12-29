@@ -13,6 +13,8 @@ from .boards import (
     college_board, monthly_college_board, monthly_student_board, paginated_board, paginated_rows, ranked_rows,
     student_board,
 )
+from .campus_score_board import campus_score_board, current_month, first_month
+from api.dashboard.campus.campus_score.cache import FIRST_MONTH_KEY, leaderboard_key
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 import json
 import logging
@@ -197,6 +199,62 @@ class CollegeMonthlyLeaderboard(APIView):
 
         data = get_or_rebuild_leaderboard(college_monthly_key, _build_college_monthly_leaderboard)
         return CustomResponse(response=data).get_success_response()
+
+def campus_score_period(params):
+    """(year, month, error) from the query string. Both None means overall."""
+    raw_year, raw_month = params.get("year"), params.get("month")
+    if raw_year is None:
+        return None, None, "month needs year" if raw_month is not None else None
+    try:
+        year = int(raw_year)
+        month = None if raw_month is None else int(raw_month)
+    except ValueError:
+        return None, None, "year and month must be numbers"
+    if month is not None and not 1 <= month <= 12:
+        return None, None, "month must be between 1 and 12"
+
+    first = get_or_rebuild_leaderboard(FIRST_MONTH_KEY, lambda: list(first_month()), timeout=RANKED_TTL)
+    last = current_month()
+    if month is None:
+        in_range = first[0] <= year <= last[0]
+    else:
+        in_range = tuple(first) <= (year, month) <= last
+    return year, month, None if in_range else "no data for this period"
+
+
+@public_endpoint(reason="Public leaderboard")
+class CampusScoreLeaderboard(APIView):
+    @extend_schema(
+        tags=["Leaderboard"],
+        description=(
+            "Colleges ranked by Campus Score: student karma / 1000 * 0.60 plus the points of "
+            "approved LC, Mument, IP and CVP submissions. Overall without parameters, a year with "
+            "`year`, a month (IST) with `year` and `month`. Returns the top 20 as a list unless a "
+            "pagination or search parameter is given. Rank is the position on the full board."
+        ),
+        parameters=[
+            OpenApiParameter("year", int, description="Calendar year. Omit for overall."),
+            OpenApiParameter("month", int, description="1 to 12. Needs year."),
+            OpenApiParameter("pageIndex", int, description="Page number, starting at 1."),
+            OpenApiParameter("perPage", int, description="Rows per page (default 10)."),
+            OpenApiParameter("search", str, description="Partial college title or code."),
+        ],
+        responses={200: serializers.CampusScoreLeaderboardSerializer(many=True)},
+    )
+    def get(self, request):
+        year, month, error = campus_score_period(request.query_params)
+        if error:
+            return CustomResponse(general_message=error).get_failure_response()
+
+        rows = get_or_rebuild_leaderboard(
+            leaderboard_key(year, month),
+            lambda: ranked_rows(campus_score_board(year, month)),
+            timeout=RANKED_TTL,
+        )
+        if page_requested(request):
+            return CustomResponse(response=paginated_rows(rows, request, students=False)).get_success_response()
+        return CustomResponse(response=rows[:20]).get_success_response()
+
 
 @public_endpoint(reason="Public leaderboard")
 class WadhwaniCollegeLeaderboard(APIView):

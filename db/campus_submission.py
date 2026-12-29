@@ -294,6 +294,27 @@ class CampusSubmissionUserLink(models.Model):
         ]
 
 
+class CampusMonthlyKarma(models.Model):
+    """Student karma of a college in one IST month, for the Campus Score board.
+    Written by mu_celery.campus_score_cron. Points are not stored here; they are
+    read from campus_points_ledger."""
+
+    id = models.CharField(primary_key=True, max_length=36, default=_uuid)
+    org = models.ForeignKey(Organization, on_delete=models.CASCADE, db_column="org_id",
+                            related_name="campus_monthly_karma_org")
+    year = models.SmallIntegerField()
+    month = models.PositiveSmallIntegerField()
+    student_karma = models.BigIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        managed = False
+        db_table = "campus_monthly_karma"
+        constraints = [
+            models.UniqueConstraint(fields=["org", "year", "month"], name="uq_campus_monthly_karma"),
+        ]
+
+
 class CampusPointsLedger(models.Model):
     """Insert-only. AWARD rows on approve, negative REVERSAL rows on revoke."""
 

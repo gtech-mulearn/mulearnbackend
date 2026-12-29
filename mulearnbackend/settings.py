@@ -452,6 +452,11 @@ CELERY_BEAT_SCHEDULE = {
         'task': 'mu_celery.learning_circle_aggregates_cron.refresh_learning_circle_aggregates',
         'schedule': crontab(minute='*/15'),
     },
+    # Monthly student karma behind leaderboard/campus-score/.
+    'refresh-campus-monthly-karma-cron': {
+        'task': 'mu_celery.campus_score_cron.refresh_campus_monthly_karma',
+        'schedule': crontab(minute='*/15'),
+    },
     'refresh-leaderboards-cron': {
         'task': 'mu_celery.leaderboard_cron.refresh_leaderboards',
         'schedule': crontab(hour='0,12', minute=0),  # 00:00 and 12:00 UTC

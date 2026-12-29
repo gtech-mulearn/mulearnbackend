@@ -94,6 +94,22 @@ class StudentLeaderboardSerializer(serializers.ModelSerializer):
         model = User
         fields = ["muid", "full_name", "total_karma", "institution", "profile_pic"]
 
+class CampusScoreLeaderboardSerializer(serializers.Serializer):
+    """One row of the Campus Score board (API schema)."""
+    rank = serializers.IntegerField()
+    id = serializers.CharField()
+    code = serializers.CharField()
+    title = serializers.CharField()
+    student_karma = serializers.IntegerField()
+    karma_score = serializers.FloatField()
+    lc_count = serializers.IntegerField()
+    mument_count = serializers.IntegerField()
+    ip_count = serializers.IntegerField()
+    cvp_count = serializers.IntegerField()
+    campus_points = serializers.IntegerField()
+    total_score = serializers.FloatField()
+
+
 class WadhwaniCollegeLeaderboardSerializer(serializers.Serializer):
     code = serializers.CharField()
     title = serializers.CharField()

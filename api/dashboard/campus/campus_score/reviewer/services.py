@@ -72,11 +72,11 @@ def review_submission(submission_id, actor, action, note=None):
         if sub.status not in allowed_from:
             raise SubmissionError(f"A {sub.status} submission can't be {ACTION_LABELS[action]}.", 409)
 
-        points = None
+        points = awarded_at = None
         if action == APPROVE:
-            points = _award(sub, actor, note)
+            points, awarded_at = _award(sub, actor, note)
         elif action == REVOKE:
-            points = _reverse(sub, actor, note)
+            points, awarded_at = _reverse(sub, actor, note)
 
         old_status = sub.status
         sub.status = new_status
@@ -93,7 +93,7 @@ def review_submission(submission_id, actor, action, note=None):
         notify_campus_lead(sub, notif_type, actor, occurrence=log.id, **context)
 
         if action in (APPROVE, REVOKE):
-            clear_leaderboard_cache_on_commit()
+            clear_leaderboard_cache_on_commit(awarded_at)
     return sub
 
 
@@ -111,7 +111,7 @@ def _award(sub, actor, note):
 
     points = CampusSubmission.POINTS[sub.submission_type]
     # The UNIQUE (submission_id, entry_type) key also blocks a double award.
-    CampusPointsLedger.objects.create(
+    entry = CampusPointsLedger.objects.create(
         org_id=sub.org_id,
         submission=sub,
         submission_type=sub.submission_type,
@@ -121,7 +121,7 @@ def _award(sub, actor, note):
         remarks=note,
         created_by=actor,
     )
-    return points
+    return points, entry.created_at
 
 
 def _reverse(sub, actor, note):
@@ -137,4 +137,4 @@ def _reverse(sub, actor, note):
         remarks=note,
         created_by=actor,
     )
-    return points
+    return points, award.created_at if award else None
