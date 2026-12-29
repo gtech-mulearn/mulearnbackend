@@ -42,8 +42,8 @@ class CampusCvpOpenTasksAPI(APIView):
         tags=TAGS,
         description=(
             "CVP tasks your campus can still submit for: ACTIVE, not past the end date, and "
-            "your campus has no submission for it under review or approved. Every task is open "
-            "to every campus."
+            "your campus has no submission for it, drafts and rejected ones included (revoked "
+            "ones don't count). Every task is open to every campus."
         ),
     )
     def get(self, request):

@@ -28,7 +28,6 @@ SUBMIT_TRANSITIONS = {
     Status.CHANGES_REQUESTED: Status.RESUBMITTED,
     Status.REJECTED: Status.RESUBMITTED,
 }
-UNDER_REVIEW_OR_APPROVED = [Status.SUBMITTED, Status.RESUBMITTED, Status.APPROVED]
 # Statuses CAT and Admin can see: everything once submitted.
 REVIEWER_VISIBLE_STATUSES = [s for s in Status.values if s != Status.DRAFT]
 # Submitted work that is still live (counted on CVP tasks).
@@ -154,12 +153,9 @@ def unclaimed_events(org):
 
 def open_cvp_tasks(org):
     """CVP tasks the campus can still submit: ACTIVE, not past the end date, and
-    the campus has no submission for it under review or approved."""
-    taken = (
-        active_submissions()
-        .filter(org=org, cvp_task__isnull=False, status__in=UNDER_REVIEW_OR_APPROVED)
-        .values("cvp_task_id")
-    )
+    the campus has no submission for it, in any status but REVOKED (the same
+    rule as cvp_claimed)."""
+    taken = active_submissions().filter(org=org, cvp_task__isnull=False).values("cvp_task_id")
     return (
         CampusCvpTask.objects
         .filter(

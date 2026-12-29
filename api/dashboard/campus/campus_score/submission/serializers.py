@@ -1,13 +1,15 @@
 """Serializers for campus submissions.
 
-Create and edit check formats only (types, lengths, URLs, choices, MUIDs, ids
-exist). Required fields and ownership are checked on submit (submit_checks.py).
+Create and edit check formats (types, lengths, URLs, choices, MUIDs, ids
+exist), that a linked meeting or event belongs to the campus, and that the
+campus has no other submission for a chosen CVP task. Required fields and all
+other rules are checked on submit (submit_checks.py).
 Unknown keys are rejected by the strict-serializer patch in
 mulearnbackend/__init__.py, so a key that doesn't belong to the submission
 type returns 400.
 """
 from django.core.validators import URLValidator
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from rest_framework import serializers
 
 from db.campus_submission import (
@@ -56,14 +58,21 @@ class LcDetailsSerializer(serializers.Serializer):
         child=serializers.ChoiceField(choices=CampusProgram.ProofType.choices), required=False, allow_empty=True,
     )
 
+    # Ownership is checked here too, not only on submit: a draft already claims
+    # its meeting or event, and draft detail shows the linked record.
     def validate_circle_meeting_id(self, value):
-        if value and not CircleMeetingLog.objects.filter(id=value).exists():
-            raise serializers.ValidationError("Circle meeting not found.")
+        if value and not CircleMeetingLog.objects.filter(
+            id=value, circle_id__org_id=self.context["org_id"],
+        ).exists():
+            raise serializers.ValidationError("Circle meeting not found for your campus.")
         return value
 
     def validate_event_id(self, value):
-        if value and not Event.objects.filter(id=value, deleted_at__isnull=True).exists():
-            raise serializers.ValidationError("Event not found.")
+        org_id = self.context["org_id"]
+        if value and not Event.objects.filter(
+            Q(organiser_org_id=org_id) | Q(scope_org_id=org_id), id=value, deleted_at__isnull=True,
+        ).exists():
+            raise serializers.ValidationError("Event not found for your campus.")
         return value
 
     def validate_ig_id(self, value):
@@ -126,6 +135,11 @@ class CvpDetailsSerializer(serializers.Serializer):
     def validate_cvp_task_id(self, value):
         if value and not CampusCvpTask.objects.filter(id=value, deleted_at__isnull=True).exists():
             raise serializers.ValidationError("CVP task not found.")
+        # One submission per campus and task. An unchanged value isn't rechecked,
+        # so a submission that already has a duplicate can still be edited.
+        if (value and value != self.context["current"].get("cvp_task_id")
+                and queries.cvp_claimed(value, self.context["org_id"], None)):
+            raise serializers.ValidationError("Your campus already has another submission for this CVP task.")
         return value
 
 
@@ -162,9 +176,10 @@ MEMBER_SERIALIZERS = {
 }
 
 
-def validate_details(submission_type, data, partial=False, current=None):
+def validate_details(submission_type, data, org_id, partial=False, current=None):
+    """`org_id` is the submitting campus."""
     serializer = DETAILS_SERIALIZERS[submission_type](
-        data=data, partial=partial, context={"current": current or {}},
+        data=data, partial=partial, context={"current": current or {}, "org_id": org_id},
     )
     if not serializer.is_valid():
         raise serializers.ValidationError({"details": serializer.errors})
@@ -202,6 +217,8 @@ def _resolve_users(members):
 # ── create and edit ──────────────────────────────────────────────────────────
 
 class SubmissionCreateSerializer(serializers.Serializer):
+    """Context: {"org_id": the lead's campus}."""
+
     submission_type = serializers.ChoiceField(choices=Type.choices)
     title = serializers.CharField(max_length=200)
     description = serializers.CharField(max_length=500, required=False, allow_null=True, allow_blank=True)
@@ -215,7 +232,7 @@ class SubmissionCreateSerializer(serializers.Serializer):
 
     def validate(self, attrs):
         submission_type = attrs["submission_type"]
-        attrs["details"] = validate_details(submission_type, attrs["details"])
+        attrs["details"] = validate_details(submission_type, attrs["details"], self.context["org_id"])
         attrs["members"] = validate_members(submission_type, attrs["members"], "members" in self.initial_data)
         return attrs
 
@@ -238,7 +255,8 @@ class SubmissionUpdateSerializer(serializers.Serializer):
         submission_type = submission.submission_type
         if "details" in attrs:
             attrs["details"] = validate_details(
-                submission_type, attrs["details"], partial=True, current=_current_details(submission),
+                submission_type, attrs["details"], submission.org_id,
+                partial=True, current=_current_details(submission),
             )
         if "members" in attrs:
             attrs["members"] = validate_members(submission_type, attrs["members"], sent=True)
@@ -246,7 +264,9 @@ class SubmissionUpdateSerializer(serializers.Serializer):
 
 
 def _current_details(submission):
-    """Stored values that cross-field checks need on a partial edit."""
+    """Stored values that the detail checks need on a partial edit."""
+    if submission.submission_type == Type.CVP:
+        return {"cvp_task_id": submission.cvp_task_id}
     program = submission.campus_program if submission.submission_type == Type.LC else None
     if program is None:
         return {}

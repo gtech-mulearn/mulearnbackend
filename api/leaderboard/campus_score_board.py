@@ -11,11 +11,10 @@ import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
 import pytz
-from django.core.cache import cache
 from django.db import connections, router, transaction
 from django.db.models import Count, Exists, Min, OuterRef, Q, Sum
 
-from api.dashboard.campus.campus_score.cache import clear_leaderboard_cache, leaderboard_key
+from api.dashboard.campus.campus_score.cache import clear_leaderboard_cache, clear_overall_leaderboard_cache
 from db.campus_submission import CampusMonthlyKarma, CampusPointsLedger, CampusSubmission
 from db.intern import InternKarmaActivityLog
 from db.organization import Organization, UserOrganizationLink
@@ -119,7 +118,7 @@ def refresh_cached_student_karma():
             changed.append(org)
     if changed:
         Organization.objects.bulk_update(changed, ["cached_student_karma"], batch_size=BATCH_SIZE)
-        cache.delete(leaderboard_key())
+        clear_overall_leaderboard_cache()
     return len(changed)
 
 

@@ -35,6 +35,12 @@ def _lock(task_id):
 def update_task(task_id, actor, data):
     with transaction.atomic():
         task = _lock(task_id)
+        # The serializer checked the dates against an unlocked read; another edit
+        # may have changed them since.
+        if "start_date" in data or "end_date" in data:
+            if data.get("end_date", task.end_date) < data.get("start_date", task.start_date):
+                message = "Can't be before start_date."
+                raise SubmissionError(f"end_date: {message}", errors={"end_date": [message]})
         new_status = data.get("status")
         if new_status and new_status != task.status and new_status not in TRANSITIONS[task.status]:
             raise SubmissionError(f"A {task.status} CVP task can't move to {new_status}.", 409)

@@ -219,6 +219,11 @@ With any of them, it is `{"data": [...], "pagination": {...}}`.
   `month must be between 1 and 12`, `no data for this period`.
 
 ### Setup
-1. Create the `campus_monthly_karma` table (and `organization.cached_student_karma` if missing).
+1. Apply the complete Campus Score schema from `db-scripts` before restarting the app or running the backfill. It adds:
+   - the tables `campus_cvp_task`, `campus_program`, `campus_mument`, `campus_submission`, `campus_submission_ig_link`, `campus_submission_user_link`, `campus_points_ledger` and `campus_monthly_karma`
+   - the column `organization.cached_student_karma`
+   - the `impact_project` columns `org_id`, `problem_statement`, `project_type`, `work_summary`, `beneficiaries`, `beneficiary_count` and `reach`
+   - the `impact_project_user_link` columns `user_type` and `contribution_type`
+   - the `system_action_log.action_type` values `CAMPUS_SUB_SUBMIT`, `CAMPUS_SUB_REVIEW`, `CAMPUS_POINTS_REVERSE` and `CVP_TASK_MANAGE`
 2. Restart the app, Celery worker and Celery beat.
 3. Run `python manage.py backfill_campus_karma` once. `--from YYYY-MM` fills karma from an earlier month.

@@ -419,6 +419,8 @@ TEMPLATES: dict[tuple, dict] = {
     ("CAMPUS_SUBMISSION_REVOKED", "IN_APP"): {
         "title": "Approval revoked",
         "body":  "The approval of \"{title}\" was revoked and {points} points were removed: {note}",
+    },
+
     # ── INTERN_TASK_ADJUSTED ──────────────────────────────────────────────────
     # Who gets it: whoever verified the task. Context keys: task_title, note
     ("INTERN_TASK_ADJUSTED", "IN_APP"): {

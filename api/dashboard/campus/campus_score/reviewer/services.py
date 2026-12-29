@@ -90,10 +90,11 @@ def review_submission(submission_id, actor, action, note=None):
         context = {"note": note or ""}
         if points is not None:
             context["points"] = abs(points)
-        notify_campus_lead(sub, notif_type, actor, occurrence=log.id, **context)
-
+        # on_commit callbacks run in the order queued: clear the cache before
+        # anything else that could fail.
         if action in (APPROVE, REVOKE):
             clear_leaderboard_cache_on_commit(awarded_at)
+        notify_campus_lead(sub, notif_type, actor, occurrence=log.id, **context)
     return sub
 
 

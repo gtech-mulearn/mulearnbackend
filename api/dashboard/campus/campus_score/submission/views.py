@@ -106,8 +106,9 @@ class CampusSubmissionListCreateAPI(APIView):
     @extend_schema(
         tags=["Dashboard - Campus Score"],
         description=(
-            "Create a DRAFT submission with its details and people. Only field formats are "
-            "checked here; required fields are checked on submit. Send only the details keys "
+            "Create a DRAFT submission with its details and people. Field formats and the "
+            "campus's ownership of a linked meeting or event are checked here; required "
+            "fields are checked on submit. Send only the details keys "
             "for your submission_type. LC takes no members (participants are in the Drive folder)."
         ),
         request=SubmissionCreateSerializer,
@@ -117,7 +118,7 @@ class CampusSubmissionListCreateAPI(APIView):
         if error:
             return error
 
-        serializer = SubmissionCreateSerializer(data=request.data)
+        serializer = SubmissionCreateSerializer(data=request.data, context={"org_id": org.id})
         if not serializer.is_valid():
             return CustomResponse(message=serializer.errors).get_failure_response()
 
