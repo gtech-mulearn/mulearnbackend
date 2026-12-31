@@ -583,7 +583,9 @@ class MeetRecordsCreateEditDeleteSerializer(serializers.ModelSerializer):
         validated_data["updated_by_id"] = self.context.get("user_id")
         user = self.context.get("user")
         meet = self.context.get("meet")
-        task = TaskList.objects.filter(hashtag=Lc.RECORD_SUBMIT_HASHTAG.value).first()
+        task = TaskList.objects.filter(
+            hashtag=Lc.RECORD_SUBMIT_HASHTAG.value, is_deleted=False
+        ).first()
         attendees = (
             CircleMeetAttendees.objects.filter(
                 meet=meet,
@@ -813,7 +815,7 @@ class CircleMeetTasksSerializer(serializers.ModelSerializer):
     title = serializers.CharField(required=True)
     description = serializers.CharField(required=False, allow_null=True)
     task = serializers.PrimaryKeyRelatedField(
-        queryset=TaskList.objects.all(), required=False, allow_null=True
+        queryset=TaskList.objects.filter(is_deleted=False), required=False, allow_null=True
     )
     is_completed = serializers.SerializerMethodField()
 
@@ -902,7 +904,8 @@ class CircleMeetSerializer(CircleMeetTimeFieldsMixin, serializers.ModelSerialize
     is_verified = serializers.BooleanField(default=False, read_only=True)
 
     def create(self, validated_data):
-        validated_data["id"] = uuid.uuid4()
+        # Keep an id passed to save(): the meet's tasks are linked to it.
+        validated_data.setdefault("id", uuid.uuid4())
         validated_data["circle_id"] = self.context.get("circle_id")
         validated_data["created_by"] = self.context.get("user_id")
         validated_data["updated_by"] = self.context.get("user_id")

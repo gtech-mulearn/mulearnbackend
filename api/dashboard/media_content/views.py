@@ -10,21 +10,34 @@ single ``MediaContent`` model:
   - Grab Your Superpowers  → /media-content/grab-your-superpowers/
 
 Read (GET) endpoints are publicly accessible.
-Write (POST / PATCH / DELETE) endpoints require the ADMIN role.
+Write (POST / PATCH / DELETE) endpoints require a verified Admin, Associate,
+IG Lead, Zonal Campus Lead or District Campus Lead role.
+
+Creating Salt Mango Tree, Inspiration Station or Grab Your Superpowers content
+also announces it to every user (in-app and push), but only when the caller
+holds the Push Notifications capability (security audit H25). Content editors
+without it can still create content; it is just not announced.
 """
+import csv
+import codecs
+import logging
 import uuid
+from itertools import islice
 
 from django.utils import timezone
 from rest_framework.views import APIView
 
 from db.events import MediaContent, IgMediaContentLink
 from db.task import InterestGroup
-from utils.permission import CustomizePermission, JWTUtils, RoleRequired
+from utils.permission import (
+    CustomizePermission,
+    JWTUtils,
+    RoleRequired,
+    request_has_capability,
+)
 from utils.response import CustomResponse
-from utils.types import RoleType
+from utils.types import ManagementType, RoleType
 from utils.utils import CommonUtils
-import csv
-import codecs
 
 from .serializers import (
     OfficeHoursReadSerializer,
@@ -46,6 +59,7 @@ from api.notification.types import NotificationType
 from api.notification.audience import Audience
 
 from drf_spectacular.utils import extend_schema
+from utils.public_endpoint import public_endpoint
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -141,7 +155,31 @@ def _sync_ig_links(record, ig_ids, *, is_new=False):
     return [link.id for link in links]
 
 
-def _notify_new_media_content(record, actor_id, link_ids=None):
+security_log = logging.getLogger("security")
+
+# Content types whose announcement goes to every user (Audience.all()).
+GLOBAL_ANNOUNCEMENT_TYPES = frozenset({
+    MediaContent.ContentType.SALT_MANGO_TREE,
+    MediaContent.ContentType.INSPIRATION_STATION,
+    MediaContent.ContentType.GRAB_YOUR_SUPERPOWERS,
+})
+
+# Most data rows one CSV bulk import may hold. Each row can become one
+# announcement, so an uncapped file is an uncapped notification flood.
+MEDIA_CONTENT_BULK_IMPORT_MAX_ROWS = 200
+
+ANNOUNCEMENT_SKIPPED_NOTE = (
+    " It was not announced to all users: that needs the Push Notifications permission."
+)
+
+
+def _can_announce_globally(request) -> bool:
+    """True when the caller may notify every user: a verified Admin, or a user
+    or verified role granted Push Notifications in dynamic management."""
+    return request_has_capability(request, ManagementType.PUSH_NOTIFICATIONS.value)
+
+
+def _notify_new_media_content(record, actor_id, link_ids=None, *, can_announce_globally=False):
     """
     Announce a newly created MediaContent record. Shared by all 4 single-
     create views and the bulk CSV importer, so every producer of a new
@@ -150,8 +188,19 @@ def _notify_new_media_content(record, actor_id, link_ids=None):
     descriptive text only — see notification_docs/MediaContent_Notification_Table.md
     for why: campus is free text, not a real FK, so there's no audience to
     resolve without a schema change).
+
+    A global announcement is sent only when `can_announce_globally` is True
+    (the caller holds Push Notifications). It defaults to False, so a caller
+    that forgets to check never notifies everyone. Returns True when a
+    notification was dispatched.
     """
     content_type = record.content_type
+    if content_type in GLOBAL_ANNOUNCEMENT_TYPES and not can_announce_globally:
+        security_log.info(
+            "media_content_announcement_skipped content_type=%s record_id=%s user_id=%s",
+            content_type, record.id, actor_id,
+        )
+        return False
     if content_type == MediaContent.ContentType.OFFICE_HOURS:
         NotificationService.dispatch(
             notif_type = NotificationType.OFFICE_HOURS_ANNOUNCED,
@@ -192,6 +241,9 @@ def _notify_new_media_content(record, actor_id, link_ids=None):
             occurrence = "1",
             actor_id   = actor_id,
         )
+    else:
+        return False
+    return True
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -202,6 +254,10 @@ def _notify_new_media_content(record, actor_id, link_ids=None):
 
 
 
+@public_endpoint(
+    "GET",
+    reason="Public media content (PublicGetMixin: GET has no login; writes need one)",
+)
 class OfficeHoursListCreateAPI(PublicGetMixin, APIView):
     """
     GET  /media-content/office-hours/  — Public paginated list of sessions.
@@ -284,6 +340,10 @@ class OfficeHoursListCreateAPI(PublicGetMixin, APIView):
         ).get_success_response()
 
 
+@public_endpoint(
+    "GET",
+    reason="Public media content (PublicGetMixin: GET has no login; writes need one)",
+)
 class OfficeHoursDetailAPI(PublicGetMixin, APIView):
     """
     GET    /media-content/office-hours/<record_id>/  — Public session detail.
@@ -407,6 +467,10 @@ class OfficeHoursDetailAPI(PublicGetMixin, APIView):
 # Salt Mango Tree
 # ─────────────────────────────────────────────────────────────────────────────
 
+@public_endpoint(
+    "GET",
+    reason="Public media content (PublicGetMixin: GET has no login; writes need one)",
+)
 class SaltMangoTreeListCreateAPI(PublicGetMixin, APIView):
     """
     GET  /media-content/salt-mango-tree/  — Public paginated list of episodes.
@@ -445,6 +509,8 @@ class SaltMangoTreeListCreateAPI(PublicGetMixin, APIView):
     ])
     def post(self, request):
         user_id = JWTUtils.fetch_user_id(request)
+        # Decided before any write, so a failed check leaves nothing half-done.
+        can_announce = _can_announce_globally(request)
         serializer = SaltMangoTreeWriteSerializer(data=request.data)
         if not serializer.is_valid():
             return CustomResponse(
@@ -460,14 +526,21 @@ class SaltMangoTreeListCreateAPI(PublicGetMixin, APIView):
             **data,
         )
 
-        _notify_new_media_content(record, user_id)
+        announced = _notify_new_media_content(
+            record, user_id, can_announce_globally=can_announce
+        )
 
         return CustomResponse(
-            general_message='Salt Mango Tree episode created successfully.',
+            general_message='Salt Mango Tree episode created successfully.'
+            + ('' if announced else ANNOUNCEMENT_SKIPPED_NOTE),
             response=SaltMangoTreeReadSerializer(record).data,
         ).get_success_response()
 
 
+@public_endpoint(
+    "GET",
+    reason="Public media content (PublicGetMixin: GET has no login; writes need one)",
+)
 class SaltMangoTreeDetailAPI(PublicGetMixin, APIView):
     """
     GET    /media-content/salt-mango-tree/<record_id>/
@@ -560,6 +633,10 @@ class SaltMangoTreeDetailAPI(PublicGetMixin, APIView):
 # Inspiration Station Radio
 # ─────────────────────────────────────────────────────────────────────────────
 
+@public_endpoint(
+    "GET",
+    reason="Public media content (PublicGetMixin: GET has no login; writes need one)",
+)
 class InspirationStationListCreateAPI(PublicGetMixin, APIView):
     """
     GET  /media-content/inspiration-station/  — Public paginated list.
@@ -598,6 +675,8 @@ class InspirationStationListCreateAPI(PublicGetMixin, APIView):
     ])
     def post(self, request):
         user_id = JWTUtils.fetch_user_id(request)
+        # Decided before any write, so a failed check leaves nothing half-done.
+        can_announce = _can_announce_globally(request)
         serializer = InspirationStationWriteSerializer(data=request.data)
         if not serializer.is_valid():
             return CustomResponse(
@@ -613,14 +692,21 @@ class InspirationStationListCreateAPI(PublicGetMixin, APIView):
             **data,
         )
 
-        _notify_new_media_content(record, user_id)
+        announced = _notify_new_media_content(
+            record, user_id, can_announce_globally=can_announce
+        )
 
         return CustomResponse(
-            general_message='Inspiration Station episode created successfully.',
+            general_message='Inspiration Station episode created successfully.'
+            + ('' if announced else ANNOUNCEMENT_SKIPPED_NOTE),
             response=InspirationStationReadSerializer(record).data,
         ).get_success_response()
 
 
+@public_endpoint(
+    "GET",
+    reason="Public media content (PublicGetMixin: GET has no login; writes need one)",
+)
 class InspirationStationDetailAPI(PublicGetMixin, APIView):
     """
     GET    /media-content/inspiration-station/<record_id>/
@@ -713,6 +799,10 @@ class InspirationStationDetailAPI(PublicGetMixin, APIView):
 # Grab Your Superpowers
 # ─────────────────────────────────────────────────────────────────────────────
 
+@public_endpoint(
+    "GET",
+    reason="Public media content (PublicGetMixin: GET has no login; writes need one)",
+)
 class GrabYourSuperpowersListCreateAPI(PublicGetMixin, APIView):
     """
     GET  /media-content/grab-your-superpowers/  — Public paginated list of sessions.
@@ -751,6 +841,8 @@ class GrabYourSuperpowersListCreateAPI(PublicGetMixin, APIView):
     ])
     def post(self, request):
         user_id = JWTUtils.fetch_user_id(request)
+        # Decided before any write, so a failed check leaves nothing half-done.
+        can_announce = _can_announce_globally(request)
         serializer = GrabYourSuperpowersWriteSerializer(data=request.data)
         if not serializer.is_valid():
             return CustomResponse(
@@ -766,14 +858,21 @@ class GrabYourSuperpowersListCreateAPI(PublicGetMixin, APIView):
             **data,
         )
 
-        _notify_new_media_content(record, user_id)
+        announced = _notify_new_media_content(
+            record, user_id, can_announce_globally=can_announce
+        )
 
         return CustomResponse(
-            general_message='Grab Your Superpowers session created successfully.',
+            general_message='Grab Your Superpowers session created successfully.'
+            + ('' if announced else ANNOUNCEMENT_SKIPPED_NOTE),
             response=GrabYourSuperpowersReadSerializer(record).data,
         ).get_success_response()
 
 
+@public_endpoint(
+    "GET",
+    reason="Public media content (PublicGetMixin: GET has no login; writes need one)",
+)
 class GrabYourSuperpowersDetailAPI(PublicGetMixin, APIView):
     """
     GET    /media-content/grab-your-superpowers/<record_id>/
@@ -889,7 +988,10 @@ class MediaContentBulkImportAPI(APIView):
        
         try:
             reader = csv.DictReader(codecs.iterdecode(file, 'utf-8-sig'))
-            rows = list(reader)  # materialize here so decode errors are caught
+            # Materialize here so decode errors are caught. Read one row past
+            # the cap only, so an oversized file is refused without being
+            # read in full.
+            rows = list(islice(reader, MEDIA_CONTENT_BULK_IMPORT_MAX_ROWS + 1))
         except Exception:
             return CustomResponse(
                 general_message='Error reading CSV file. Ensure it is UTF-8 encoded.',
@@ -900,7 +1002,21 @@ class MediaContentBulkImportAPI(APIView):
                 general_message='CSV file is empty. No records to import.',
             ).get_failure_response()
 
+        if len(rows) > MEDIA_CONTENT_BULK_IMPORT_MAX_ROWS:
+            return CustomResponse(
+                general_message=(
+                    f'CSV file has more than {MEDIA_CONTENT_BULK_IMPORT_MAX_ROWS} rows. '
+                    'Split it into smaller files.'
+                ),
+            ).get_failure_response()
+
         user_id = JWTUtils.fetch_user_id(request)
+        # Checked once per file and before any write: a file with global rows
+        # is announced to everyone only for a Push Notifications holder.
+        can_announce = _can_announce_globally(request) if any(
+            row.get('content_type', '').strip() in GLOBAL_ANNOUNCEMENT_TYPES
+            for row in rows
+        ) else False
         success_count = 0
         failed_rows = []
 
@@ -1039,15 +1155,23 @@ class MediaContentBulkImportAPI(APIView):
 
         # One announcement per successfully imported row — individual, not a
         # single digest, same as every other producer in this module.
+        announcements_skipped = 0
         for record in pending_records:
-            _notify_new_media_content(record, user_id, record.interest_groups)
+            announced = _notify_new_media_content(
+                record, user_id, record.interest_groups,
+                can_announce_globally=can_announce,
+            )
+            if not announced and record.content_type in GLOBAL_ANNOUNCEMENT_TYPES:
+                announcements_skipped += 1
 
         return CustomResponse(
-            general_message='Bulk import completed.',
+            general_message='Bulk import completed.'
+            + (ANNOUNCEMENT_SKIPPED_NOTE if announcements_skipped else ''),
             response={
                 'success_count': success_count,
                 'failed_count': len(failed_rows),
                 'failed_rows': failed_rows,
+                'announcements_skipped': announcements_skipped,
             }
         ).get_success_response()
 

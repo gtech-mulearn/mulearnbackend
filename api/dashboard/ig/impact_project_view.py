@@ -17,6 +17,7 @@ from .impact_project_serializer import (
     ImpactProjectCreateUpdateSerializer,
     ImpactProjectSerializer,
 )
+from utils.public_endpoint import public_endpoint
 
 MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024  # 5 MB
 
@@ -249,6 +250,7 @@ class ImpactProjectDetailAPI(APIView):
         return CustomResponse(general_message="Impact Project deleted successfully").get_success_response()
 
 
+@public_endpoint(reason="Public impact projects")
 class PublicImpactProjectListAPI(APIView):
     """
     Public, unauthenticated dashboard of impact projects (PRD §2 point 5 —

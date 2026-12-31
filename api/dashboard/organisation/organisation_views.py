@@ -46,6 +46,7 @@ from .serializers import (
     UnverifiedOrganizationsSerializer,
 )
 from drf_spectacular.utils import extend_schema, OpenApiResponse
+from utils.public_endpoint import public_endpoint
 
 
 class InstitutionPostUpdateDeleteAPI(APIView):
@@ -170,6 +171,7 @@ class InstitutionPostUpdateDeleteAPI(APIView):
 
 
 
+@public_endpoint(reason="Public institution list")
 class InstitutionAPI(APIView):
     @extend_schema(
         tags=['Dashboard - Organisation'],
@@ -214,7 +216,9 @@ class InstitutionAPI(APIView):
         org_queryset = (
             organisations
             .select_related("affiliation", "district__zone__state__country")
-            .order_by("-cached_total_karma")  # Sort by highest karma
+            # Highest karma first. Many organisations tie (often on 0), so pk
+            # keeps the order stable; without it pages can repeat or skip rows.
+            .order_by("-cached_total_karma", "-pk")
         )
 
         paginated_queryset = CommonUtils.get_paginated_queryset(

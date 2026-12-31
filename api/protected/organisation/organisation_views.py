@@ -5,8 +5,10 @@ from db.organization import Organization, District
 from utils.response import CustomResponse
 from .serializer import OrganisationSerializer, InstitutesRetrivalSerializer
 from drf_spectacular.utils import extend_schema
+from utils.public_endpoint import public_endpoint
 
 
+@public_endpoint(reason="Partner API: the protectionKey header is checked in code")
 class GetInstitutionsAPI(APIView):
 
     @extend_schema(
@@ -30,6 +32,10 @@ class GetInstitutionsAPI(APIView):
         return CustomResponse(response={'institutions': organisation_serializer.data}).get_success_response()
 
 
+@public_endpoint(
+    reason="Public institute list by district",
+    review="under /protected/ but has no protectionKey check",
+)
 class RetrieveInstitutesAPI(APIView):
     @extend_schema(
         tags=['Protected - Organisation'],

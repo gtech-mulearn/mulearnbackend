@@ -44,6 +44,7 @@ from .learningcircle_serializer import (
 )
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiResponse
 from rest_framework import serializers as s
+from utils.public_endpoint import public_endpoint
 
 
 
@@ -273,6 +274,7 @@ class LearningCircleMeetingInfoAPI(APIView):
         ).get_success_response()
 
 
+@public_endpoint(reason="Circle meetings (members get more, checked in code)")
 class LearningCircleMeetingListView(APIView):
     authentication_classes = [OptionalAuthentication]
 
@@ -969,6 +971,7 @@ class LearningCircleReportExportAPI(APIView):
         return response
 
 
+@public_endpoint(reason="Public learning circle meetings")
 class LearningCircleMeetingPublicListView(APIView):
     @extend_schema(
         tags=['Dashboard - Learningcircle'],
@@ -1079,6 +1082,7 @@ class LearningCircleMeetingListAPI(APIView):
 
 
 
+@public_endpoint(reason="Public learning circle members")
 class LearningCircleMemberDetailsView(APIView):
     @extend_schema(tags=['Dashboard - Learningcircle'], description="Retrieve Learning Circle Member Details.",
         responses={200: inline_serializer(

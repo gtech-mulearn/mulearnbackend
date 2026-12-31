@@ -26,10 +26,12 @@ from utils.permission import (
     capability_required,
 )
 from utils.response import CustomResponse
+from utils.exception import hidden_error
 from utils.types import ManagementType
 from utils.utils import DateTimeUtils, CommonUtils
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiResponse
 from rest_framework import serializers as s
+from utils.public_endpoint import public_endpoint
 
 
 class AchievementListAPIView(APIView):
@@ -357,6 +359,7 @@ class AchievementDeleteAPIView(APIView):
         ).get_success_response()
 
 
+@public_endpoint(reason="Public profile: achievements by muid")
 class UserAchievementsListAPIView(APIView):
     @extend_schema(
         tags=['Dashboard - Achievement'],
@@ -398,7 +401,7 @@ class UserAchievementsListAPIView(APIView):
 
         except Exception as e:
             return CustomResponse(
-                general_message=f"An unexpected error occurred: {str(e)}"
+                general_message=hidden_error("achievement", "An unexpected error occurred.")
             ).get_failure_response()
 
 
@@ -1223,7 +1226,7 @@ class AchievementIssueBulkAPIView(APIView):
                             failed_rows.append({"row": i, "muid": muid, "reason": result['message']})
 
                 except Exception as e:
-                    failed_rows.append({"row": i, "muid": muid, "reason": str(e)})
+                    failed_rows.append({"row": i, "muid": muid, "reason": hidden_error("achievement_bulk_issue_row", "Unexpected error.")})
 
             return CustomResponse(
                 response={
@@ -1237,7 +1240,7 @@ class AchievementIssueBulkAPIView(APIView):
 
         except Exception as e:
             return CustomResponse(
-                general_message=f"Error processing file: {str(e)}"
+                general_message=hidden_error("achievement_bulk_issue", "Error processing file. Check that it is a valid file and try again.")
             ).get_failure_response()
 
 
@@ -1344,5 +1347,5 @@ class BulkClaimTaskAchievementAPIView(APIView):
 
         except Exception as e:
             return CustomResponse(
-                general_message=f"An unexpected error occurred: {str(e)}"
+                general_message=hidden_error("achievement", "An unexpected error occurred.")
             ).get_failure_response()

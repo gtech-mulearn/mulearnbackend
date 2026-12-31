@@ -111,7 +111,7 @@ def test_admin_endpoint_rejects_expired_token(view_cls, method, kwargs, _cap):
 @pytest.mark.parametrize("view_cls,method,kwargs,cap", ADMIN_ENDPOINTS, ids=_id)
 def test_admin_endpoint_rejects_plain_user(no_capability, view_cls, method, kwargs, cap):
     response = call(view_cls, method, auth=token(), **kwargs)
-    assert response.status_code == 400
+    assert response.status_code == 403  # P1.4: a refusal is 403, not 400
     assert response.data["hasError"] is True
     no_capability.assert_called_once()
     user_id, _roles, management_type = no_capability.call_args.args
@@ -123,7 +123,7 @@ def test_token_only_admin_role_is_not_enough(no_capability):
     """An Admin role that is only in the token (not verified in the DB) is
     refused: has_capability decides from DB-verified roles."""
     response = call(org.TransferAPI, "post", auth=token(roles=("Admins",)))
-    assert response.status_code == 400
+    assert response.status_code == 403  # P1.4: a refusal is 403, not 400
     no_capability.assert_called_once()
 
 

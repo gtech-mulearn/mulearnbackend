@@ -12,8 +12,10 @@ from utils.types import RoleType
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiResponse, OpenApiParameter
 from drf_spectacular.openapi import OpenApiTypes
 from rest_framework import serializers as s
+from utils.public_endpoint import public_endpoint
 
 
+@public_endpoint(reason="Event option lists for public event pages")
 class LinkableEventsAPI(APIView):
     """
     GET /events/meta/linkable-events/
@@ -68,6 +70,7 @@ class LinkableEventsAPI(APIView):
         return CustomResponse(response=list(events)).get_success_response()
 
 
+@public_endpoint(reason="Event option lists for public event pages")
 class EventCategoriesAPI(APIView):
     """
     GET /events/meta/categories/
@@ -337,6 +340,7 @@ class CollaborationTargetsAPI(APIView):
         ).get_success_response()
 
 
+@public_endpoint(reason="Event option lists for public event pages")
 class EventTypesScopesAPI(APIView):
     """
     GET /events/meta/event-type-scope/

@@ -64,7 +64,7 @@ def add_karma(
 ):
     from api.notification.types import NotificationType
 
-    task = TaskList.objects.filter(hashtag=hashtag).first()
+    task = TaskList.objects.filter(hashtag=hashtag, is_deleted=False).first()
     if not task:
         return False
     if not karma:

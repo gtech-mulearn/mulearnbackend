@@ -35,6 +35,7 @@ from .serializers import (
     ContributorListSerializer,
     ComicGenreAssignSerializer,
 )
+from utils.public_endpoint import public_endpoint
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -78,6 +79,7 @@ def can_edit_comic(user_id, comic):
 # COMIC LIST + CREATE
 # ─────────────────────────────────────────────────────────────────────────────
 
+@public_endpoint("GET", reason="Public comics (writes check login and role in code)")
 class ComicListCreateView(APIView):
     """
     GET  /muComics/comics/  → paginated list with search, status filter, sort (Public for published comics)
@@ -181,6 +183,7 @@ class ComicListCreateView(APIView):
 # COMIC DETAIL — GET / PATCH / DELETE
 # ─────────────────────────────────────────────────────────────────────────────
 
+@public_endpoint("GET", reason="Public comics (writes check login and role in code)")
 class ComicDetailView(APIView):
     """
     GET    /muComics/comics/<comic_id>/   → full detail (public for published comics)
@@ -495,6 +498,7 @@ class ComicUnarchiveView(APIView):
 # CONTRIBUTORS
 # ─────────────────────────────────────────────────────────────────────────────
 
+@public_endpoint("GET", reason="Public comics (writes check login and role in code)")
 class ComicContributorListView(APIView):
     """
     GET  /muComics/comics/<comic_id>/contributors/

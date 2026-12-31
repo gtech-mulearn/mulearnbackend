@@ -18,6 +18,7 @@ import requests
 from mu_celery.task import onboard_user
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiResponse
 from rest_framework import serializers as s
+from utils.public_endpoint import public_endpoint
 
 DISCORD_CLIENT_ID = config("DISCORD_CLIENT_ID")
 DISCORD_CLIENT_SECRET = config("DISCORD_CLIENT_SECRET")
@@ -230,6 +231,7 @@ class UserRegisterValidateAPI(APIView):
         return CustomResponse(response=serialized_user.data).get_success_response()
 
 
+@public_endpoint(reason="Sign-up form: role options")
 class RoleAPI(APIView):
     # Same response for every caller: one fixed key (cache_page keyed on the
     # query string, so random parameters created unbounded copies).
@@ -242,6 +244,7 @@ class RoleAPI(APIView):
         return CustomResponse(response={"roles": roles}).get_success_response()
 
 
+@public_endpoint(reason="Sign-up form: college options")
 class CollegesAPI(APIView):
     # Same response for every caller: one fixed key (cache_page keyed on the
     # query string, so random parameters created unbounded copies).
@@ -263,6 +266,7 @@ class CollegesAPI(APIView):
         return CustomResponse(response={"colleges": colleges}).get_success_response()
 
 
+@public_endpoint(reason="Sign-up form: department options")
 class DepartmentAPI(APIView):
     # Same response for every caller: one fixed key (cache_page keyed on the
     # query string, so random parameters created unbounded copies).
@@ -282,6 +286,7 @@ class DepartmentAPI(APIView):
         ).get_success_response()
 
 
+@public_endpoint(reason="Sign-up form: company options")
 class CompanyAPI(APIView):
     # Same response for every caller: one fixed key (cache_page keyed on the
     # query string, so random parameters created unbounded copies).
@@ -349,6 +354,7 @@ class LearningCircleUserViewAPI(APIView):
         ).get_success_response()
 
 
+@public_endpoint(reason="Sign-up", review="H4: no throttle yet (P1.5)")
 class RegisterDataAPI(APIView):
 
     @extend_schema(
@@ -462,6 +468,7 @@ class RegisterDataAPI(APIView):
         return CustomResponse(response=res_data).get_success_response()
 
 
+@public_endpoint(reason="Sign-up form: country options")
 class CountryAPI(APIView):
     # Same response for every caller: one fixed key (cache_page keyed on the
     # query string, so random parameters created unbounded copies).
@@ -483,6 +490,7 @@ class CountryAPI(APIView):
         ).get_success_response()
 
 
+@public_endpoint(reason="Sign-up form: state options")
 class StateAPI(APIView):
     @extend_schema(
         tags=['Register'],
@@ -509,6 +517,7 @@ class StateAPI(APIView):
         ).get_success_response()
 
 
+@public_endpoint(reason="Sign-up form: district options")
 class DistrictAPI(APIView):
     @extend_schema(
         tags=['Register'],
@@ -534,6 +543,7 @@ class DistrictAPI(APIView):
         ).get_success_response()
 
 
+@public_endpoint(reason="Sign-up form: college options by district")
 class CollegeAPI(APIView):
     MAX_RESULTS = 20
     # Large districts (e.g. Bengaluru, Mumbai, Ernakulam) can have 100-200+
@@ -595,6 +605,7 @@ class CollegeAPI(APIView):
         ).get_success_response()
 
 
+@public_endpoint(reason="Sign-up form: school options")
 class SchoolAPI(APIView):
     @extend_schema(
         tags=['Register'],
@@ -624,6 +635,7 @@ class SchoolAPI(APIView):
         ).get_success_response()
 
 
+@public_endpoint(reason="Sign-up form: community options")
 class CommunityAPI(APIView):
     # Same response for every caller: one fixed key (cache_page keyed on the
     # query string, so random parameters created unbounded copies).
@@ -647,6 +659,7 @@ class CommunityAPI(APIView):
         ).get_success_response()
 
 
+@public_endpoint(reason="Sign-up form: area of interest options")
 class AreaOfInterestAPI(APIView):
     # Same response for every caller: one fixed key (cache_page keyed on the
     # query string, so random parameters created unbounded copies).
@@ -672,6 +685,10 @@ class AreaOfInterestAPI(APIView):
         ).get_success_response()
 
 
+@public_endpoint(
+    reason="Sign-up form: is this email taken",
+    review="H4: account-existence check, no throttle (P1.5, P1.6)",
+)
 class UserEmailVerificationAPI(APIView):
     @extend_schema(tags=['Register'], description="Create User Email Verification.",
         responses={200: serializers.UserSerializer},
@@ -692,6 +709,7 @@ class UserEmailVerificationAPI(APIView):
             ).get_success_response()
 
 
+@public_endpoint(reason="Sign-up form: country options")
 class UserCountryAPI(APIView):
     # Same response for every caller: one fixed key (cache_page keyed on the
     # query string, so random parameters created unbounded copies).
@@ -714,6 +732,7 @@ class UserCountryAPI(APIView):
         return CustomResponse(response=country_serializer).get_success_response()
 
 
+@public_endpoint(reason="Sign-up form: state options")
 class UserStateAPI(APIView):
     @extend_schema(
         tags=['Register'],
@@ -747,6 +766,7 @@ class UserStateAPI(APIView):
         return CustomResponse(response=state_serializer).get_success_response()
 
 
+@public_endpoint(reason="Sign-up form: zone options")
 class UserZoneAPI(APIView):
     @extend_schema(
         tags=['Register'],
@@ -778,6 +798,7 @@ class UserZoneAPI(APIView):
         return CustomResponse(response=zone_serializer).get_success_response()
 
 
+@public_endpoint(reason="Sign-up form: location search")
 class LocationSearchView(APIView):
     @extend_schema(
         tags=['Register'],

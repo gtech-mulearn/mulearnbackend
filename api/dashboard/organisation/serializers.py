@@ -26,10 +26,10 @@ from utils.utils import DateTimeUtils
 
 class InstitutionSerializer(serializers.ModelSerializer):
     affiliation = serializers.ReadOnlyField(source="affiliation.title")
-    district = serializers.ReadOnlyField(source="district.name")
-    zone = serializers.ReadOnlyField(source="district.zone.name")
-    state = serializers.ReadOnlyField(source="district.zone.state.name")
-    country = serializers.ReadOnlyField(source="district.zone.state.country.name")
+    district = serializers.ReadOnlyField(source="district.name", allow_null=True)
+    zone = serializers.ReadOnlyField(source="district.zone.name", allow_null=True)
+    state = serializers.ReadOnlyField(source="district.zone.state.name", allow_null=True)
+    country = serializers.ReadOnlyField(source="district.zone.state.country.name", allow_null=True)
     # Read straight off the denormalised columns maintained by
     # mu_celery.org_aggregates_cron. Both keep their existing JSON keys - the
     # campus search page renders user_count as "N Members" and sorts on both -
@@ -117,6 +117,28 @@ class InstitutionCreateUpdateSerializer(serializers.ModelSerializer):
         model = Organization
         fields = ["title", "code", "org_type", "affiliation", "district"]
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # An organisation that has no district can be edited without adding one.
+        # New organisations need a district, and an existing one can't be removed.
+        if self.instance is not None and self.instance.district_id is None:
+            district = self.fields["district"]
+            district.required = False
+            district.allow_null = True
+            district.allow_blank = True
+
+    def validate(self, attrs):
+        becomes_college = (
+            self.instance is not None
+            and self.instance.org_type != OrganizationType.COLLEGE.value
+            and attrs.get("org_type") == OrganizationType.COLLEGE.value
+        )
+        if becomes_college and not attrs.get("district"):
+            raise serializers.ValidationError(
+                {"district": ["A college needs a district."]}
+            )
+        return attrs
+
     def create(self, validated_data):
         user_id = self.context.get("user_id")
         validated_data["id"] = str(uuid.uuid4())
@@ -163,6 +185,9 @@ class InstitutionCreateUpdateSerializer(serializers.ModelSerializer):
         return organization
 
     def validate_district(self, value):
+        if not value:  # only reaches here when the field allows it, see __init__
+            return None
+
         district = District.objects.filter(id=value).first()
 
         if district is None:

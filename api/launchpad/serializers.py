@@ -657,21 +657,10 @@ class UserProfileUpdateSerializer(serializers.ModelSerializer):
 
 
 class ForgotPasswordSerializer(serializers.Serializer):
+    # Format checks only. Saying "No company found with this email" told a
+    # stranger which emails have an account (audit H4, P1.6).
     email = serializers.EmailField(required=True)
     user_type = serializers.ChoiceField(choices=[('company', 'Company'), ('recruiter', 'Recruiter')])
-
-    def validate(self, data):
-        email = data.get('email')
-        user_type = data.get('user_type')
-        
-        if user_type == 'company':
-            if not LaunchpadCompanies.objects.filter(poc_email=email).exists():
-                raise serializers.ValidationError("No company found with this email.")
-        else:
-            if not LaunchpadRecruiters.objects.filter(email=email).exists():
-                raise serializers.ValidationError("No recruiter found with this email.")
-        
-        return data
 
 class ResetPasswordSerializer(serializers.Serializer):
     token = serializers.CharField(required=True)

@@ -13,6 +13,7 @@ from utils.types import RoleType
 from utils.utils import CommonUtils
 
 from . import career_lab_serializers
+from utils.public_endpoint import public_endpoint
 
 CAREER_LAB_ADMIN_ROLES = [RoleType.ADMIN.value, RoleType.ASSOCIATE.value]
 
@@ -273,6 +274,7 @@ class HiringCSVAPI(APIView):
         ).get_success_response()
 
 
+@public_endpoint(reason="Public hiring list")
 class PublicOngoingHiringAPI(APIView):
     permission_classes = []
 
@@ -299,6 +301,7 @@ class PublicOngoingHiringAPI(APIView):
         ).get_success_response()
 
 
+@public_endpoint(reason="Public hiring list")
 class PublicPreviousHiringAPI(APIView):
     permission_classes = []
 

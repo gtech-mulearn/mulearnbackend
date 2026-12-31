@@ -8,6 +8,7 @@ class UtilsConfig(AppConfig):
     def ready(self):
         _connect_dynamic_access_signals()
         _connect_verified_roles_signals()
+        _connect_account_state_signals()
         _connect_ig_list_signals()
 
 
@@ -75,6 +76,27 @@ def _connect_verified_roles_signals():
                      dispatch_uid="verified_roles_role_old_title")
     post_save.connect(role_renamed, sender=Role, weak=False,
                       dispatch_uid="verified_roles_invalidate_role_rename")
+
+
+def _connect_account_state_signals():
+    """
+    Keep the cached account state (utils.permission.user_account_state: exists,
+    not suspended) in step with the User row. It shares the per-user version
+    of the verified roles, so bumping that version makes both stale. Suspending
+    straight in SQL sends no signal; the cache TTL bounds that case.
+    """
+    from django.db.models.signals import post_delete, post_save
+
+    from db.user import User
+
+    def user_changed(sender, instance, **kwargs):
+        from utils.permission import invalidate_verified_roles
+        invalidate_verified_roles(instance.pk)
+
+    post_save.connect(user_changed, sender=User, weak=False,
+                      dispatch_uid="account_state_invalidate_user_save")
+    post_delete.connect(user_changed, sender=User, weak=False,
+                        dispatch_uid="account_state_invalidate_user_delete")
 
 
 def _connect_ig_list_signals():

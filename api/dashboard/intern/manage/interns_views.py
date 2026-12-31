@@ -18,6 +18,7 @@ from utils.intern_permissions import (
 )
 from utils.permission import CustomizePermission, JWTUtils, role_required
 from utils.response import CustomResponse
+from utils.exception import hidden_error
 from utils.types import InternStatus, RoleType
 from utils.utils import CommonUtils
 
@@ -630,7 +631,7 @@ class ManageInternBulkImportAPI(APIView):
             except OnboardError as e:
                 fail(str(e))
             except Exception as e:
-                fail(f"Unexpected error: {str(e)}")
+                fail(hidden_error("intern_bulk_onboard_row", "Unexpected error."))
 
         return CustomResponse(
             general_message="Bulk intern import completed.",

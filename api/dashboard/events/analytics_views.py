@@ -57,7 +57,7 @@ class EventAnalyticsAPI(APIView):
             ).get_failure_response()
 
         # ── Linked tasks ─────────────────────────────────────────
-        linked_tasks = TaskList.objects.filter(event_fk=event)
+        linked_tasks = TaskList.objects.filter(event_fk=event, is_deleted=False)
         total_tasks = linked_tasks.count()
         approved_tasks = linked_tasks.filter(approval_status='approved').count()
         pending_tasks = linked_tasks.filter(approval_status='pending').count()

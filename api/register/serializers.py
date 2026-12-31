@@ -33,7 +33,7 @@ from db.user import (
     UserRoleLink,
     UserSettings,
 )
-from utils.exception import CustomException
+from utils.exception import CustomException, hidden_error
 from utils.ig_members import invalidate_ig_list_cache
 from utils.types import OrganizationType, RoleType
 from utils.utils import DateTimeUtils, check_alumni_status
@@ -258,14 +258,18 @@ class IntegrationSerializer(serializers.Serializer):
                 )
 
             return {"jsid": jsid, "dwms_id": dwms_id}
+        except CustomException as e:
+            raise serializers.ValidationError(str(e.detail)) from e
         except Exception as e:
-            raise serializers.ValidationError(str(e)) from e
+            raise serializers.ValidationError(
+                hidden_error("kkem_integration_param", "Invalid integration details.")
+            ) from e
 
     def validate_title(self, integration):
         try:
             return Integration.objects.get(name=integration)
-        except Exception as e:
-            raise serializers.ValidationError(str(e)) from e
+        except Integration.DoesNotExist as e:
+            raise serializers.ValidationError("Unknown integration.") from e
 
     def create(self, validated_data):
         kkem_link = IntegrationAuthorization.objects.create(

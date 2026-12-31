@@ -5,6 +5,7 @@ from db.organization import College, Organization, UserOrganizationLink, Departm
 from db.user import User
 from utils.permission import JWTUtils
 from utils.response import CustomResponse
+from utils.exception import hidden_error
 from utils.types import OrganizationType
 from utils.utils import CommonUtils
 from drf_spectacular.utils import extend_schema
@@ -12,7 +13,9 @@ from .serializer import (
     CollegeListSerializer,
     CollegeChangeSerializer,
 )
+from utils.public_endpoint import public_endpoint
 
+@public_endpoint(reason="Public college list")
 class CollegeApi(APIView):
     @extend_schema(
         tags=['Dashboard - College'],
@@ -159,5 +162,5 @@ class CollegeChangeAPI(APIView):
             ).get_failure_response()
         except Exception as e:
             return CustomResponse(
-                general_message=f"Error processing college request: {str(e)}"
+                general_message=hidden_error("college", "Error processing college request.")
             ).get_failure_response()

@@ -82,7 +82,7 @@ def _id(p):
 @pytest.mark.parametrize("view_cls,method,kwargs", ROLE_ENDPOINTS, ids=_id)
 def test_C1_token_only_admin_is_refused(token_only_admin, view_cls, method, kwargs):
     response = call(view_cls, method, **kwargs)
-    assert response.status_code == 400
+    assert response.status_code == 403  # P1.4: a refusal is 403, not 400
     assert response.data["hasError"] is True
     token_only_admin.assert_called_once_with(ADMIN_ID)
 

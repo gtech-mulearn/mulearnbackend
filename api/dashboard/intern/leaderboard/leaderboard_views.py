@@ -52,7 +52,10 @@ class InternLeaderboardAPI(APIView):
 class InternLeaderboardMeAPI(APIView):
     authentication_classes = [CustomizePermission]
 
-    @role_required([RoleType.INTERN.value])
+    # Same roles as InternLeaderboardAPI: an Admin viewing the leaderboard gets
+    # "Not found in leaderboard." (400, shown as rank 0 by the dashboard)
+    # instead of a role denial, which is a 403 since security audit P1.4.
+    @role_required([RoleType.INTERN.value, RoleType.ADMIN.value])
     @extend_schema(
         tags=['Dashboard - Intern'],
         description="The caller's rank and intern karma on the leaderboard (same ranking as intern/leaderboard/).",

@@ -8,6 +8,7 @@ from django.http import HttpResponse
 from rest_framework.views import APIView
 
 from utils.response import CustomResponse
+from utils.exception import hidden_error
 from utils.utils import send_template_mail
 from .donate_serializer import DonorSerializer, DonationSerializer, SubscriptionSerializer, OrderSerializer, BankTransferSerializer
 from db.donor import Donor
@@ -21,6 +22,7 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.platypus import Paragraph, Table, TableStyle
 from reportlab.lib.units import mm
 from drf_spectacular.utils import extend_schema
+from utils.public_endpoint import public_endpoint
 
 razorpay_client = razorpay.Client(auth=(RAZORPAY_ID, RAZORPAY_SECRET))
 
@@ -422,6 +424,7 @@ def get_or_create_donor(email, donor_data):
         raise ValueError(f"Invalid donor data: {serializer.errors}")
 
 
+@public_endpoint(reason="Donations: donors do not log in")
 class RazorPayOrderAPI(APIView):
     @extend_schema(
         tags=['Donate'],
@@ -458,6 +461,10 @@ class RazorPayOrderAPI(APIView):
             return CustomResponse(general_message=str(e)).get_failure_response()
 
 
+@public_endpoint(
+    reason="Donations: donors do not log in",
+    review="H12: payment replay / donor overwrite (P0.13, parked)",
+)
 class RazorPayVerification(APIView):
     @extend_schema(
         tags=['Donate'],
@@ -589,6 +596,10 @@ class RazorPayVerification(APIView):
 # RECURRING PAYMENT APIs (Subscriptions)
 # ============================================
 
+@public_endpoint(
+    reason="Donations: donors do not log in",
+    review="H4/M5: each call creates a Razorpay plan, no throttle",
+)
 class RazorPaySubscriptionAPI(APIView):
     
     @extend_schema(
@@ -688,9 +699,13 @@ class RazorPaySubscriptionAPI(APIView):
         except razorpay.errors.BadRequestError as e:
             return CustomResponse(general_message=str(e)).get_failure_response()
         except Exception as e:
-            return CustomResponse(general_message=f"Error creating subscription: {str(e)}").get_failure_response()
+            return CustomResponse(general_message=hidden_error("donate_subscription_create", "Error creating subscription.")).get_failure_response()
 
 
+@public_endpoint(
+    reason="Donations: donors do not log in",
+    review="H12: payment replay / donor overwrite (P0.13, parked)",
+)
 class RazorPaySubscriptionVerification(APIView):
     
     @extend_schema(
@@ -825,13 +840,17 @@ class RazorPaySubscriptionVerification(APIView):
         except razorpay.errors.SignatureVerificationError as e:
             return CustomResponse(general_message="Subscription Payment Verification Failed").get_failure_response()
         except Exception as e:
-            return CustomResponse(general_message=f"Error verifying subscription: {str(e)}").get_failure_response()
+            return CustomResponse(general_message=hidden_error("donate_subscription_verify", "Error verifying subscription.")).get_failure_response()
 
 
 # ============================================
 # BANK TRANSFER API (for donations >= 5L)
 # ============================================
 
+@public_endpoint(
+    reason="Donations: donors do not log in",
+    review="H12: payment replay / donor overwrite (P0.13, parked)",
+)
 class BankTransferAPI(APIView):
     """
     Handle bank transfer donations for amounts >= ₹5,00,000.
@@ -901,7 +920,7 @@ class BankTransferAPI(APIView):
                 }
             ).get_success_response()
             
-        except ValueError as e:
-            return CustomResponse(general_message=str(e)).get_failure_response()
-        except Exception as e:
-            return CustomResponse(general_message=f"Error processing bank transfer: {str(e)}").get_failure_response()
+        except ValueError:
+            return CustomResponse(general_message=hidden_error("donate_bank_transfer", "Invalid bank transfer details.")).get_failure_response()
+        except Exception:
+            return CustomResponse(general_message=hidden_error("donate_bank_transfer", "Error processing bank transfer.")).get_failure_response()

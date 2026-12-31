@@ -18,6 +18,7 @@ from api.dashboard.profile.profile_serializer import (
     UserProfileSerializer, LinkSocials, UserLevelSerializer, UserLogSerializer,
 )
 from utils.response import CustomResponse
+from utils.exception import hidden_error
 from utils.utils import CommonUtils, ImportCSV, ranks_for_users
 from utils.types import LaunchPadLevels, LaunchPadRoles
 from utils.permission import JWTUtils
@@ -44,6 +45,13 @@ import secrets
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiResponse
 from rest_framework import serializers as s
 from utils.schema_utils import CustomResponseSerializer
+from utils.public_endpoint import public_endpoint
+from utils.password_reset import (
+    LAUNCHPAD_RESET_SENT_MESSAGE,
+    allow_reset_email,
+    queue_reset_email,
+    security_log,
+)
 
 
 def send_template_mail(context: dict, subject: str, address: List[str], attachment: str = None):
@@ -199,6 +207,7 @@ def status_counts(applications, **extra):
     )
 
 
+@public_endpoint(reason="Launchpad company sign-up")
 class RegisterCompanyAPI(APIView):
     @extend_schema(
         tags=['Launchpad'],
@@ -298,6 +307,7 @@ class CompanyListAPI(APIView):
       general_message="Company list fetched successfully"
     ).get_success_response()
 
+@public_endpoint(reason="Public list of verified Launchpad companies")
 class CompanyListVerifiedAPI(APIView):
     @extend_schema(
         tags=['Launchpad'],
@@ -370,7 +380,7 @@ class RegisterRecruiterAPI(APIView):
           ).get_failure_response()
         else:
           return CustomResponse(
-            message={'detail': ['Database error occurred.' + str(e)]},
+            message={'detail': [hidden_error("launchpad_recruiter_signup", "Database error occurred.")]},
             general_message="Signup failed"
           ).get_failure_response()
 
@@ -430,7 +440,7 @@ class AddJobAPI(APIView):
                     ).get_success_response()
                 except IntegrityError as e:
                     return CustomResponse(
-                        message={'detail': ['Database error occurred.' + str(e)]},
+                        message={'detail': [hidden_error("launchpad_job_create", "Database error occurred.")]},
                         general_message="Job creation failed"
                     ).get_failure_response()
         elif request.data.get('opening_type') == "Task":
@@ -489,7 +499,7 @@ class AddJobAPI(APIView):
                     ).get_success_response()
                 except IntegrityError as e:
                     return CustomResponse(
-                        message={'detail': ['Database error occurred.' + str(e)]},
+                        message={'detail': [hidden_error("launchpad_job_create", "Database error occurred.")]},
                         general_message="Job creation failed"
                     ).get_failure_response()
                
@@ -635,7 +645,7 @@ class JobAPI(APIView):
             ).get_failure_response()
         except Exception as e:
             return CustomResponse(
-                message={'detail': [str(e)]},
+                message={'detail': [hidden_error("launchpad_job_update")]},
                 general_message="Job update failed"
             ).get_failure_response()
         
@@ -799,10 +809,11 @@ class VerifyTaskAPI(APIView):
             
         except Exception as e:
             return CustomResponse(
-                message={'detail': [str(e)]},
+                message={'detail': [hidden_error("launchpad_task_verify")]},
                 general_message="Task verification failed"
             ).get_failure_response()
 
+@public_endpoint(reason="Launchpad company login", review="H4: no throttle yet (P1.5)")
 class LoginCompanyAPI(APIView):
     @extend_schema(tags=['Launchpad'], description="Create Login Company.",
         responses={200: inline_serializer("LaunchpadLoginCompanyResponse", fields={
@@ -849,6 +860,7 @@ class LoginCompanyAPI(APIView):
             'refreshToken': refresh_token
         }).get_success_response()
 
+@public_endpoint(reason="Launchpad recruiter login", review="H4: no throttle yet (P1.5)")
 class LoginRecruiterAPI(APIView):
     @extend_schema(tags=['Launchpad'], description="Create Login Recruiter.",
         responses={200: inline_serializer("LaunchpadLoginRecruiterResponse", fields={
@@ -901,6 +913,9 @@ class LoginRecruiterAPI(APIView):
             'refreshToken': refresh_token
         }).get_success_response()
 
+@public_endpoint(
+    reason="Launchpad company page (contacts only for the company itself, checked in code)",
+)
 class GetCompanyInfoAPI(APIView):
     @extend_schema(tags=['Launchpad'], description="Create Get Company Info.",
         responses={200: inline_serializer("LaunchpadCompanyInfoResponse", fields={
@@ -959,6 +974,9 @@ class GetCompanyInfoAPI(APIView):
         except LaunchpadCompanies.DoesNotExist:
             return CustomResponse(general_message="Company not found.").get_failure_response()
 
+@public_endpoint(
+    reason="Launchpad recruiter page (contacts only for the company itself, checked in code)",
+)
 class GetRecruiterInfoAPI(APIView):
     @extend_schema(tags=['Launchpad'], description="Create Get Recruiter Info.",
         responses={200: inline_serializer("LaunchpadRecruiterInfoResponse", fields={
@@ -996,6 +1014,7 @@ class GetRecruiterInfoAPI(APIView):
             return CustomResponse(general_message="Recruiter not found.").get_failure_response()
 
 
+@public_endpoint(reason="Launchpad token refresh")
 class RefreshTokenAPI(APIView):
     @extend_schema(tags=['Launchpad'], description="Create Refresh Token.",
         responses={200: inline_serializer("LaunchpadRefreshTokenResponse", fields={
@@ -1201,8 +1220,8 @@ class ListLaunchpadStudentsAPI(APIView):
 
             except LaunchpadJobTasks.DoesNotExist:
                 return CustomResponse(general_message="Job task not found.").get_failure_response()
-            except Exception as e:
-                return CustomResponse(general_message=str(e)).get_failure_response()
+            except Exception:
+                return CustomResponse(general_message=hidden_error("launchpad_job_task")).get_failure_response()
 
         else:
 
@@ -2183,7 +2202,7 @@ class ApplicationFinalDecisionAPI(APIView):
             ).get_failure_response()
         except Exception as e:
             return CustomResponse(
-                message={'detail': [str(e)]},
+                message={'detail': [hidden_error("launchpad_application_decision")]},
                 general_message="Application final decision failed"
             ).get_failure_response()
 
@@ -2217,6 +2236,7 @@ class DeleteCompanyAPI(APIView):
 
 
 #<--------------------------------------------------- old launchpad ------------------------------------------------->
+@public_endpoint(reason="Public Launchpad leaderboard")
 class Leaderboard(APIView):
     @extend_schema(
         tags=['Launchpad'],
@@ -2316,6 +2336,7 @@ class Leaderboard(APIView):
         )
 
 
+@public_endpoint(reason="Public Launchpad leaderboard")
 class TaskCompletedLeaderboard(APIView):
     @extend_schema(
         tags=['Launchpad'],
@@ -2408,6 +2429,7 @@ class TaskCompletedLeaderboard(APIView):
         )
 
 
+@public_endpoint(reason="Public Launchpad participants")
 class ListParticipantsAPI(APIView):
     @extend_schema(
         tags=['Launchpad'],
@@ -2497,6 +2519,7 @@ class ListParticipantsAPI(APIView):
         )
 
 
+@public_endpoint(reason="Public Launchpad counters")
 class LaunchpadDetailsCount(APIView):
     @extend_schema(tags=['Launchpad'], description="Retrieve Launchpad Details Count.",
         responses={200: inline_serializer("LaunchpadDetailsCountResponse", fields={
@@ -2586,6 +2609,7 @@ class LaunchpadDetailsCount(APIView):
         return CustomResponse(response=level_counts).get_success_response()
 
 
+@public_endpoint(reason="Public Launchpad college stats")
 class CollegeData(APIView):
     @extend_schema(
         tags=['Launchpad'],
@@ -2663,6 +2687,10 @@ class CollegeData(APIView):
         )
 
 
+@public_endpoint(
+    reason="Old Launchpad admin flow",
+    review="C6: old Launchpad admin flow, identity is an email in the request (P0.8, parked)",
+)
 class LaunchPadUser(APIView):
 
     @extend_schema(
@@ -2778,6 +2806,10 @@ class LaunchPadUser(APIView):
         return CustomResponse(message=serializer.errors).get_failure_response()
 
 
+@public_endpoint(
+    reason="Old Launchpad admin flow",
+    review="C6: old Launchpad admin flow, identity is an email in the request (P0.8, parked)",
+)
 class LaunchPadUserPublic(APIView):
 
     @extend_schema(
@@ -2796,6 +2828,10 @@ class LaunchPadUserPublic(APIView):
         return CustomResponse(response=serializer.data).get_success_response()
 
 
+@public_endpoint(
+    reason="Old Launchpad admin flow",
+    review="C6: old Launchpad admin flow, identity is an email in the request (P0.8, parked)",
+)
 class UserProfile(APIView):
 
     @extend_schema(
@@ -2830,6 +2866,10 @@ class UserProfile(APIView):
         return CustomResponse(message=serializer.errors).get_failure_response()
 
 
+@public_endpoint(
+    reason="Old Launchpad admin flow",
+    review="C6: old Launchpad admin flow, identity is an email in the request (P0.8, parked)",
+)
 class UserBasedCollegeData(APIView):
 
     @extend_schema(
@@ -2904,6 +2944,10 @@ class UserBasedCollegeData(APIView):
         )
 
 
+@public_endpoint(
+    reason="Old Launchpad admin flow",
+    review="C6: old Launchpad admin flow, identity is an email in the request (P0.8, parked)",
+)
 class BulkLaunchpadUser(APIView):
 
     @extend_schema(
@@ -2977,6 +3021,10 @@ class BulkLaunchpadUser(APIView):
         ).get_success_response()
 
 
+@public_endpoint(
+    reason="Old Launchpad admin flow",
+    review="C6: old Launchpad admin flow, identity is an email in the request (P0.8, parked)",
+)
 class LaunchPadListAdmin(APIView):
 
     @extend_schema(
@@ -3096,6 +3144,10 @@ class BaseAPI(APIView):
         return user, None
 
 
+@public_endpoint(
+    reason="Old Launchpad admin flow",
+    review="C6: old Launchpad admin flow, identity is an email in the request (P0.8, parked)",
+)
 class UserProfileAPI(BaseAPI):
     def get(self, request, launchpad_id=None):
         user, response = self.get_authenticated_user(request, launchpad_id)
@@ -3119,6 +3171,10 @@ class UserProfileAPI(BaseAPI):
         return CustomResponse(response=data).get_success_response()
 
 
+@public_endpoint(
+    reason="Old Launchpad admin flow",
+    review="C6: old Launchpad admin flow, identity is an email in the request (P0.8, parked)",
+)
 class GetSocialsAPI(BaseAPI):
     def get(self, request, launchpad_id=None):
         user, response = self.get_authenticated_user(request, launchpad_id)
@@ -3129,6 +3185,10 @@ class GetSocialsAPI(BaseAPI):
         return CustomResponse(response=serializer.data).get_success_response()
 
 
+@public_endpoint(
+    reason="Old Launchpad admin flow",
+    review="C6: old Launchpad admin flow, identity is an email in the request (P0.8, parked)",
+)
 class UserLevelsAPI(BaseAPI):
     def get(self, request, launchpad_id=None):
         user, response = self.get_authenticated_user(request, launchpad_id)
@@ -3141,6 +3201,10 @@ class UserLevelsAPI(BaseAPI):
         return CustomResponse(response=serializer.data).get_success_response()
 
 
+@public_endpoint(
+    reason="Old Launchpad admin flow",
+    review="C6: old Launchpad admin flow, identity is an email in the request (P0.8, parked)",
+)
 class UserLogAPI(BaseAPI):
     def get(self, request, launchpad_id=None):
         launchpad_log = request.query_params.get("launchpad_log", False)
@@ -3166,6 +3230,7 @@ class UserLogAPI(BaseAPI):
         return CustomResponse(response=serializer.data).get_success_response()
 
 
+@public_endpoint(reason="Public Launchpad interest group leaderboard")
 class IGLeaderboardView(APIView):
     @extend_schema(tags=['Launchpad'], description="Retrieve I G Leaderboard.",
         responses={200: inline_serializer("LaunchpadIGLeaderboardResponse", fields={
@@ -3271,7 +3336,18 @@ class IGLeaderboardView(APIView):
             data=data, pagination=paginated_queryset.get("pagination")
         )
 
+@public_endpoint(
+    reason="Launchpad password reset request",
+    review="H4: no per-IP throttle yet (P1.5)",
+)
 class ForgotPasswordAPI(APIView):
+    """Start a Launchpad password reset.
+
+    Same answer for every outcome (account found, not found, capped, mail
+    queue down) so the endpoint can't be used to find out which companies or
+    recruiters have an account (audit H4, P1.6).
+    """
+
     @extend_schema(
         tags=['Launchpad'],
         description="Create Forgot Password.",
@@ -3280,7 +3356,7 @@ class ForgotPasswordAPI(APIView):
     )
     def post(self, request):
         serializer = ForgotPasswordSerializer(data=request.data)
-        
+
         if not serializer.is_valid():
             return CustomResponse(
                 message=serializer.errors,
@@ -3289,58 +3365,50 @@ class ForgotPasswordAPI(APIView):
 
         email = serializer.validated_data['email']
         user_type = serializer.validated_data['user_type']
-        
-        # Generate reset token
-        reset_token = secrets.token_urlsafe(32)
-        expires_at = timezone.now() + timedelta(hours=1)  # Token expires in 1 hour
-        
-        try:
-            if user_type == 'company':
-                user = LaunchpadCompanies.objects.get(poc_email=email)
-                user.reset_token = reset_token
-                user.reset_token_expires = expires_at
-                user.save()
-                
-                user_name = user.name or user.poc_name
-                user_email = user.poc_email
-                
-            else:  # recruiter
-                user = LaunchpadRecruiters.objects.get(email=email)
-                user.reset_token = reset_token
-                user.reset_token_expires = expires_at
-                user.save()
-                
-                user_name = user.name
-                user_email = user.email
-            
-            # Send reset email
-            try:
-                reset_link = f"{decouple.config('LAUNCHPAD_FR_DOMAIN_NAME')}/reset-password?token={reset_token}&type={user_type}"
-                send_template_mail(
-                    context={
-                        "email": user_email,
-                        "full_name": user_name,
-                        "reset_link": reset_link,
-                        "expires_in": "1 hour"
-                    },
-                    subject="Password Reset - MuLearn Launchpad",
-                    address=["launchpad-password-reset.html"]
-                )
-            except Exception as e:
-                return CustomResponse(
-                    general_message="Failed to send reset email. Please try again."
-                ).get_failure_response()
-            
-            return CustomResponse(
-                general_message="Password reset link has been sent to your email."
-            ).get_success_response()
-            
-        except (LaunchpadCompanies.DoesNotExist, LaunchpadRecruiters.DoesNotExist):
-            # Don't reveal if user exists or not for security
-            return CustomResponse(
-                general_message="If an account with this email exists, a password reset link has been sent."
-            ).get_success_response()
 
+        if user_type == 'company':
+            # poc_email is not unique: .first() instead of .get(), which
+            # crashed (500) only for emails that exist.
+            user = LaunchpadCompanies.objects.filter(poc_email=email).order_by("pk").first()
+            user_name = user and (user.name or user.poc_name)
+            user_email = user and user.poc_email
+        else:  # recruiter
+            user = LaunchpadRecruiters.objects.filter(email=email).order_by("pk").first()
+            user_name = user and user.name
+            user_email = user and user.email
+
+        # Read before deciding, and never raise: a missing setting must not
+        # turn into an error that only real accounts get.
+        frontend = decouple.config('LAUNCHPAD_FR_DOMAIN_NAME', default="")
+        if user and not frontend:
+            security_log.error("launchpad_reset_domain_missing")
+            user = None
+
+        if user and allow_reset_email(f"launchpad_{user_type}", user.pk):
+            reset_token = secrets.token_urlsafe(32)
+            user.reset_token = reset_token
+            user.reset_token_expires = timezone.now() + timedelta(hours=1)
+            user.save(update_fields=["reset_token", "reset_token_expires", "updated_at"])
+
+            reset_link = f"{frontend}/reset-password?token={reset_token}&type={user_type}"
+            queue_reset_email(
+                {
+                    "email": user_email,
+                    "full_name": user_name,
+                    "reset_link": reset_link,
+                    "expires_in": "1 hour",
+                },
+                "Password Reset - MuLearn Launchpad",
+                ["launchpad-password-reset.html"],
+                kind=f"launchpad_{user_type}",
+                account_id=user.pk,
+            )
+
+        return CustomResponse(
+            general_message=LAUNCHPAD_RESET_SENT_MESSAGE
+        ).get_success_response()
+
+@public_endpoint(reason="Launchpad password reset with the emailed token")
 class ResetPasswordAPI(APIView):
     @extend_schema(
         tags=['Launchpad'],
@@ -3370,6 +3438,7 @@ class ResetPasswordAPI(APIView):
             general_message="Password has been reset successfully. You can now login with your new password."
         ).get_success_response()
 
+@public_endpoint(reason="Launchpad password reset: check the emailed token")
 class VerifyResetTokenAPI(APIView):
     @extend_schema(tags=['Launchpad'], description="Create Verify Reset Token.",
         responses={200: inline_serializer("LaunchpadVerifyResetTokenResponse", fields={

@@ -14,6 +14,7 @@ from utils.meeting_links import meeting_link_context
 from utils.types import OrganizationType
 from . import serializers
 from api.dashboard.events.serializers import EventCalendarItemSerializer
+from utils.public_endpoint import public_endpoint
 
 
 def _parse_month(month_str):
@@ -74,6 +75,7 @@ SESSION_PREFETCH = Prefetch(
 )
 
 
+@public_endpoint(reason="Public calendar")
 class IGMentorSessionCalendar(APIView):
     @extend_schema(
         tags=['Calendar'],
@@ -126,6 +128,7 @@ class IGMentorSessionCalendar(APIView):
         }).get_success_response()
 
 
+@public_endpoint(reason="Public calendar")
 class CampusMentorSessionCalendar(APIView):
     @extend_schema(
         tags=['Calendar'],
@@ -194,6 +197,7 @@ EVENT_PREFETCH = Prefetch(
 )
 
 
+@public_endpoint(reason="Public calendar")
 class EventCalendar(APIView):
     @extend_schema(
         tags=['Calendar'],
@@ -245,6 +249,7 @@ class EventCalendar(APIView):
         }).get_success_response()
 
 
+@public_endpoint(reason="Public calendar")
 class IGEventCalendar(APIView):
     @extend_schema(
         tags=['Calendar'],
@@ -301,6 +306,7 @@ class IGEventCalendar(APIView):
 # Company Session Calendar
 # ---------------------------------------------------------------------------
 
+@public_endpoint(reason="Public calendar")
 class CompanySessionCalendar(APIView):
     @extend_schema(
         tags=['Calendar'],
@@ -353,6 +359,7 @@ class CompanySessionCalendar(APIView):
         }).get_success_response()
 
 
+@public_endpoint(reason="Public calendar")
 class CampusEventCalendar(APIView):
     @extend_schema(
         tags=['Calendar'],
@@ -407,6 +414,7 @@ class CampusEventCalendar(APIView):
         }).get_success_response()
 
 
+@public_endpoint(reason="Public calendar")
 class CompanyEventCalendar(APIView):
     @extend_schema(
         tags=['Calendar'],

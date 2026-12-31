@@ -19,6 +19,7 @@ import logging
 import time
 from django.core.cache import cache
 from mu_celery.leaderboard_cron import _build_students_leaderboard, STUDENTS_ALL_KEY, TTL
+from utils.public_endpoint import public_endpoint
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +142,7 @@ def page_requested(request):
 STUDENT_FIELDS = ("muid", "full_name", "total_karma", "institution", "profile_pic")
 
 
+@public_endpoint(reason="Public leaderboard")
 class StudentsLeaderboard(APIView):
     @leaderboard_schema(STUDENT_FIELDS)
     def get(self, request):
@@ -151,6 +153,7 @@ class StudentsLeaderboard(APIView):
         return CustomResponse(response=data).get_success_response()
 
 
+@public_endpoint(reason="Public leaderboard")
 class StudentsMonthlyLeaderboard(APIView):
     @leaderboard_schema(STUDENT_FIELDS)
     def get(self, request):
@@ -168,6 +171,7 @@ class StudentsMonthlyLeaderboard(APIView):
         return CustomResponse(response=data).get_success_response()
 
 
+@public_endpoint(reason="Public leaderboard")
 class CollegeLeaderboard(APIView):
     @leaderboard_schema(("id", "code", "title", "total_karma", "total_students"))
     def get(self, request):
@@ -177,6 +181,7 @@ class CollegeLeaderboard(APIView):
         return CustomResponse(response=list(college_board()[:20])).get_success_response()
 
 
+@public_endpoint(reason="Public leaderboard")
 class CollegeMonthlyLeaderboard(APIView):
     @leaderboard_schema(("id", "code", "title", "total_karma", "students"))
     def get(self, request):
@@ -193,6 +198,7 @@ class CollegeMonthlyLeaderboard(APIView):
         data = get_or_rebuild_leaderboard(college_monthly_key, _build_college_monthly_leaderboard)
         return CustomResponse(response=data).get_success_response()
 
+@public_endpoint(reason="Public leaderboard")
 class WadhwaniCollegeLeaderboard(APIView):
     @extend_schema(
         tags=['Leaderboard'],
@@ -261,6 +267,7 @@ class WadhwaniCollegeLeaderboard(APIView):
 
 
 
+@public_endpoint(reason="Public leaderboard")
 class WadhwaniZonalLeaderboard(APIView):
     @extend_schema(
         tags=['Leaderboard'],
@@ -296,6 +303,7 @@ class WadhwaniZonalLeaderboard(APIView):
         zone_leaderboard = (
             Organization.objects.filter(
                 org_type=OrganizationType.COLLEGE.value,
+                district__isnull=False,  # no district, no zone to rank
                 user_organization_link_org__user__user_role_link_user__role__title=RoleType.STUDENT.value,
                 user_organization_link_org__user__exist_in_guild=True,
                 user_organization_link_org__user__karma_activity_log_user__task__in=wadhwani_task_ids,
@@ -327,6 +335,7 @@ class WadhwaniZonalLeaderboard(APIView):
         ))
 
 
+@public_endpoint(reason="Public leaderboard")
 class IGMentorLeaderboard(APIView):
     @extend_schema(
         tags=['Leaderboard'],
@@ -393,6 +402,7 @@ class IGMentorLeaderboard(APIView):
         return CustomResponse(response=serialized.data).get_success_response()
 
 
+@public_endpoint(reason="Public leaderboard")
 class CampusMentorLeaderboard(APIView):
     @extend_schema(
         tags=['Leaderboard'],
@@ -456,6 +466,7 @@ class CampusMentorLeaderboard(APIView):
         return CustomResponse(response=serialized.data).get_success_response()
 
 
+@public_endpoint(reason="Public leaderboard")
 class CompanyMentorLeaderboard(APIView):
     @extend_schema(
         tags=['Leaderboard'],

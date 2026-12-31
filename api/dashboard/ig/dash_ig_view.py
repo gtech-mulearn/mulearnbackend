@@ -22,6 +22,7 @@ from utils.utils import CommonUtils, DiscordWebhooks
 from .dash_ig_serializer import (
     InterestGroupSerializer,
     InterestGroupCreateUpdateSerializer,
+    InterestGroupLeadSummarySerializer,
     InterestGroupRequestSerializer,
     InterestGroupRequestGetSerializer,
     PublicInterestGroupSerializer,
@@ -37,6 +38,7 @@ from utils.types import RoleType
 from utils.utils import DateTimeUtils
 from drf_spectacular.utils import extend_schema
 from api.notification.notifications_utils import NotificationUtils
+from utils.public_endpoint import public_endpoint
 
 
 def _validate_muids(request_data, fields=("leads", "mentors", "thinktank")):
@@ -231,6 +233,43 @@ class InterestGroupAPI(APIView):
         responses={200: InterestGroupSerializer},
     )
     def get(self, request):
+        scope = request.query_params.get("scope")
+        if scope is not None:
+            if scope != "lead":
+                return CustomResponse(
+                    general_message="Invalid scope parameter. Allowed value: 'lead'."
+                ).get_failure_response()
+
+            from utils.task_verification import get_user_ig_lead_igs
+
+            user_id = JWTUtils.fetch_user_id(request)
+            ig_queryset = get_user_ig_lead_igs(user_id).select_related(
+                "created_by", "updated_by"
+            )
+            if not ig_queryset.exists():
+                # Distinguish "has no IG Lead roles" vs "led IG is inactive"
+                from utils.task_verification import get_user_ig_lead_codes
+
+                if not get_user_ig_lead_codes(user_id):
+                    return CustomResponse(
+                        general_message="You do not have the required role to access this page."
+                    ).get_unauthorized_response()
+
+            ig_queryset = ig_queryset.order_by("name")
+
+            paginated_queryset = CommonUtils.get_paginated_queryset(
+                ig_queryset,
+                request,
+                ["name", "code"],
+                {"name": "name", "code": "code"},
+            )
+            ig_serializer_data = InterestGroupLeadSummarySerializer(
+                paginated_queryset.get("queryset"), many=True
+            ).data
+            return CustomResponse().paginated_response(
+                data=ig_serializer_data, pagination=paginated_queryset.get("pagination")
+            )
+
         # Prefetching user_ig_link_ig loaded every member of every IG on the
         # page; the serializer only reads the active mentors.
         ig_queryset = (
@@ -1329,6 +1368,7 @@ def _cached_ig_list(key, build):
     return cached_ig_list(key, build, IG_LIST_CACHE_TTL)
 
 
+@public_endpoint(reason="Interest group list (logged-in users get more, checked in code)")
 class InterestGroupListApi(APIView):
     @extend_schema(
         tags=['Dashboard - Ig'],
@@ -1361,6 +1401,7 @@ class InterestGroupListApi(APIView):
         return json.loads(json.dumps(serializer.data, default=str))
 
 
+@public_endpoint(reason="Public interest group list")
 class PublicInterestGroupListApi(APIView):
     @extend_schema(
         tags=['Dashboard - Ig'],

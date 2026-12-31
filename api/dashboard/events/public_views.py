@@ -31,6 +31,7 @@ from .serializers import (
 from drf_spectacular.utils import extend_schema, inline_serializer, OpenApiResponse
 from rest_framework import serializers as s
 from api.dashboard.task.dash_task_serializer import TaskListPublicSerializer
+from utils.public_endpoint import public_endpoint
 
 
 
@@ -303,6 +304,7 @@ def _fully_public_events_queryset(request, *, featured_only=False):
     return events.order_by('-start_datetime', 'id')
 
 
+@public_endpoint(reason="Public events")
 class PublicEventListAPI(APIView):
     """
     GET /api/v1/public/events/
@@ -344,6 +346,7 @@ class PublicEventListAPI(APIView):
         )
 
 
+@public_endpoint(reason="Public events")
 class PublicEventFeaturedAPI(APIView):
     """
     GET /api/v1/public/events/featured/
@@ -378,6 +381,7 @@ class PublicEventFeaturedAPI(APIView):
         )
 
 
+@public_endpoint(reason="Public events")
 class PublicEventDetailAPI(APIView):
     """
     GET /api/v1/public/events/<event_id>/
@@ -585,6 +589,7 @@ class EventInterestAPI(APIView):
         ).get_success_response()
 
 
+@public_endpoint(reason="Public events")
 class EventCalendarAPI(APIView):
     """
     GET /events/calendar/

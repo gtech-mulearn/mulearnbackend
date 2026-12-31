@@ -82,6 +82,14 @@ class CustomResponse:
             status=http_status_code,
         )
 
+    def get_forbidden_response(self) -> Response:
+        """403: the caller is known but not allowed (role, capability, scope).
+        Validation problems stay 400 (get_failure_response)."""
+        return self.get_failure_response(
+            status_code=status.HTTP_403_FORBIDDEN,
+            http_status_code=status.HTTP_403_FORBIDDEN,
+        )
+
     def get_unauthorized_response(
             self
     ) -> Response:
