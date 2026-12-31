@@ -130,9 +130,6 @@ class CampusProgram(models.Model):
     def proof_types_list(self):
         return self.proof_types.split(",") if self.proof_types else []
 
-    def set_proof_types(self, values):
-        self.proof_types = ",".join(values) if values else None
-
 
 class CampusMument(models.Model):
     """Mument details. end_date >= start_date + 30 days, checked on submit."""

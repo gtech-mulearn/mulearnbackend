@@ -5,13 +5,13 @@ from rest_framework.views import APIView
 
 from api.dashboard.campus.dash_campus_helper import get_campus_context
 from db.campus_submission import CampusPointsLedger, CampusSubmission
-from db.user import User
-from utils.permission import CustomizePermission, JWTUtils, has_role, role_required
+from utils.permission import CustomizePermission, has_role, role_required
 from utils.response import CustomResponse
 from utils.utils import CommonUtils
 
 from .. import audit, queries
-from ..permissions import CAMPUS_LEAD_ROLES, REVIEWER_ROLES
+from ..errors import SubmissionError, error_response, failure, not_found
+from ..permissions import CAMPUS_LEAD_ROLES, REVIEWER_ROLES, current_user
 from . import services
 from .serializers import (
     SubmissionCreateSerializer,
@@ -23,24 +23,6 @@ from .serializers import (
 
 SORT_FIELDS = {"updated_at": "updated_at", "created_at": "created_at"}
 TAGS = ["Dashboard - Campus Score"]
-
-
-def _failure(message, code=400, errors=None):
-    return CustomResponse(general_message=message, message=errors or {}).get_failure_response(
-        status_code=code, http_status_code=code,
-    )
-
-
-def _not_found():
-    return _failure("Submission not found.", http_status.HTTP_404_NOT_FOUND)
-
-
-def _from_error(error):
-    return _failure(error.message, error.status_code, error.errors)
-
-
-def _actor(request):
-    return User.objects.get(id=JWTUtils.fetch_user_id(request))
 
 
 def _net_points():
@@ -123,9 +105,9 @@ class CampusSubmissionListCreateAPI(APIView):
             return CustomResponse(message=serializer.errors).get_failure_response()
 
         try:
-            submission = services.create_submission(org, _actor(request), serializer.validated_data)
-        except services.SubmissionError as e:
-            return _from_error(e)
+            submission = services.create_submission(org, current_user(request), serializer.validated_data)
+        except SubmissionError as e:
+            return error_response(e)
         return CustomResponse(
             general_message="Submission saved as draft.",
             response={
@@ -156,7 +138,7 @@ class CampusSubmissionDetailAPI(APIView):
             return error
         submission = queries.get_own_submission(org, submission_id)
         if submission is None:
-            return _not_found()
+            return not_found()
         return CustomResponse(response=submission_detail(submission)).get_success_response()
 
     @role_required(CAMPUS_LEAD_ROLES)
@@ -175,17 +157,17 @@ class CampusSubmissionDetailAPI(APIView):
             return error
         submission = queries.get_own_submission(org, submission_id)
         if submission is None:
-            return _not_found()
+            return not_found()
         if submission.status not in queries.EDITABLE_STATUSES:
-            return _failure(f"A {submission.status} submission can't be edited.", http_status.HTTP_409_CONFLICT)
+            return failure(f"A {submission.status} submission can't be edited.", http_status.HTTP_409_CONFLICT)
 
         serializer = SubmissionUpdateSerializer(data=request.data, context={"submission": submission})
         if not serializer.is_valid():
             return CustomResponse(message=serializer.errors).get_failure_response()
         try:
-            services.update_submission(submission, _actor(request), serializer.validated_data)
-        except services.SubmissionError as e:
-            return _from_error(e)
+            services.update_submission(submission, current_user(request), serializer.validated_data)
+        except SubmissionError as e:
+            return error_response(e)
 
         submission = queries.get_own_submission(org, submission_id)
         return CustomResponse(
@@ -206,11 +188,11 @@ class CampusSubmissionDetailAPI(APIView):
             return error
         submission = queries.get_own_submission(org, submission_id)
         if submission is None:
-            return _not_found()
+            return not_found()
         try:
-            services.delete_submission(submission, _actor(request))
-        except services.SubmissionError as e:
-            return _from_error(e)
+            services.delete_submission(submission, current_user(request))
+        except SubmissionError as e:
+            return error_response(e)
         return CustomResponse(general_message="Submission deleted.").get_success_response()
 
 
@@ -232,11 +214,11 @@ class CampusSubmissionSubmitAPI(APIView):
             return error
         submission = queries.get_own_submission(org, submission_id)
         if submission is None:
-            return _not_found()
+            return not_found()
         try:
-            submission = services.submit_submission(submission, _actor(request))
-        except services.SubmissionError as e:
-            return _from_error(e)
+            submission = services.submit_submission(submission, current_user(request))
+        except SubmissionError as e:
+            return error_response(e)
         return CustomResponse(
             general_message="Submission sent for review.",
             response={"id": submission.id, "status": submission.status},
@@ -265,7 +247,7 @@ class CampusSubmissionTimelineAPI(APIView):
                 return error
             submission = queries.get_own_submission(org, submission_id)
         if submission is None:
-            return _not_found()
+            return not_found()
 
         history = audit.submission_history(submission.id)
         return CustomResponse(

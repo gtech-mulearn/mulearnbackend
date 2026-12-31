@@ -1,7 +1,5 @@
 """Admin activity log for campus score: the campus submission and CVP task rows
 of system_action_log (there is no separate campus log)."""
-import datetime
-
 from django.db.models import Q
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework.views import APIView
@@ -13,16 +11,10 @@ from utils.response import CustomResponse
 from utils.utils import CommonUtils
 
 from .. import audit
+from ..dates import filter_ist_dates
 from ..errors import failure
 from ..permissions import LOG_ROLES
 from .serializers import log_row
-
-
-def _parse_date(value):
-    try:
-        return datetime.date.fromisoformat(value)
-    except (TypeError, ValueError):
-        return None
 
 
 class CampusSubmissionLogAPI(APIView):
@@ -39,8 +31,8 @@ class CampusSubmissionLogAPI(APIView):
             OpenApiParameter("org_id", str, description="Rows for this campus's submissions"),
             OpenApiParameter("action_type", str, description="Comma-separated"),
             OpenApiParameter("actor", str, description="MUID or user id"),
-            OpenApiParameter("date_from", str, description="YYYY-MM-DD"),
-            OpenApiParameter("date_to", str, description="YYYY-MM-DD"),
+            OpenApiParameter("date_from", str, description="YYYY-MM-DD, IST"),
+            OpenApiParameter("date_to", str, description="YYYY-MM-DD, IST"),
             OpenApiParameter("pageIndex", int),
             OpenApiParameter("perPage", int),
         ],
@@ -72,12 +64,9 @@ class CampusSubmissionLogAPI(APIView):
             queryset = queryset.filter(action_type__in=wanted)
         if actor := params.get("actor"):
             queryset = queryset.filter(Q(actor_user_id=actor) | Q(actor_user__muid=actor))
-        for key, lookup in (("date_from", "created_at__date__gte"), ("date_to", "created_at__date__lte")):
-            if params.get(key):
-                day = _parse_date(params[key])
-                if day is None:
-                    return failure(f"{key} must be YYYY-MM-DD.")
-                queryset = queryset.filter(**{lookup: day})
+        queryset, error = filter_ist_dates(queryset, "created_at", params)
+        if error:
+            return failure(error)
 
         queryset = queryset.select_related("actor_user").order_by("-created_at", "-pk")
         paginated = CommonUtils.get_paginated_queryset(queryset, request, [])

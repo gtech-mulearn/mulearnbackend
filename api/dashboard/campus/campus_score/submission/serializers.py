@@ -27,6 +27,7 @@ from db.task import InterestGroup
 from db.user import User
 
 from .. import queries
+from .submit_checks import lc_source_errors
 
 MAX_MEMBERS = 500
 http_url = URLValidator(schemes=["http", "https"])
@@ -82,14 +83,14 @@ class LcDetailsSerializer(serializers.Serializer):
         return list(dict.fromkeys(value))  # drop repeats, keep order
 
     def validate(self, attrs):
-        # Mirrors chk_campus_program_source, so the lead gets a 400, not a 500.
-        # On edit, keys the request leaves out keep their stored value.
+        # On edit, keys the request leaves out keep their stored value. The edit
+        # checks this again after it locks the submission.
         effective = {**self.context.get("current", {}), **attrs}
-        program_type = effective.get("program_type")
-        if program_type == CampusProgram.ProgramType.LC_SESSION and effective.get("event_id"):
-            raise serializers.ValidationError({"event_id": "Not allowed for an LC session."})
-        if program_type == CampusProgram.ProgramType.WORKSHOP and effective.get("circle_meeting_id"):
-            raise serializers.ValidationError({"circle_meeting_id": "Not allowed for a workshop."})
+        errors = lc_source_errors(
+            effective.get("program_type"), effective.get("circle_meeting_id"), effective.get("event_id"),
+        )
+        if errors:
+            raise serializers.ValidationError(errors)
         return attrs
 
 

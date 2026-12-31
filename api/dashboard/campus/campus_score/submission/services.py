@@ -8,6 +8,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from db.campus_submission import (
+    CampusCvpTask,
     CampusMument,
     CampusProgram,
     CampusSubmission,
@@ -66,6 +67,31 @@ def _lock_event(event_id):
     if event is None:
         message = "This event has been cancelled or removed."
         raise SubmissionError(message, 409, {"event_id": [message]})
+
+
+def _lock_cvp_task(task_id, org_id, submission_id=None):
+    """Lock the CVP task a draft is about to claim, then check the claim again:
+    the serializer checked it before the transaction, so two saves at once could
+    both pass. Call inside the write's transaction."""
+    task = CampusCvpTask.objects.select_for_update().filter(id=task_id, deleted_at__isnull=True).first()
+    if task is None:
+        message = "CVP task not found."
+    elif queries.cvp_claimed(task_id, org_id, submission_id):
+        message = "Your campus already has another submission for this CVP task."
+    else:
+        return
+    raise SubmissionError(message, 409, {"cvp_task_id": [message]})
+
+
+def _check_lc_source(program, details):
+    """Check the program type and its link against the locked row: another edit
+    may have changed them since the serializer read them."""
+    errors = submit_checks.lc_source_errors(*(
+        details.get(field, getattr(program, field))
+        for field in ("program_type", "circle_meeting_id", "event_id")
+    ))
+    if errors:
+        raise SubmissionError(" ".join(errors.values()), 409, {k: [v] for k, v in errors.items()})
 
 
 def _apply(instance, values, actor):
@@ -172,6 +198,8 @@ def create_submission(org, actor, data):
     with transaction.atomic():
         if submission_type == Type.LC and details.get("event_id"):
             _lock_event(details["event_id"])
+        elif submission_type == Type.CVP and details.get("cvp_task_id"):
+            _lock_cvp_task(details["cvp_task_id"], org.id)
 
         # The parent points to the detail row, so the detail row comes first.
         if submission_type == Type.LC:
@@ -238,8 +266,15 @@ def update_submission(submission, actor, data):
         sub = _lock(submission, queries.EDITABLE_STATUSES, "edited")
         details = data.get("details")
         members = data.get("members")
-        if sub.submission_type == Type.LC and details and details.get("event_id"):
-            _lock_event(details["event_id"])
+        if sub.submission_type == Type.LC and details:
+            _check_lc_source(sub.campus_program, details)
+            if details.get("event_id"):
+                _lock_event(details["event_id"])
+        elif sub.submission_type == Type.CVP and details:
+            # An unchanged task isn't rechecked, as in the serializer.
+            task_id = details.get("cvp_task_id")
+            if task_id and task_id != sub.cvp_task_id:
+                _lock_cvp_task(task_id, sub.org_id, sub.id)
 
         parent_values = _pick(data, ["title", "description", "drive_url"])
         for field in ("description", "drive_url"):

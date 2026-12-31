@@ -1,38 +1,25 @@
 """Review queue, detail and actions for CAT and Admin. A reviewer can't act on
 submissions from a campus they belong to; revoke is Admin only."""
-import datetime
-
 from django.db.models import Exists, OuterRef, Q, Subquery
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework.views import APIView
 
 from db.campus_submission import CampusSubmission, CampusSubmissionIgLink
 from db.mentor import SystemActionLog
-from db.user import User
 from utils.permission import CustomizePermission, JWTUtils, has_role, role_required
 from utils.response import CustomResponse
 from utils.utils import CommonUtils
 
 from .. import audit, queries
+from ..dates import filter_ist_dates
 from ..errors import SubmissionError, error_response, failure, not_found
-from ..permissions import REVIEWER_ROLES, REVOKE_ROLES
+from ..permissions import REVIEWER_ROLES, REVOKE_ROLES, current_user
 from . import services
 from .serializers import ReviewActionSerializer, queue_item, review_detail
 
 TAGS = ["Dashboard - Campus Score Review"]
 DEFAULT_QUEUE_STATUSES = [CampusSubmission.Status.SUBMITTED, CampusSubmission.Status.RESUBMITTED]
 SORT_FIELDS = {"submitted_at": "submitted_at", "updated_at": "updated_at", "created_at": "created_at"}
-
-
-def _actor(request):
-    return User.objects.get(id=JWTUtils.fetch_user_id(request))
-
-
-def _parse_date(value):
-    try:
-        return datetime.date.fromisoformat(value)
-    except (TypeError, ValueError):
-        return None
 
 
 def _last_submitted_at():
@@ -61,8 +48,8 @@ class CampusReviewQueueAPI(APIView):
             OpenApiParameter("submission_type", str, description="LC, MUMENT, IP or CVP"),
             OpenApiParameter("org_id", str),
             OpenApiParameter("ig_id", str),
-            OpenApiParameter("date_from", str, description="Submitted on or after (YYYY-MM-DD)"),
-            OpenApiParameter("date_to", str, description="Submitted on or before (YYYY-MM-DD)"),
+            OpenApiParameter("date_from", str, description="Submitted on or after (YYYY-MM-DD, IST)"),
+            OpenApiParameter("date_to", str, description="Submitted on or before (YYYY-MM-DD, IST)"),
             OpenApiParameter("search", str, description="Matches title or campus"),
             OpenApiParameter("sortBy", str, description="submitted_at, updated_at or created_at"),
             OpenApiParameter("pageIndex", int),
@@ -93,12 +80,9 @@ class CampusReviewQueueAPI(APIView):
             queryset = queryset.filter(Q(Exists(has_ig)) | Q(impact_project__ig_id=ig_id))
 
         queryset = queryset.annotate(submitted_at=_last_submitted_at())
-        for key, lookup in (("date_from", "submitted_at__date__gte"), ("date_to", "submitted_at__date__lte")):
-            if params.get(key):
-                day = _parse_date(params[key])
-                if day is None:
-                    return failure(f"{key} must be YYYY-MM-DD.")
-                queryset = queryset.filter(**{lookup: day})
+        queryset, error = filter_ist_dates(queryset, "submitted_at", params)
+        if error:
+            return failure(error)
 
         queryset = queryset.select_related("org", "created_by").order_by("submitted_at", "pk")
         paginated = CommonUtils.get_paginated_queryset(
@@ -146,7 +130,7 @@ class _ReviewActionAPI(APIView):
             return CustomResponse(message=serializer.errors).get_failure_response()
         try:
             submission = services.review_submission(
-                submission_id, _actor(request), self.action, serializer.validated_data.get("note"),
+                submission_id, current_user(request), self.action, serializer.validated_data.get("note"),
             )
         except SubmissionError as e:
             return error_response(e)

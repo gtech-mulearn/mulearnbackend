@@ -66,6 +66,15 @@ def _member_problems(org_id, users, label):
     return problems
 
 
+def lc_source_errors(program_type, circle_meeting_id, event_id):
+    """Mirrors chk_campus_program_source, so the lead gets a 400, not a 500."""
+    if program_type == CampusProgram.ProgramType.LC_SESSION and event_id:
+        return {"event_id": "Not allowed for an LC session."}
+    if program_type == CampusProgram.ProgramType.WORKSHOP and circle_meeting_id:
+        return {"circle_meeting_id": "Not allowed for a workshop."}
+    return {}
+
+
 # ── per type: each returns (details errors dict, members errors list) ────────
 
 def _check_lc(sub, today, now):

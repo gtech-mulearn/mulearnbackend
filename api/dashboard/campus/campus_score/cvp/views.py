@@ -5,24 +5,19 @@ from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework.views import APIView
 
 from db.campus_submission import CampusCvpTask, CampusSubmission
-from db.user import User
-from utils.permission import CustomizePermission, JWTUtils, role_required
+from utils.permission import CustomizePermission, role_required
 from utils.response import CustomResponse
 from utils.utils import CommonUtils
 
 from .. import queries
 from ..errors import SubmissionError, error_response, failure, not_found
-from ..permissions import CVP_MANAGER_ROLES
+from ..permissions import CVP_MANAGER_ROLES, current_user
 from . import services
 from .serializers import CvpTaskWriteSerializer, task_data
 
 TAGS = ["Dashboard - Campus Score CVP"]
 SUBMISSIONS = "campus_submission_cvp_task"
 SORT_FIELDS = {"end_date": "end_date", "start_date": "start_date", "created_at": "created_at"}
-
-
-def _actor(request):
-    return User.objects.get(id=JWTUtils.fetch_user_id(request))
 
 
 def _with_counts(queryset):
@@ -80,7 +75,7 @@ class CvpTaskListCreateAPI(APIView):
         serializer = CvpTaskWriteSerializer(data=request.data)
         if not serializer.is_valid():
             return CustomResponse(message=serializer.errors).get_failure_response()
-        task = services.create_task(_actor(request), serializer.validated_data)
+        task = services.create_task(current_user(request), serializer.validated_data)
         return CustomResponse(general_message="CVP task created.", response=task_data(task)).get_success_response()
 
 
@@ -132,7 +127,7 @@ class CvpTaskDetailAPI(APIView):
         if not serializer.is_valid():
             return CustomResponse(message=serializer.errors).get_failure_response()
         try:
-            task = services.update_task(task_id, _actor(request), serializer.validated_data)
+            task = services.update_task(task_id, current_user(request), serializer.validated_data)
         except SubmissionError as e:
             return error_response(e)
         return CustomResponse(general_message="CVP task updated.", response=task_data(task)).get_success_response()
@@ -147,7 +142,7 @@ class CvpTaskDetailAPI(APIView):
     )
     def delete(self, request, task_id):
         try:
-            services.delete_task(task_id, _actor(request))
+            services.delete_task(task_id, current_user(request))
         except SubmissionError as e:
             return error_response(e)
         return CustomResponse(general_message="CVP task deleted.").get_success_response()

@@ -32,8 +32,10 @@ def leaderboard_key(year=None, month=None):
     try:
         version = cache.get(f"{period}:version")
     except Exception:
+        # Not v0: that board may have been dropped since. A one-time key makes
+        # this request rebuild instead of serving it.
         logger.warning("Could not read the version of %s", period, exc_info=True)
-        version = None
+        return f"{period}:unversioned:{uuid.uuid4().hex}"
     return f"{period}:v{version or 0}"
 
 
