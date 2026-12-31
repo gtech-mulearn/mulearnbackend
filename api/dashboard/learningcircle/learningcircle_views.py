@@ -18,6 +18,7 @@ from db.learning_circle import (
 from db.task import KarmaActivityLog
 from db.user import UserDomains, User
 from django.conf import settings
+from api.dashboard.campus.campus_score import guards as campus_score_guards
 from api.notification.broadcast_utils import BroadcastUtils
 from api.notification.service import NotificationService
 from api.notification.types import NotificationType
@@ -244,6 +245,10 @@ class LearningCircleView(APIView):
             return CustomResponse(
                 general_message="You do not have permission to delete this Learning Circle"
             ).get_failure_response()
+        if campus_score_guards.circle_linked(learning_circle.id):
+            return campus_score_guards.conflict(
+                "This Learning Circle has a session claimed by a campus submission, so it can't be deleted."
+            )
         learning_circle.delete()
         return CustomResponse(
             general_message="Learning Circle deleted successfully"
@@ -401,6 +406,10 @@ class LearningCircleMeetingView(APIView):
             return CustomResponse(
                 general_message="You do not have permission to delete this Circle Meeting"
             ).get_failure_response()
+        if campus_score_guards.meeting_linked(circle_meeting.id):
+            return campus_score_guards.conflict(
+                "This meeting is claimed by a campus submission, so it can't be deleted."
+            )
         circle_meeting.delete()
         return CustomResponse(
             general_message="Circle Meeting deleted successfully"

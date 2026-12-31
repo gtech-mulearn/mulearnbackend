@@ -80,6 +80,12 @@ class NotificationType(str, Enum):
     INTERN_TASK_RETURNED           = "INTERN_TASK_RETURNED"            # Lead: an Appraiser returned a verified task
     INTERN_APPRAISAL_OVERDUE       = "INTERN_APPRAISAL_OVERDUE"        # Appraisers: tasks past the appraisal target
 
+    # ── Campus Score (current Campus Lead of the submission's campus) ─────────
+    CAMPUS_SUBMISSION_APPROVED          = "CAMPUS_SUBMISSION_APPROVED"           # submission approved, points awarded
+    CAMPUS_SUBMISSION_CHANGES_REQUESTED = "CAMPUS_SUBMISSION_CHANGES_REQUESTED"  # reviewer asked for changes
+    CAMPUS_SUBMISSION_REJECTED          = "CAMPUS_SUBMISSION_REJECTED"           # submission rejected
+    CAMPUS_SUBMISSION_REVOKED           = "CAMPUS_SUBMISSION_REVOKED"            # approval revoked, points reversed
+
     # ── Add more modules below as they are built ──────────────────────────────
     # MENTORSHIP, INTERN, TASKS ...
 
@@ -101,6 +107,7 @@ class Category(str, Enum):
     MEDIA_CONTENT = "MEDIA_CONTENT"
     ADMIN   = "ADMIN"
     INTERN  = "INTERN"
+    CAMPUS  = "CAMPUS"
 
     # Add below as modules are built:
     # MENTORSHIP     = "MENTORSHIP"
@@ -398,6 +405,28 @@ TYPE_META: dict[str, TypeMeta] = {
     NotificationType.INTERN_TENURE_ENDED: TypeMeta(
         category    = Category.INTERN,
         is_personal = False,
+        eligible    = ["IN_APP", "WEBSOCKET"],
+    ),
+
+    # ── Campus Score — campus review results, in-app + websocket ─────────────
+    NotificationType.CAMPUS_SUBMISSION_APPROVED: TypeMeta(
+        category    = Category.CAMPUS,
+        is_personal = True,
+        eligible    = ["IN_APP", "WEBSOCKET"],
+    ),
+    NotificationType.CAMPUS_SUBMISSION_CHANGES_REQUESTED: TypeMeta(
+        category    = Category.CAMPUS,
+        is_personal = True,
+        eligible    = ["IN_APP", "WEBSOCKET"],
+    ),
+    NotificationType.CAMPUS_SUBMISSION_REJECTED: TypeMeta(
+        category    = Category.CAMPUS,
+        is_personal = True,
+        eligible    = ["IN_APP", "WEBSOCKET"],
+    ),
+    NotificationType.CAMPUS_SUBMISSION_REVOKED: TypeMeta(
+        category    = Category.CAMPUS,
+        is_personal = True,
         eligible    = ["IN_APP", "WEBSOCKET"],
     ),
 

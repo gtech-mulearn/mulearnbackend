@@ -165,7 +165,7 @@ def _resolve_ig_mentors(ig, mentor_links=None, mentor_socials_map=None, mentor_p
     return mentors
 
 
-from api.dashboard.ig.impact_project_serializer import ImpactProjectSerializer
+from api.dashboard.ig.impact_project_serializer import IgImpactProjectSerializer
 from utils.media_serializers import IgImagesListSerializer
 
 
@@ -184,7 +184,7 @@ class InterestGroupSerializer(serializers.ModelSerializer):
     status = serializers.ChoiceField(
         choices=["active", "inactive", "requested", "cancelled", "rejected"]
     )
-    impact_projects = ImpactProjectSerializer(
+    impact_projects = IgImpactProjectSerializer(
         source="impact_project_ig",
         many=True,
         read_only=True
@@ -491,7 +491,7 @@ def _strip_emails(entries):
 
 
 class PublicInterestGroupSerializer(serializers.ModelSerializer):
-    impact_projects = ImpactProjectSerializer(source="impact_project_ig", many=True, read_only=True)
+    impact_projects = IgImpactProjectSerializer(source="impact_project_ig", many=True, read_only=True)
 
     class Meta:
         model = InterestGroup

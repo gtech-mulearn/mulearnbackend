@@ -3,6 +3,7 @@ from rest_framework.views import APIView
 
 from db.organization import College, Organization, UserOrganizationLink, Department
 from db.user import User
+from api.dashboard.campus.dash_campus_helper import drop_campus_lead_if_moved, get_user_college_link
 from utils.permission import JWTUtils
 from utils.response import CustomResponse
 from utils.exception import hidden_error
@@ -70,6 +71,7 @@ class CollegeChangeAPI(APIView):
             department = Department.objects.get(id=department_id) if department_id else None
 
             with transaction.atomic():
+                old_link = get_user_college_link(user_id)
                 existing_links = UserOrganizationLink.objects.filter(
                     user_id=user_id,
                     org__org_type=OrganizationType.COLLEGE.value
@@ -136,6 +138,8 @@ class CollegeChangeAPI(APIView):
                         message = f"College linked successfully to {new_organization.title}"
 
                     action = "created"
+
+                drop_campus_lead_if_moved(user_id, old_link)
 
             return CustomResponse(
                 general_message=message, 

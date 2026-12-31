@@ -1,5 +1,5 @@
 from django.core.files.storage import FileSystemStorage
-from django.db.models import Count, Q
+from django.db.models import Count, ProtectedError, Q
 from rest_framework.views import APIView
 from django.db import transaction
 from db.task import InterestGroup
@@ -40,6 +40,7 @@ from utils.utils import DateTimeUtils
 from drf_spectacular.utils import extend_schema
 from api.notification.notifications_utils import NotificationUtils
 from utils.public_endpoint import public_endpoint
+from api.dashboard.campus.campus_score import guards as campus_score_guards
 
 
 def _validate_muids(request_data, fields=("leads", "mentors", "thinktank")):
@@ -504,23 +505,32 @@ class InterestGroupAPI(APIView):
 
         if ig is None:
             return CustomResponse(general_message="invalid ig").get_success_response()
-        ig_role = Role.objects.filter(title=ig.name).first()
-        if ig_role:
-            ig_role.delete()
-        ig_campus_role = Role.objects.filter(
-            title=RoleType.IG_CAMPUS_LEAD_ROLE(ig.code)
-        ).first()
-        if ig_campus_role:
-            ig_campus_role.delete()
-        ig_lead_role = Role.objects.filter(title=RoleType.IG_LEAD_ROLE(ig.code)).first()
-        if ig_lead_role:
-            ig_lead_role.delete()
-        with transaction.atomic():
-            # Its images are no longer used; the cleanup task deletes them.
-            media_service.clear_target(
-                InterestGroup.MEDIA_TARGET_TYPE, ig.id, JWTUtils.fetch_user_id(request)
-            )
-            ig.delete()
+        in_use = "This Interest Group is used by a campus submission, so it can't be deleted."
+        if campus_score_guards.ig_linked(ig.id):
+            return campus_score_guards.conflict(in_use)
+        try:
+            # One transaction: a refused delete must not leave the IG without its roles.
+            with transaction.atomic():
+                ig_role = Role.objects.filter(title=ig.name).first()
+                if ig_role:
+                    ig_role.delete()
+                ig_campus_role = Role.objects.filter(
+                    title=RoleType.IG_CAMPUS_LEAD_ROLE(ig.code)
+                ).first()
+                if ig_campus_role:
+                    ig_campus_role.delete()
+                ig_lead_role = Role.objects.filter(title=RoleType.IG_LEAD_ROLE(ig.code)).first()
+                if ig_lead_role:
+                    ig_lead_role.delete()
+                campus_score_guards.drop_deleted_ig_links(ig.id)
+                # Its images are no longer used; the cleanup task deletes them.
+                media_service.clear_target(
+                    InterestGroup.MEDIA_TARGET_TYPE, ig.id, JWTUtils.fetch_user_id(request)
+                )
+                ig.delete()
+        except ProtectedError:
+            # e.g. a learning circle of this IG with a meeting a submission claims.
+            return campus_score_guards.conflict(in_use)
 
         DiscordWebhooks.general_updates(
             WebHookCategory.INTEREST_GROUP.value,

@@ -142,11 +142,14 @@ def test_login_endpoint_rejects_expired_token(view_cls, method, kwargs):
 def test_C3_transfer_runs_for_capability_holder(has_capability):
     from_org, to_org = mock.Mock(), mock.Mock()
     with mock.patch.object(org, "Organization") as Org, \
+            mock.patch.object(org, "transaction", mock.MagicMock()), \
+            mock.patch.object(org, "move_campus_score_data") as move, \
             mock.patch.object(org, "UserOrganizationLink") as Link:
         Org.objects.filter.return_value.first.side_effect = [from_org, to_org]
         response = call(org.TransferAPI, "post", auth=token(), data={"from_id": "A", "to_id": "B"})
     assert response.status_code == 200
     Link.objects.filter.assert_called_once_with(org=from_org)
+    move.assert_called_once_with(from_org, to_org)
     from_org.delete.assert_called_once()
 
 

@@ -18,6 +18,7 @@ from utils.types import RoleType
 from api.notification.service import NotificationService
 from api.notification.types import NotificationType
 from api.notification.audience import Audience
+from api.dashboard.campus.campus_score import guards as campus_score_guards
 
 from .serializers import (
     EventListItemSerializer,
@@ -729,16 +730,25 @@ class ManageEventDetailAPI(APIView):
         if error:
             return CustomResponse(general_message=error).get_failure_response()
 
-        if event.status == Event.Status.CANCELLED:
-            return CustomResponse(
-                general_message='Event is already cancelled.'
-            ).get_failure_response()
+        with transaction.atomic():
+            # Campus submission drafts lock the same row before claiming an
+            # event, so the claim check holds until the cancellation commits.
+            event = Event.objects.select_for_update().get(pk=event.pk)
+            if event.status == Event.Status.CANCELLED:
+                return CustomResponse(
+                    general_message='Event is already cancelled.'
+                ).get_failure_response()
 
-        old_status = event.status
-        event.status = Event.Status.CANCELLED
-        event.deleted_at = timezone.now()
-        event.updated_by_id = user_id
-        event.save()
+            if campus_score_guards.event_claimed(event.id):
+                return campus_score_guards.conflict(
+                    'This event is claimed by a campus submission, so it can\'t be cancelled.'
+                )
+
+            old_status = event.status
+            event.status = Event.Status.CANCELLED
+            event.deleted_at = timezone.now()
+            event.updated_by_id = user_id
+            event.save()
 
         log_event_action(
             event=event,

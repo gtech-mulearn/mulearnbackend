@@ -21,6 +21,7 @@ from db.task import (
 )
 from db.intern import InternKarmaActivityLog
 from db.user import User, UserSettings, Socials, UserRoleLink
+from api.dashboard.campus.dash_campus_helper import drop_campus_lead_if_moved, get_user_college_link
 from utils.exception import CustomException
 from utils.ig_limits import get_max_interest_groups, max_interest_groups_for_level
 from utils.ig_members import invalidate_ig_list_cache
@@ -589,6 +590,7 @@ class UserProfileEditSerializer(serializers.ModelSerializer):
         with transaction.atomic():
             if "communities" in validated_data:
                 community_data = validated_data.pop("communities", [])
+                old_link = get_user_college_link(instance.id)
                 instance.user_organization_link_user.filter(
                     org__org_type=OrganizationType.COMMUNITY.value
                 ).delete()
@@ -605,6 +607,8 @@ class UserProfileEditSerializer(serializers.ModelSerializer):
                 ]
 
                 UserOrganizationLink.objects.bulk_create(user_organization_links)
+                # The ids aren't limited to communities, so one can be a college.
+                drop_campus_lead_if_moved(instance.id, old_link)
 
             return super().update(instance, validated_data)
 

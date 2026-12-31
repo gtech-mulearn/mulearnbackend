@@ -116,6 +116,8 @@ class Organization(models.Model):
     # would make every one of those annotate() calls raise ValueError.
     cached_total_karma = models.IntegerField(default=0)
     cached_member_count = models.IntegerField(default=0)
+    # Student-only karma for the campus score; refreshed by org_aggregates_cron.
+    cached_student_karma = models.IntegerField(default=0)
 
     class Meta:
         managed = False

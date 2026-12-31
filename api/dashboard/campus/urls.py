@@ -1,4 +1,4 @@
-from django.urls import path
+from django.urls import include, path
 
 from . import campus_views, session_views as campus_session_views
 from . import dashboard_views
@@ -208,6 +208,10 @@ urlpatterns = [
         campus_session_views.CampusSessionListAPI.as_view(),
         name="campus-session-list",
     ),
+
+    # Campus Submission & Scoring. Must stay above the catch-all routes below,
+    # or e.g. campus-score/leaderboard/ would match <str:org_id>/leaderboard/.
+    path("campus-score/", include("api.dashboard.campus.campus_score.urls")),
 
     # Catch-all org_id routes MUST be last (they match any single-segment path)
     path(

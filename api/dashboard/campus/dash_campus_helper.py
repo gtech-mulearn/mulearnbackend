@@ -21,6 +21,19 @@ def get_user_college_link(user_id):
     return links.filter(verified=True).first() or links.first()
 
 
+def drop_campus_lead_if_moved(user_id, old_link):
+    """
+    Remove the user's Campus Lead role when their college is no longer the one
+    in old_link (get_user_college_link() before the change; None = no college).
+    The role has no campus of its own, so a lead who changed college would
+    otherwise act as the new college's lead. Call in the same transaction.
+    """
+    link = get_user_college_link(user_id)
+    if link is None or (old_link is not None and link.org_id == old_link.org_id):
+        return
+    UserRoleLink.objects.filter(user_id=user_id, role__title=RoleType.CAMPUS_LEAD.value).delete()
+
+
 def is_approved_campus_mentor(user_id, org):
     """
     Return True if the user holds an active CAMPUS_MENTOR grant scoped to the given org.
