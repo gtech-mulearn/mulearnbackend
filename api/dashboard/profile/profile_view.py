@@ -30,6 +30,7 @@ from db.user import (
     UserRoleLink,
     UserSettings,
 )
+from api.dashboard.campus.campus_score import guards as campus_score_guards
 from utils.permission import CustomizePermission, JWTUtils
 from utils.response import CustomResponse
 from utils.types import (
@@ -126,7 +127,11 @@ class UserProfileEditView(APIView):
     )
     def delete(self, request):
         user_id = JWTUtils.fetch_user_id(request)
-        user = User.objects.get(id=user_id).delete()
+        if refused := campus_score_guards.delete_or_conflict(
+            User.objects.get(id=user_id),
+            "Your account is linked to a campus submission, so it can't be deleted.",
+        ):
+            return refused
 
         return CustomResponse(
             general_message="User deleted successfully"

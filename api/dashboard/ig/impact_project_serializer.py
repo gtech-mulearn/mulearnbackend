@@ -46,6 +46,23 @@ class ImpactProjectSerializer(serializers.ModelSerializer):
         return ImpactProjectLinkSerializer(links, many=True).data
 
 
+class _IgLevelProjectList(serializers.ListSerializer):
+    """Leaves out campus projects (org_id set). Filters in Python so a prefetched
+    impact_project_ig relation isn't queried again."""
+
+    def to_representation(self, data):
+        items = data.all() if hasattr(data, "all") else data
+        return super().to_representation([project for project in items if project.org_id is None])
+
+
+class IgImpactProjectSerializer(ImpactProjectSerializer):
+    """An IG's own impact projects, for serializers that embed them through
+    `source="impact_project_ig"`. Campus projects are managed by campus submissions."""
+
+    class Meta(ImpactProjectSerializer.Meta):
+        list_serializer_class = _IgLevelProjectList
+
+
 class ImpactProjectCreateUpdateSerializer(serializers.ModelSerializer):
     # Declared so the repo-wide strict-serializer patch (mulearnbackend/__init__.py,
     # which rejects any request key not in self.fields) doesn't 400 on these — they

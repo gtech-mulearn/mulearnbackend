@@ -19,6 +19,8 @@ from db.organization import (
     OrgKarmaLog,
     College,
 )
+from api.dashboard.campus.campus_score.org_move import move_campus_score_data
+from api.dashboard.campus.dash_campus_helper import drop_campus_lead_if_moved, get_user_college_link
 from utils.permission import JWTUtils
 from utils.types import OrganizationType
 from utils.utils import DateTimeUtils
@@ -373,6 +375,8 @@ class OrganizationMergerSerializer(serializers.Serializer):
     def update(self, instance, validated_data):
         with transaction.atomic():
             source_org = validated_data["source_org"]
+            # First: its monthly karma rows can't be moved by the loop below.
+            move_campus_score_data(source_org, instance)
 
             for relation in Organization._meta.related_objects:
                 # Determine related model and related field name
@@ -520,6 +524,7 @@ class OrganizationVerifySerializer(serializers.ModelSerializer):
             instance.verified_at = DateTimeUtils.get_current_utc_time()
             instance.save()
             if verified:
+                old_link = get_user_college_link(instance.created_by_id)
                 UserOrganizationLink.objects.create(
                     user_id=instance.created_by_id,
                     org=org,
@@ -528,6 +533,7 @@ class OrganizationVerifySerializer(serializers.ModelSerializer):
                     verified=True,
                     created_by_id=instance.verified_by_id,
                 )
+                drop_campus_lead_if_moved(instance.created_by_id, old_link)
         return instance
 
     class Meta:

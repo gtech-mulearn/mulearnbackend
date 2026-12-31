@@ -9,6 +9,7 @@ from db.company import Company
 from db.organization import Department, Organization, UserOrganizationLink
 from db.task import UserIgLink
 from db.user import Role, User, UserDomains, UserMentor, UserRoleLink, UserSettings
+from api.dashboard.campus.dash_campus_helper import drop_campus_lead_if_moved, get_user_college_link
 from utils.ig_limits import DEFAULT_MAX_INTEREST_GROUPS, get_max_interest_groups
 from utils.ig_members import invalidate_ig_list_cache
 from utils.permission import JWTUtils, invalidate_verified_roles
@@ -663,6 +664,7 @@ class UserOrgLinkSerializer(serializers.Serializer):
                 return "skiped_creation"
 
             college_link = is_college(org)
+            old_link = get_user_college_link(user_id.id)
             if college_link:
                 existing_links = list(
                     UserOrganizationLink.objects.filter(
@@ -716,6 +718,8 @@ class UserOrgLinkSerializer(serializers.Serializer):
                     graduation_year=None,
                     is_alumni=None,
                 )
+
+            drop_campus_lead_if_moved(user_id.id, old_link)
 
             if validated_data.get("is_student") or (
                 validated_data.get("organization")

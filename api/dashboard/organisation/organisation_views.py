@@ -2,7 +2,8 @@ import uuid
 from io import BytesIO
 from tempfile import NamedTemporaryFile
 
-from django.db.models import F
+from django.db import transaction
+from django.db.models import F, ProtectedError
 from django.http import FileResponse
 from openpyxl import load_workbook
 from rest_framework.views import APIView
@@ -16,6 +17,8 @@ from db.organization import (
 )
 from db.user import User
 
+from api.dashboard.campus.campus_score import guards as campus_score_guards
+from api.dashboard.campus.campus_score.org_move import move_campus_score_data
 from utils.permission import (
     CustomizePermission,
     JWTUtils,
@@ -154,7 +157,10 @@ class InstitutionPostUpdateDeleteAPI(APIView):
                 general_message=f"Org with code '{org_code}', does not exist"
             ).get_failure_response()
 
-        organisation.delete()
+        if refused := campus_score_guards.delete_or_conflict(
+            organisation, "This organization is still used by other records, such as campus submissions, so it can't be deleted."
+        ):
+            return refused
         org_type = organisation.org_type
 
         if org_type == OrganizationType.COMMUNITY.value:
@@ -446,7 +452,10 @@ class AffiliationGetPostUpdateDeleteAPI(APIView):
                 general_message="Invalid affiliation id"
             ).get_failure_response()
 
-        affiliation.delete()
+        if refused := campus_score_guards.delete_or_conflict(
+            affiliation, "This affiliation is still used by other records, such as campus submissions, so it can't be deleted."
+        ):
+            return refused
 
         return CustomResponse(
             general_message=f"{affiliation.title} Deleted Successfully"
@@ -885,8 +894,20 @@ class TransferAPI(APIView):
                 response={"To Organisations not present"}
             ).get_failure_response()
 
-        UserOrganizationLink.objects.filter(org=from_org).update(org=to_org)
-        from_org.delete()
+        if from_org.pk == to_org.pk:
+            return CustomResponse(
+                general_message="You can't transfer an organization to itself."
+            ).get_failure_response()
+
+        try:
+            with transaction.atomic():
+                UserOrganizationLink.objects.filter(org=from_org).update(org=to_org)
+                move_campus_score_data(from_org, to_org)
+                from_org.delete()
+        except ProtectedError:
+            return campus_score_guards.conflict(
+                "The old organization is still used by other records, so nothing was transferred."
+            )
         return CustomResponse(
             response={"Organisations transferred successfully"}
         ).get_success_response()

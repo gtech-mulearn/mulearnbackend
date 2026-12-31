@@ -3,6 +3,7 @@ from django.db.models import Q
 from rest_framework.views import APIView
 
 from db.organization import Country, District, State, Zone
+from api.dashboard.campus.campus_score import guards as campus_score_guards
 from utils.permission import CustomizePermission, JWTUtils, role_required
 from utils.response import CustomResponse
 from utils.types import RoleType
@@ -146,7 +147,10 @@ class CountryDataAPI(APIView):
     )
     def delete(self, request, country_id):
         country = Country.objects.get(id=country_id)
-        country.delete()
+        if refused := campus_score_guards.delete_or_conflict(
+            country, "This country has an organization that is still used by other records, such as campus submissions, so it can't be deleted."
+        ):
+            return refused
         _invalidate_location_list_caches()
 
         return CustomResponse(
@@ -249,7 +253,10 @@ class StateDataAPI(APIView):
     )
     def delete(self, request, state_id):
         state = State.objects.get(id=state_id)
-        state.delete()
+        if refused := campus_score_guards.delete_or_conflict(
+            state, "This state has an organization that is still used by other records, such as campus submissions, so it can't be deleted."
+        ):
+            return refused
         _invalidate_location_list_caches()
 
         return CustomResponse(
@@ -358,7 +365,10 @@ class ZoneDataAPI(APIView):
     )
     def delete(self, request, zone_id):
         zone = Zone.objects.get(id=zone_id)
-        zone.delete()
+        if refused := campus_score_guards.delete_or_conflict(
+            zone, "This zone has an organization that is still used by other records, such as campus submissions, so it can't be deleted."
+        ):
+            return refused
         _invalidate_location_list_caches()
 
         return CustomResponse(
@@ -472,7 +482,10 @@ class DistrictDataAPI(APIView):
     )
     def delete(self, request, district_id):
         district = District.objects.get(id=district_id)
-        district.delete()
+        if refused := campus_score_guards.delete_or_conflict(
+            district, "This district has an organization that is still used by other records, such as campus submissions, so it can't be deleted."
+        ):
+            return refused
         _invalidate_location_list_caches()
 
         return CustomResponse(

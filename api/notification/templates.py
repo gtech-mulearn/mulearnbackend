@@ -398,6 +398,29 @@ TEMPLATES: dict[tuple, dict] = {
         "body":  "{full_name}'s internship in {team_name} ended on {end_date}. Extend the end date or deactivate them.",
     },
 
+    # ── Campus Score ──────────────────────────────────────────────────────────
+    # Who gets it: the current Campus Lead of the submission's campus
+    # Context keys: title, points
+    ("CAMPUS_SUBMISSION_APPROVED", "IN_APP"): {
+        "title": "Submission approved",
+        "body":  "\"{title}\" was approved. Your campus earned {points} points.",
+    },
+    # Context keys: title, note
+    ("CAMPUS_SUBMISSION_CHANGES_REQUESTED", "IN_APP"): {
+        "title": "Changes requested",
+        "body":  "\"{title}\" needs changes before it can be approved: {note}",
+    },
+    # Context keys: title, note
+    ("CAMPUS_SUBMISSION_REJECTED", "IN_APP"): {
+        "title": "Submission rejected",
+        "body":  "\"{title}\" was rejected: {note}",
+    },
+    # Context keys: title, points, note
+    ("CAMPUS_SUBMISSION_REVOKED", "IN_APP"): {
+        "title": "Approval revoked",
+        "body":  "The approval of \"{title}\" was revoked and {points} points were removed: {note}",
+    },
+
     # ── INTERN_TASK_ADJUSTED ──────────────────────────────────────────────────
     # Who gets it: whoever verified the task. Context keys: task_title, note
     ("INTERN_TASK_ADJUSTED", "IN_APP"): {
