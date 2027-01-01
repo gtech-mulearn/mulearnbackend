@@ -118,13 +118,34 @@ def engagement_chunk(user_ids, now_iso):
 
 @shared_task(ignore_result=True)
 def dispatch_due_campaigns():
-    """Every minute: start scheduled campaigns whose time has come."""
+    """Every minute: start scheduled campaigns whose time has come.
+
+    Each start is logged as PUSH_CAMPAIGN_SEND for the person who scheduled
+    it, marked scheduled, as Send now logs it, so Sent history lists every
+    campaign that went out. As with Send now, a failed log write rolls the
+    start back; that campaign is tried again next minute and the others go on.
+    """
+    from api.notification import audit
+    from api.notification.audit import AuditSpec
     from db.push import PushCampaign
 
-    for cid in PushCampaign.objects.filter(
+    due = PushCampaign.objects.filter(
         status="scheduled", scheduled_at__lte=_now()
-    ).values_list("id", flat=True):
-        start_campaign(cid)
+    ).values_list("id", "created_by_id", "target_count", "title")
+    for cid, creator_id, target_count, title in due:
+        try:
+            with transaction.atomic():
+                if start_campaign(cid) and creator_id:
+                    audit.record(
+                        AuditSpec(
+                            "PUSH_CAMPAIGN_SEND", creator_id,
+                            new_data={"scheduled": True},
+                            audience_size=target_count, title=title,
+                        ),
+                        entity_name="push_campaign", entity_id=cid,
+                    )
+        except Exception:
+            logger.exception("Could not start scheduled push campaign %s", cid)
 
 
 def start_campaign(campaign_id):

@@ -147,6 +147,12 @@ def _pref_dict(pref, defaults):
     return {f: getattr(pref, f) for f in PREF_FIELDS}
 
 
+def _with_quiet_flag(prefs):
+    """The stored hours plus quiet_hours_enabled. Equal hours mean no quiet
+    hours (policy.in_quiet_hours), so the flag needs no column of its own."""
+    return {**prefs, "quiet_hours_enabled": prefs["quiet_start"] != prefs["quiet_end"]}
+
+
 class PreferenceAPI(APIView):
     permission_classes = [CustomizePermission]
 
@@ -154,18 +160,28 @@ class PreferenceAPI(APIView):
         user_id = JWTUtils.fetch_user_id(request)
         g = push_config.get_config()["global"]
         pref = UserPushPreference.objects.filter(user_id=user_id).first()
-        return _ok(_pref_dict(pref, g))
+        return _ok(_with_quiet_flag(_pref_dict(pref, g)))
 
     def patch(self, request):
         user_id = JWTUtils.fetch_user_id(request)
         g = push_config.get_config()["global"]
         data = request.data
         current = _pref_dict(UserPushPreference.objects.filter(user_id=user_id).first(), g)
+        for flag in ("push_enabled", "engagement_enabled", "quiet_hours_enabled"):
+            if flag in data and not isinstance(data[flag], bool):
+                return _fail(f"{flag} must be true or false.")
         for flag in ("push_enabled", "engagement_enabled"):
             if flag in data:
-                if not isinstance(data[flag], bool):
-                    return _fail(f"{flag} must be true or false.")
                 current[flag] = data[flag]
+        # Turning quiet hours off stores equal hours (keeping the start hour);
+        # turning them back on restores the defaults. Hours sent in the same
+        # request are applied after this and win.
+        quiet = data.get("quiet_hours_enabled")
+        if quiet is False:
+            current["quiet_end"] = current["quiet_start"]
+        elif quiet is True and current["quiet_start"] == current["quiet_end"]:
+            current["quiet_start"] = int(g["default_quiet_start"])
+            current["quiet_end"] = int(g["default_quiet_end"])
         if "muted_categories" in data:
             muted = data["muted_categories"]
             if not isinstance(muted, list) or not all(isinstance(c, str) for c in muted):
@@ -181,8 +197,10 @@ class PreferenceAPI(APIView):
             if not tz:
                 return _fail("timezone must be an IANA name like Asia/Kolkata.")
             current["timezone"] = tz
+        if quiet is True and current["quiet_start"] == current["quiet_end"]:
+            return _fail("Quiet hours need different start and end hours.")
         UserPushPreference.objects.update_or_create(user_id=user_id, defaults=current)
-        return _ok(current, "Notification settings saved.")
+        return _ok(_with_quiet_flag(current), "Notification settings saved.")
 
 
 # ── Admin ────────────────────────────────────────────────────────────────────
@@ -223,6 +241,9 @@ class AdminConfigAPI(APIView):
             "global": config["global"],
             "rules": config["rules"],
             "types": types,
+            # The range PATCH accepts for each numeric global setting, so
+            # editors bound their inputs by the same rule the server checks.
+            "limits": {k: [lo, hi] for k, (lo, hi) in GLOBAL_LIMITS.items()},
         })
 
     @verified_role_required([RoleType.ADMIN.value])
@@ -270,6 +291,7 @@ class AdminConfigAPI(APIView):
                     clean[k] = v
                 else:
                     raise _ConfigError(f"Unknown setting: {k}.")
+            _check_hour_ranges(clean)
             save("global", clean)
         if "rules" in data:
             rules = data["rules"]
@@ -305,6 +327,23 @@ class AdminConfigAPI(APIView):
                 AuditSpec("PUSH_CONFIG_UPDATE", user_id, new_data=new, old_data=old),
                 entity_name="push_config", entity_id="config",
             )
+
+
+def _check_hour_ranges(clean):
+    """Refuse hours a patch would leave unusable; untouched pairs aren't checked.
+
+    Equal default quiet hours mean no quiet hours, and turning a person's
+    quiet hours back on (PreferenceAPI) restores the defaults, which would
+    then be refused. The reminder window doesn't wrap midnight
+    (policy.nudge_hour), so it must end after it starts.
+    """
+    merged = {**push_config.DEFAULT_GLOBAL, **_stored("global"), **clean}
+    quiet = ("default_quiet_start", "default_quiet_end")
+    if any(k in clean for k in quiet) and merged[quiet[0]] == merged[quiet[1]]:
+        raise _ConfigError("Default quiet hours need different start and end hours.")
+    window = ("nudge_window_start", "nudge_window_end")
+    if any(k in clean for k in window) and merged[window[1]] <= merged[window[0]]:
+        raise _ConfigError("The reminder window must end after it starts.")
 
 
 def _stored(key):
@@ -392,6 +431,22 @@ class AdminCampaignAPI(APIView):
         return _ok(_campaign_dict(campaign), "Campaign saved.")
 
 
+class AdminCampaignDetailAPI(APIView):
+    """One campaign by id. The list holds only the newest 100, while Sent
+    history links to any campaign ever sent."""
+
+    permission_classes = [CustomizePermission]
+
+    @capability_required(ManagementType.PUSH_NOTIFICATIONS.value)
+    def get(self, request, campaign_id):
+        campaign = (
+            PushCampaign.objects.select_related("created_by").filter(id=campaign_id).first()
+        )
+        if not campaign:
+            return _fail("Campaign not found.", 404)
+        return _ok({"campaign": _campaign_dict(campaign)})
+
+
 class AdminCampaignActionAPI(APIView):
     permission_classes = [CustomizePermission]
 
@@ -474,8 +529,37 @@ class AdminTestAPI(APIView):
         log(result.as_dict())
         if result.sent:
             return _ok(result.as_dict(), "Test push sent to your devices.")
-        return _fail("No push was sent: register this account on a phone first "
-                     f"({result.as_dict()}).")
+        reason, message = _test_failure(result)
+        return CustomResponse(
+            general_message=message, response={**result.as_dict(), "reason": reason}
+        ).get_failure_response()
+
+
+def _test_failure(result):
+    """Why a test push reached no phone: a code clients can branch on, and a
+    sentence to show. The first cause that applies wins."""
+    skipped = result.skipped or {}
+    if skipped.get("skipped_disabled"):
+        return "paused", (
+            "Pushes are paused for everyone. Turn them back on in Push settings, "
+            "then send the test again."
+        )
+    if result.retry_after:
+        return "throttled", (
+            "This minute's sending limit is used up. Try again in "
+            f"{result.retry_after} seconds."
+        )
+    if skipped.get("no_device"):
+        return "no_device", (
+            "This account has no phone set up for pushes. Sign in to the app on "
+            "a phone and allow notifications, then send the test again."
+        )
+    if result.failed:
+        return "failed", (
+            "Firebase refused the push to your phone. Try again, or sign in to "
+            "the app again on the phone to refresh it."
+        )
+    return "unknown", "No push was sent. Try again in a minute."
 
 
 class AdminStatsAPI(APIView):

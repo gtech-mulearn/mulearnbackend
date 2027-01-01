@@ -703,6 +703,30 @@ class BroadcastNotificationListAPI(APIView):
         # '-id' breaks created_at ties, so offset pages never skip or repeat a row.
         broadcasts = BroadcastNotification.objects.select_related('created_by').order_by('-created_at', '-id')
         params = request.query_params
+
+        # Optional filters, so a paged client can search and narrow without
+        # loading every row: search (title or message), status (live or
+        # expired), source (as broadcast_source() labels each row).
+        search = (params.get('search') or '').strip()
+        if search:
+            broadcasts = broadcasts.filter(Q(title__icontains=search) | Q(description__icontains=search))
+        state = (params.get('status') or '').strip()
+        if state:
+            now = timezone.now()
+            if state == 'live':
+                broadcasts = broadcasts.filter(Q(expires_at__isnull=True) | Q(expires_at__gt=now))
+            elif state == 'expired':
+                broadcasts = broadcasts.filter(expires_at__lte=now)
+            else:
+                return CustomResponse(general_message='status must be live or expired').get_failure_response()
+        source = (params.get('source') or '').strip()
+        if source:
+            if source not in serializers.BROADCAST_SOURCES:
+                return CustomResponse(
+                    general_message=f"source must be one of {', '.join(serializers.BROADCAST_SOURCES)}"
+                ).get_failure_response()
+            broadcasts = broadcasts.filter(serializers.broadcast_source_q(source))
+
         if 'page' not in params and 'page_size' not in params:
             data = serializers.BroadcastNotificationAdminSerializer(broadcasts, many=True).data
             return CustomResponse(response=data).get_success_response()

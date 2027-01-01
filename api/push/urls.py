@@ -9,6 +9,11 @@ urlpatterns = [
     path("admin/config/", views.AdminConfigAPI.as_view(), name="push-admin-config"),
     path("admin/campaigns/", views.AdminCampaignAPI.as_view(), name="push-admin-campaigns"),
     path(
+        "admin/campaigns/<str:campaign_id>/",
+        views.AdminCampaignDetailAPI.as_view(),
+        name="push-admin-campaign",
+    ),
+    path(
         "admin/campaigns/<str:campaign_id>/<str:action>/",
         views.AdminCampaignActionAPI.as_view(),
         name="push-admin-campaign-action",
